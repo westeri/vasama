@@ -15,6 +15,9 @@ run:
 trust:
 	@$(PYTHON) -B -m vasama collector trust
 
+untrust:
+	@$(PYTHON) -B -m vasama collector untrust
+
 install:
 	@test -d "$(DESTDIR)/etc/init.d" || \
 		{ echo "Error: no $(DESTDIR)/etc/init.d, set DESTDIR" 1>&2; exit 1; }
@@ -28,4 +31,4 @@ uninstall:
 test:
 	$(PYTHON) -B -m unittest discover -s tests -t .
 
-.PHONY: run trust install uninstall test
+.PHONY: run trust untrust install uninstall test

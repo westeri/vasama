@@ -7,6 +7,8 @@ import http.client
 import io
 import json
 import pathlib
+import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -120,6 +122,36 @@ class Network(unittest.TestCase):
         status, contents = self.get("/collector.crt", b"wrong")
         self.assertEqual(status, 200)
         self.assertEqual(contents.decode(), self.store.certificate.read_text())
+
+    @unittest.skipUnless(shutil.which("certutil"), "needs certutil")
+    def test_trust(self):
+        database = self.directory / ".pki/nssdb"
+        database.mkdir(parents=True)
+        subprocess.run(["certutil", "-N", "-d", f"sql:{database}", "--empty-password"], check=True)
+        other = collector.Store(self.directory / "other")
+        other.create(["127.0.0.1"])
+
+        def certificates():
+            output = subprocess.run(
+                ["certutil", "-L", "-d", f"sql:{database}", "-n", collector.NICKNAME, "-a"],
+                capture_output=True, text=True).stdout.replace("\r", "")
+            return re.findall("-----BEGIN.*?END CERTIFICATE-----\n", output, flags=re.DOTALL)
+
+        def run(function, store):
+            with (unittest.mock.patch.object(pathlib.Path, "home", return_value=self.directory),
+                  contextlib.redirect_stdout(io.StringIO())):
+                function(types.SimpleNamespace(directory=store.directory))
+
+        run(collector.trust, self.store)
+        self.assertEqual(certificates(), [self.store.certificate.read_text()])
+        # Added by hand, so now there are two.
+        collector.certutil(database, "-A", "-t", "C,,", "-i", other.certificate)
+        self.assertEqual(len(certificates()), 2)
+        run(collector.trust, other)
+        self.assertEqual(certificates(), [other.certificate.read_text()])
+        for _ in range(2):
+            run(collector.untrust, other)
+            self.assertEqual(certificates(), [])
 
     def test_first_run(self):
         directory = self.directory / "new"

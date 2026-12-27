@@ -634,11 +634,19 @@ def install(args):
     print(f"Installed to {args.output}, using collector {url}")
 
 
-def trust(args):
-    """Adds the certificate to the browsers of the current user."""
-    store = Store(args.directory)
-    if not store.certificate.exists():
-        sys.exit("Error: use 'vasama collector run' first")
+NICKNAME = "vasama collector"
+
+
+def certutil(database, *args, **kwargs):
+    try:
+        return subprocess.run(["certutil", *args, "-d", f"sql:{database}", "-n", NICKNAME],
+                              stdin=subprocess.DEVNULL, **kwargs)
+    except FileNotFoundError:
+        sys.exit("Error: certutil is needed, it is in libnss3-tools or nss-tools")
+
+
+def browser_databases():
+    """Returns where the browsers of the current user keep their certificates."""
     home = pathlib.Path.home()
     databases = [
         path.parent
@@ -649,15 +657,38 @@ def trust(args):
     ]
     if not databases:
         sys.exit("Error: no browsers found")
-    for database in databases:
-        try:
-            subprocess.run(
-                ["certutil", "-A", "-d", f"sql:{database}", "-n", "vasama collector", "-t", "C,,",
-                 "-i", store.certificate],
-                check=True, stdin=subprocess.DEVNULL)
-        except FileNotFoundError:
-            sys.exit("Error: certutil is needed, it is in libnss3-tools or nss-tools")
-        except subprocess.CalledProcessError:
+    return databases
+
+
+def remove_trusted(database):
+    """Removes all our certificates, also the ones that are not used anymore."""
+    removed = False
+    # There can be many with the same name and this removes one of them.
+    while certutil(database, "-L", capture_output=True).returncode == 0:
+        if certutil(database, "-D").returncode:
+            sys.exit(f"Error: failed to remove the certificate from {database}")
+        removed = True
+    return removed
+
+
+def trust(args):
+    """Adds the certificate to the browsers of the current user, replaces the previous one."""
+    store = Store(args.directory)
+    if not store.certificate.exists():
+        sys.exit("Error: use 'vasama collector run' first")
+    for database in browser_databases():
+        removed = remove_trusted(database)
+        if certutil(database, "-A", "-t", "C,,", "-i", store.certificate).returncode:
             sys.exit(f"Error: failed to add the certificate to {database}")
-        print(f"Added to {database}")
+        print(f"{'Replaced in' if removed else 'Added to'} {database}")
+    print("Restart the browser if it is running")
+
+
+def untrust(args):
+    """Removes the certificate from the browsers of the current user."""
+    for database in browser_databases():
+        if remove_trusted(database):
+            print(f"Removed from {database}")
+        else:
+            print(f"Not in {database}")
     print("Restart the browser if it is running")

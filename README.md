@@ -28,6 +28,9 @@ restart the browser. It needs `certutil`:
 $ make trust
 ```
 
+Run it again if the certificate changes, it removes the previous one. `make
+untrust` only removes it.
+
 On other systems open `https://192.168.1.10:8443/collector.crt`. Firefox asks to
 import it, select that it can identify websites. In other browsers import the
 file as an authority. Compare the SHA-256 fingerprint to the one that the

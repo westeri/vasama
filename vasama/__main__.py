@@ -83,6 +83,9 @@ def add_collector(commands):
     command = commands.add_parser("trust", help="add the certificate to your browsers")
     command.set_defaults(run=collector.trust)
 
+    command = commands.add_parser("untrust", help="remove the certificate from your browsers")
+    command.set_defaults(run=collector.untrust)
+
     command = commands.add_parser("install", help="install the agent to an image")
     command.add_argument("output", metavar="DIRECTORY", help="root directory of the image")
     command.add_argument("--url", help="address of the collector, https://HOST[:PORT], "
