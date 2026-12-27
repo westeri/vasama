@@ -197,12 +197,15 @@ class Collector:
         with self.changed:
             return agent in self.hosts
 
-    def update(self, agent, host, age=0):
+    def update(self, agent, host, age=0, offset=0):
+        """Offset is how much the clock of the agent is behind."""
         # The agent only has this if it is true.
         tracing = isinstance(host, dict) and host.pop("tracing", False) is True
         lab.add_missing(host)
         lab.check_host(host)
         host["tracing"] = tracing
+        if lab.matches(host["time"], (int, float)):
+            host["time"] = round(host["time"] + offset, 1)
         with self.changed:
             if agent not in self.agents:
                 return
@@ -333,7 +336,7 @@ class Collector:
 
     @staticmethod
     def is_read(command):
-        return registers.is_read(command) or traces.is_read(command)
+        return registers.is_read(command) or traces.is_read(command) or command == lab.REFRESH
 
     # These need the lock.
     def find_agent(self, name):
@@ -402,6 +405,22 @@ class Collector:
         return self.database.find_read(
             self.database.add_read(time.time(), place, result["registers"]))
 
+    def read_topology(self, name):
+        """Asks the host to read the topology. This does not wait for it."""
+        with self.changed:
+            self.refresh()
+            agent = self.find_agent(name)
+            if agent not in self.readable or "refresh" not in self.allowed[agent]:
+                raise Refused("this host cannot be read now")
+            self.wait_previous(agent)
+            request = self.add_request(agent, lab.REFRESH)
+            self.wait_result(agent, request)
+        if not request["result"]:
+            raise Refused("the host did not answer")
+        if not request["result"]["done"]:
+            raise Refused(request["result"]["message"][:200])
+        return {}
+
     def add_log(self, agent, data):
         """Returns number of the message that is needed next."""
         if not lab.matches(data, LOG) or len(data["messages"]) > MAX_MESSAGES:
@@ -437,6 +456,7 @@ class Collector:
                     "name": self.agents[i]["name"],
                     "online": online,
                     "readable": i in self.readable,
+                    "refreshable": i in self.readable and "refresh" in self.allowed[i],
                     "changeable": i in self.changeable,
                     "traceable": i in self.changeable and "trace" in self.allowed[i],
                     "writable": i in self.writable,
@@ -556,7 +576,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.reply(http.HTTPStatus.OK, json.dumps(result).encode(), "application/json")
 
-    def read_registers(self):
+    def read_host(self, schema, read):
+        """Handles request to read something of a host, there is no need to allow changes."""
         if not self.is_viewer():
             self.refuse(http.HTTPStatus.UNAUTHORIZED)
             return
@@ -569,9 +590,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         try:
             request = json.loads(body)
-            if not lab.matches(request, {"host": str, "command": None}):
+            if not lab.matches(request, schema):
                 raise ValueError("unexpected data")
-            result = self.server.collector.read_registers(request["host"], request["command"])
+            result = read(**{"name": request.pop("host"), **request})
         except (ValueError, RecursionError) as err:
             self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
         except Refused as err:
@@ -717,7 +738,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.change()
             return
         if self.path == "/api/registers":
-            self.read_registers()
+            self.read_host({"host": str, "command": None}, self.server.collector.read_registers)
+            return
+        if self.path == "/api/refresh":
+            self.read_host({"host": str}, self.server.collector.read_topology)
             return
         scheme, _, key = self.headers.get("Authorization", "").partition(" ")
         if scheme != "Bearer" or not re.fullmatch("[0-9a-f]{64}", key):
@@ -746,7 +770,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 age = float(self.headers.get("X-Age", 0))
                 if not 0 <= age <= 7 * 24 * 3600:
                     raise ValueError("invalid age")
-                collector.update(agent, json.loads(body), age)
+                collector.update(agent, json.loads(body), age, offset if math.isfinite(offset) else 0)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid state from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)

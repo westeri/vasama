@@ -99,6 +99,9 @@ dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; m
 dt { color: var(--ink-2); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .adapters { margin-top: 14px; font-size: 13px; }
+.states { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--ink-2); }
+.states button { margin-left: auto; }
+.states + .adapters { margin-top: 6px; }
 .adapters td { padding: 2px 8px 2px 0; }
 .adapters td:first-child { text-align: right; color: var(--ink-2); }
 .adapters .dot::before { content: "●"; margin-right: 5px; }
@@ -643,7 +646,7 @@ function mark(what, element) {
   if (!parts.has(what)) parts.set(what, []);
   parts.get(what).push(element);
 }
-function select(what, heading, rows, trace, actions = [], adapters = []) {
+function select(what, heading, rows, trace, actions = [], adapters = [], host = null) {
   openedNode = null;
   document.querySelectorAll(".selected, .traced").forEach(e => e.classList.remove("selected", "traced"));
   (parts.get(what) || []).forEach(e => e.classList.add("selected"));
@@ -660,7 +663,37 @@ function select(what, heading, rows, trace, actions = [], adapters = []) {
     add(list, "dd", {}, v);
   }
   showActions(add(box, "div", { class: "actions" }), actions);
-  if (adapters.length) showAdapters(box, adapters);
+  if (adapters.length) {
+    showReadTime(box, host);
+    showAdapters(box, adapters);
+  }
+}
+
+// States of the adapters change without any event, so these can be old.
+function showReadTime(box, host) {
+  if (!host.time) return;
+  const row = add(box, "div", { class: "states" });
+  const text = `States read ${regClock(host.time)}`;
+  const status = add(row, "span", { title: "Link states change all the time, and are read only when something is connected or changed" }, text);
+  if (!live || past !== null || !host.online || !host.refreshable) return;
+  const button = add(row, "button", { type: "button", title: "Read all the states of this host again" }, "Update");
+  button.disabled = !!host.tracing;
+  if (host.tracing) button.title = "Not possible when tracing";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    status.textContent = "Reading…";
+    // The page is loaded again when these have been read.
+    let problem = "The host did not send them";
+    try {
+      const response = await fetch("/api/refresh", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ host: host.name }),
+      });
+      if (response.status === 200) await new Promise(done => setTimeout(done, 40000));
+      else problem = await response.text() || `error ${response.status}`;
+    } catch { problem = "no answer from the collector"; }
+    status.textContent = `${text} · ${problem}`;
+    button.disabled = false;
+  });
 }
 
 // One row for each port or retimer.
@@ -1124,7 +1157,7 @@ for (const [key, p] of index) {
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
       ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null],
       ...n.ports.filter(laneText).map(p => [`Port ${p.adapter}`, laneText(p)])],
-      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], adapters);
+      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], adapters, p.host);
     openedNode = key; registersOf(p.host, n); logOf([p.host.name]); });
   interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`], openNode.get(key));
 }

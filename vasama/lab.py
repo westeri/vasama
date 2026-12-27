@@ -59,6 +59,10 @@ def matches(data, schema):
     return isinstance(data, schema) and (schema is bool or not isinstance(data, bool))
 
 
+# Asks the agent to read the topology again. There may not be an event when states change.
+REFRESH = {"operation": "refresh"}
+
+
 # What the earlier agents do not send.
 MISSING = {
     "ports": {"speeds": [], "target_speed": None, "lanes": None},

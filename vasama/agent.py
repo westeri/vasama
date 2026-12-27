@@ -140,6 +140,7 @@ class Reader:
         self.changed = True
         self.read_at = 0  # Not before this
         self.settled_at = 0
+        self.asked = False  # Send it even if nothing changed
         self.settle_end = 0
         self.discarded = 0
         # These are for the full read.
@@ -218,6 +219,9 @@ class Reader:
             self.discarded += 1
             return
         self.discarded = 0
+        if self.asked:
+            self.asked = False
+            self.host = None
         self.send(json.loads(self.contents))
         self.handle(self.activated)
 
@@ -261,6 +265,9 @@ class Reader:
             log("Refused a change, there is one already")
             return
         request = parse_request(data)
+        if request["command"] == lab.REFRESH:
+            self.refresh(request)
+            return
         if changes.is_trace(request["command"]) and self.allow_changes:
             # Otherwise these are in the trace.
             while self.pipe is not None:
@@ -279,6 +286,18 @@ class Reader:
             log(f"Failed to answer to the collector: {err}")
         finally:
             os._exit(0)
+
+    def refresh(self, request):
+        """Reads the topology now. It is sent when it is ready, like all the others."""
+        result = {"id": request["id"], "done": not self.tracing, "margins": [],
+                  "message": "not possible when tracing" if self.tracing else ""}
+        if not self.tracing:
+            self.asked = True
+            # It may be read already.
+            if self.pipe is None:
+                self.changed = True
+                self.read_at = self.settled_at = 0
+        send_answer(self.commands, result)
 
     def end_change(self):
         if self.change is None or os.waitpid(self.change, os.WNOHANG)[0] == 0:
@@ -514,7 +533,7 @@ def forward_change(commands, data):
 
 def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
-    allowed = ["registers"] + ["changes", "trace"] * allow_changes + ["writes"] * allow_writes
+    allowed = ["registers", "refresh"] + ["changes", "trace"] * allow_changes + ["writes"] * allow_writes
     headers = {"X-Allow": ", ".join(allowed)}
     retry = 1
     while True:

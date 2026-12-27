@@ -547,6 +547,32 @@ class Network(unittest.TestCase):
         self.assertIn("not allowed", result["message"])
         run.assert_not_called()
 
+    def post_refresh(self, body, content_type="application/json"):
+        context = ssl.create_default_context(cafile=self.store.certificate)
+        connection = http.client.HTTPSConnection("127.0.0.1", self.port, context=context)
+        with contextlib.closing(connection):
+            auth = base64.b64encode(b"mika:" + self.server.password).decode()
+            connection.request("POST", "/api/refresh", json.dumps(body),
+                               {"Authorization": f"Basic {auth}", "Content-Type": content_type})
+            return connection.getresponse().status
+
+    def test_refresh(self):
+        asked = []
+
+        def answer(request, *args):
+            asked.append(request["command"])
+            return {"id": request["id"], "done": len(asked) == 1, "message": "", "margins": []}
+        self.start_agent(answer, allow_changes=False)
+        self.assertTrue(json.loads(self.get("/api/lab")[1])["hosts"][0]["refreshable"])
+        self.assertEqual(self.post_refresh({"host": "lab2"}), 200)
+        self.assertEqual(self.post_refresh({"host": "lab2"}), 409)
+        self.assertEqual(asked, [{"operation": "refresh"}] * 2)
+        self.assertEqual(self.post_refresh({"host": "other"}), 409)
+        self.assertEqual(self.post_refresh({"host": "lab2", "command": 1}), 400)
+        self.assertEqual(self.post_refresh({"host": "lab2"}, "text/plain"), 415)
+        # It is not a change.
+        self.assertEqual(self.server.collector.database.changes(), [])
+
     def test_write_register(self):
         with unittest.mock.patch.object(changes, "run", return_value=[]) as run:
             self.start_agent(allow_changes=False, allow_writes=True)

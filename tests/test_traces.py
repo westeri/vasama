@@ -1,7 +1,10 @@
 """Decoding of the traces."""
 
 import io
+import json
+import os
 import pathlib
+import socket
 import tempfile
 import unittest
 import unittest.mock
@@ -78,6 +81,45 @@ class Traces(unittest.TestCase):
                 reader.update_tracing()
         self.assertEqual([b"tracing" in line for line in output.getvalue().splitlines()],
                          [False, True, False])
+
+    def test_refresh(self):
+        output = io.BytesIO()
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with ours, theirs:
+            reader = agent.Reader(output, "", ours)
+            reader.changed = False
+            host = {"time": 1, "nodes": []}
+            reader.send(host)
+
+            def ask():
+                theirs.send(json.dumps({"id": "1", "command": lab.REFRESH}).encode())
+                reader.start_change()
+                return json.loads(agent.receive_answer(theirs, {"id": "1"}))
+
+            def finish():
+                read_end, write_end = os.pipe()
+                pid = os.fork()
+                if pid == 0:
+                    os._exit(0)
+                os.write(write_end, json.dumps({**host, "time": 2}).encode())
+                os.close(write_end)
+                reader.pipe, reader.contents, reader.reader, reader.changed = read_end, b"", pid, False
+                reader.continue_full()
+                reader.continue_full()
+
+            finish()
+            self.assertEqual(len(output.getvalue().splitlines()), 1)  # Only the time is different
+            result = ask()
+            self.assertTrue(result["done"])
+            self.assertTrue(lab.matches(result, changes.RESULT))
+            self.assertTrue(reader.changed)
+            finish()
+            finish()
+            self.assertEqual(len(output.getvalue().splitlines()), 2)
+
+            reader.tracing = True
+            self.assertIn("tracing", ask()["message"])
+            self.assertFalse(reader.changed)
 
 
 if __name__ == "__main__":

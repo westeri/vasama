@@ -78,6 +78,14 @@ The agent only reads unless changes are allowed, see below. It does not listen o
 the network does not run as root. If `/var/lib/vasama/agent.key` is not kept over
 reboot the host needs to be approved again. For images see below.
 
+## States of the adapters
+
+Topology is read again when something is connected, disconnected or changed. The
+states of the links and adapters change also without that, so the details of a router
+tell when they were read. Use Update to read them again. This wakes up the
+hardware, so it is not done all the time, and a link that was in a low power state
+can be shown as active because of that.
+
 ## Registers
 
 Select a router, a retimer or a link, or one of the adapters in the list of a
