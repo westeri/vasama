@@ -13,8 +13,10 @@ The collector runs on one system and shows all the hosts:
 $ make run
 ```
 
-The first time this creates the certificate and the passwords. That needs OpenSSL
-3.4 or later. The certificate is for the current address of the system. If the
+The collector works on any Unix that has Python and the `openssl` command. The
+agent needs Linux.
+
+The first time this creates the certificate and the passwords. The certificate is for the current address of the system. If the
 agents or browsers use something else, create it before with all the addresses:
 
 ```
@@ -22,7 +24,7 @@ $ python3 -m vasama collector init 192.168.1.10 lab.example.com
 ```
 
 To get rid of the warning in the browsers of the same system, run this once and
-restart the browser. It needs `certutil`:
+restart the browser. On other systems than macOS it needs `certutil`:
 
 ```
 $ make trust
@@ -55,8 +57,12 @@ $ python3 -m vasama collector approve 0123456789abcdef myhost
 Then open `https://192.168.1.10:8443` with a browser. The password is in
 `~/.local/share/vasama/password`, user name can be anything.
 
-The page also shows what has been connected, removed or changed. This is kept in
-`~/.local/share/vasama/history.jsonl`.
+The page also shows what has been connected, removed or changed, and the kernel
+logs of the hosts. Select something in the history to see the log around it.
+These are kept in `~/.local/share/vasama/vasama.db`, that is a SQLite database.
+
+Only messages about USB4, and warnings and worse are sent from the kernel log.
+Use `--full-log` in the agent to send all of it.
 
 The agent only reads unless changes are allowed, see below. It does not listen on any port, and the process that uses
 the network does not run as root. If `/var/lib/vasama/agent.key` is not kept over
@@ -96,8 +102,7 @@ Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it
 until it is closed.
 
-All changes are in the history on the page and in
-`~/.local/share/vasama/changes.jsonl`, with the user name given to the browser
+All changes are in the history on the page and in the database, with the user name given to the browser
 and the address. The name is not checked.
 
 The agent still does not listen on any port. It asks the changes from the
@@ -111,6 +116,9 @@ Take the states with `tbdump --export` on each host and create a page of them:
 ```
 $ python3 -m vasama view lab2=lab2.json lab3=lab3.json.gz -o lab.html
 ```
+
+If the state has the kernel log (`tbdump --export --dmesg`) it is on the page too.
+This works without the collector, also on other systems than Linux.
 
 Use `--json` to get the same data for scripts.
 

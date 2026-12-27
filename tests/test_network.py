@@ -20,7 +20,7 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, changes, collector, history
+from vasama import agent, certificates, changes, collector, database
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -118,22 +118,33 @@ class Network(unittest.TestCase):
                 agent.derive_key(self.store.image_secret, uuid)
 
     def test_certificate(self):
-        self.assertFalse(self.store.signing_key.exists())
+        # The key that signed the certificates must not be anywhere.
+        keys = [p for p in self.store.directory.rglob("*")
+                if p.is_file() and b"PRIVATE KEY" in p.read_bytes()]
+        self.assertEqual(keys, [self.store.server_certificate])
+
+        def public_key(*command):
+            return subprocess.run(["openssl", *command], check=True, capture_output=True).stdout
+
+        server = public_key("pkey", "-in", self.store.server_certificate, "-pubout")
+        self.assertIn(b"PUBLIC KEY", server)
+        self.assertNotEqual(
+            public_key("x509", "-in", self.store.certificate, "-noout", "-pubkey"), server)
         status, contents = self.get("/collector.crt", b"wrong")
         self.assertEqual(status, 200)
         self.assertEqual(contents.decode(), self.store.certificate.read_text())
 
     @unittest.skipUnless(shutil.which("certutil"), "needs certutil")
     def test_trust(self):
-        database = self.directory / ".pki/nssdb"
-        database.mkdir(parents=True)
-        subprocess.run(["certutil", "-N", "-d", f"sql:{database}", "--empty-password"], check=True)
+        path = self.directory / ".pki/nssdb"
+        path.mkdir(parents=True)
+        subprocess.run(["certutil", "-N", "-d", f"sql:{path}", "--empty-password"], check=True)
         other = collector.Store(self.directory / "other")
         other.create(["127.0.0.1"])
 
-        def certificates():
+        def trusted():
             output = subprocess.run(
-                ["certutil", "-L", "-d", f"sql:{database}", "-n", collector.NICKNAME, "-a"],
+                ["certutil", "-L", "-d", f"sql:{path}", "-n", certificates.NAME, "-a"],
                 capture_output=True, text=True).stdout.replace("\r", "")
             return re.findall("-----BEGIN.*?END CERTIFICATE-----\n", output, flags=re.DOTALL)
 
@@ -143,15 +154,15 @@ class Network(unittest.TestCase):
                 function(types.SimpleNamespace(directory=store.directory))
 
         run(collector.trust, self.store)
-        self.assertEqual(certificates(), [self.store.certificate.read_text()])
+        self.assertEqual(trusted(), [self.store.certificate.read_text()])
         # Added by hand, so now there are two.
-        collector.certutil(database, "-A", "-t", "C,,", "-i", other.certificate)
-        self.assertEqual(len(certificates()), 2)
+        certificates.certutil(path, "-A", "-t", "C,,", "-i", other.certificate)
+        self.assertEqual(len(trusted()), 2)
         run(collector.trust, other)
-        self.assertEqual(certificates(), [other.certificate.read_text()])
+        self.assertEqual(trusted(), [other.certificate.read_text()])
         for _ in range(2):
             run(collector.untrust, other)
-            self.assertEqual(certificates(), [])
+            self.assertEqual(trusted(), [])
 
     def test_first_run(self):
         directory = self.directory / "new"
@@ -181,8 +192,9 @@ class Network(unittest.TestCase):
         subprocess.run(["sh", "-n", output / "etc/init.d/S70vasama"], check=True)
         # Everything that is needed must be there.
         subprocess.run(
-            [sys.executable, "-B", "-m", "vasama", "agent", "--help"], check=True,
-            cwd=output / "usr/share/vasama", stdout=subprocess.DEVNULL)
+            [sys.executable, "-B", "-c", "import sys; sys.modules['sqlite3'] = None; "
+             "sys.argv = ['vasama', 'agent', '--help']; from vasama.__main__ import main; main()"],
+            check=True, cwd=output / "usr/share/vasama", stdout=subprocess.DEVNULL)
 
     def test_same_name(self):
         other = self.connect("0" * 64)
@@ -240,10 +252,30 @@ class Network(unittest.TestCase):
             ("added", "PCIe tunnel", "0-0:9 to 0-1:9"),
         ])
         self.assertAlmostEqual(events[1]["time"] - events[2]["time"], 100, delta=2)
-        # It is there after restart too, even if the last write was not completed.
-        with open(self.store.history, "a") as f:
-            f.write('{"time"')
-        self.assertEqual(history.History(self.store.history).last(10), events)
+        # It is there after restart too.
+        again = database.Database(self.store.database)
+        self.addCleanup(again.close)
+        self.assertEqual(again.events(10), events)
+
+    def test_log(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        messages = [{"seq": i, "time": 100.0 + i, "timestamp": float(i), "level": i, "text": f"<b>{i}"}
+                    for i in range(3, 6)]
+        body = json.dumps({"boot": "x", "now": None, "messages": messages}).encode()
+        self.assertEqual(self.client.request("/agent/log", body), (200, b'{"next": 6}'))
+        self.assertEqual(self.client.post("/agent/log", b"{}"), 400)
+        self.assertEqual(self.get("/api/log", b"wrong")[0], 401)
+        for query, texts in (
+            ("", ["<b>3", "<b>4", "<b>5"]), ("?host=lab2&level=4", ["<b>3", "<b>4"]),
+            ("?host=lab1", []), ("?text=B%3E5", ["<b>5"]), ("?since=104&until=104.5", ["<b>4"]),
+            ("?before=105&before_id=0", ["<b>3", "<b>4"]), ("?after=2", ["<b>5"]),
+        ):
+            status, data = self.get(f"/api/log{query}")
+            self.assertEqual((status, [m["text"] for m in json.loads(data)["messages"]]), (200, texts))
+            self.assertEqual(json.loads(data)["last"], 3)
+        for query in ("?since=nan", "?after=x", "?level=-1", "?before=1&before_id=99999999999999999999"):
+            self.assertEqual(self.get(f"/api/log{query}")[0], 400)
 
     def change(self, command, host="lab2", password=None, viewer=None, headers=None):
         password = self.server.change_password if password is None else password
@@ -292,7 +324,7 @@ class Network(unittest.TestCase):
             ("done", "Reset 0-0 port 3", "by mika (127.0.0.1)"),
             ("requested", "Reset 0-0 port 3", "by mika (127.0.0.1)"),
         ])
-        logged = [json.loads(line) for line in self.store.change_log.read_text().splitlines()]
+        logged = self.server.collector.database.changes()
         self.assertEqual([(e["who"], e["action"], e["command"]) for e in logged],
                          [("mika (127.0.0.1)", a, RESET) for a in ("requested", "done")])
 
@@ -311,7 +343,7 @@ class Network(unittest.TestCase):
         event = json.loads(self.get("/api/lab")[1])["history"][0]
         self.assertEqual(event["what"], "Voltage margining of 0-0 port 3 retimer 1")
         self.assertEqual(event["details"], "lane 0: 90 mV, lane 1: > 97.5 mV")
-        self.assertEqual(json.loads(self.store.change_log.read_text().splitlines()[-1])["margins"], margins)
+        self.assertEqual(self.server.collector.database.changes()[-1]["margins"], margins)
 
     def test_change_without_answer(self):
         self.start_agent(lambda data: None)
@@ -351,7 +383,7 @@ class Network(unittest.TestCase):
         self.assertEqual(self.change(RESET, viewer=b"wrong")[0], 401)
         self.assertEqual(self.change({"operation": "write"})[0], 400)
         self.assertEqual(self.change(RESET, headers={"Content-Length": "100000"})[0], 413)
-        self.assertFalse(self.store.change_log.exists())
+        self.assertEqual(self.server.collector.database.changes(), [])
 
     def test_queue(self):
         self.client.post("/agent/ping")

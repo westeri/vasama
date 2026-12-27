@@ -22,7 +22,7 @@ def data_directory():
 
 
 def view(args):
-    from . import topology
+    from . import kernellog, topology
 
     states = {}
     for arg in args.state:
@@ -35,6 +35,10 @@ def view(args):
             sys.exit(f"Error: failed to read {path}: {err}")
 
     combined = lab.combine([topology.host(name, state) for name, state in states.items()])
+    combined["log"] = sorted(
+        ({"host": name, **{k: m[k] for k in ("time", "timestamp", "level", "text")}}
+         for name, state in states.items() for m in kernellog.from_state(state)),
+        key=lambda m: m["time"])
     output = json.dumps(combined, indent=2) + "\n" if args.json else page.render(combined)
     if args.output == "-":
         sys.stdout.write(output)
@@ -49,9 +53,17 @@ def agent(args):
     module.run(args)
 
 
-def add_collector(commands):
-    from . import collector
+def collector(name):
+    """Returns command of the collector."""
+    def run(args):
+        # The hosts may not have what this needs, such as sqlite3.
+        from . import collector as module
 
+        getattr(module, name)(args)
+    return run
+
+
+def add_collector(commands):
     parser = commands.add_parser("collector", help="collect topologies of the hosts and show them")
     parser.add_argument("-d", "--directory", default=data_directory(),
                         help="where the certificate and the approved agents are kept")
@@ -61,30 +73,30 @@ def add_collector(commands):
     command.add_argument("name", nargs="*", metavar="ADDRESS",
                          help="name or IP address of this system that the agents and browsers use, "
                               "found out by default")
-    command.set_defaults(run=collector.create)
+    command.set_defaults(run=collector("create"))
 
     command = commands.add_parser("run", help="run the collector")
     command.add_argument("-a", "--address", default="", help="address to listen, all by default")
     command.add_argument("-p", "--port", type=int, default=8443)
-    command.set_defaults(run=collector.run)
+    command.set_defaults(run=collector("run"))
 
     command = commands.add_parser("agents", help="list approved and waiting agents")
-    command.set_defaults(run=collector.agents)
+    command.set_defaults(run=collector("agents"))
 
     command = commands.add_parser("approve", help="approve an agent")
     command.add_argument("id", help="ID that the agent shows")
     command.add_argument("name", help="what to call the host")
-    command.set_defaults(run=collector.approve)
+    command.set_defaults(run=collector("approve"))
 
     command = commands.add_parser("remove", help="remove an approved agent")
     command.add_argument("id")
-    command.set_defaults(run=collector.remove)
+    command.set_defaults(run=collector("remove"))
 
     command = commands.add_parser("trust", help="add the certificate to your browsers")
-    command.set_defaults(run=collector.trust)
+    command.set_defaults(run=collector("trust"))
 
     command = commands.add_parser("untrust", help="remove the certificate from your browsers")
-    command.set_defaults(run=collector.untrust)
+    command.set_defaults(run=collector("untrust"))
 
     command = commands.add_parser("install", help="install the agent to an image")
     command.add_argument("output", metavar="DIRECTORY", help="root directory of the image")
@@ -92,7 +104,7 @@ def add_collector(commands):
                                        "the first one in the certificate by default")
     command.add_argument("--allow-changes", action="store_true",
                          help="allow changes on the hosts that use the image")
-    command.set_defaults(run=collector.install)
+    command.set_defaults(run=collector("install"))
 
 
 def main():
@@ -121,6 +133,8 @@ def main():
     command.add_argument("--user", default="nobody", help="user that the network process runs as")
     command.add_argument("--allow-changes", action="store_true",
                          help="allow port reset, PCIe authorization and margining from the page")
+    command.add_argument("--full-log", action="store_true",
+                         help="send the whole kernel log, not only messages about USB4 and warnings")
     command.add_argument("--input", metavar="FILE",
                          help="send saved state instead, output of tbdump --export")
     command.set_defaults(run=agent)

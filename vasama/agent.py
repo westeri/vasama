@@ -12,6 +12,7 @@ import collections
 import hashlib
 import hmac
 import http.client
+import itertools
 import json
 import os
 import pathlib
@@ -28,7 +29,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, lab, topology
+from . import changes, kernellog, lab, topology
 
 # Reading the topology wakes up the hardware and takes seconds, so do not do it all the time.
 MIN_INTERVAL = 10
@@ -39,6 +40,9 @@ HEARTBEAT = 30
 PENDING_RETRY = 5
 MAX_RETRY = 60
 MAX_QUEUED = 50
+
+MAX_LOG = 50000
+LOG_BATCH = 500
 
 PRODUCT_UUID = "/sys/class/dmi/id/product_uuid"
 
@@ -115,8 +119,10 @@ def is_change(event, host):
 class Reader:
     """Reads the topology each time it changes. This is the part that needs root."""
 
-    def __init__(self, output, name, commands=None):
+    def __init__(self, output, name, commands=None, log=None, log_output=None):
         self.output = output
+        self.log = log
+        self.log_output = log_output
         self.commands = commands  # Socket if changes are allowed
         self.change = None
         self.name = name
@@ -217,6 +223,12 @@ class Reader:
         self.settled_at = min(now + SETTLE, self.settle_end)
         self.send_quick()
 
+    def send_log(self, messages, boot):
+        for i in range(0, len(messages), LOG_BATCH):
+            batch = {"boot": boot, "messages": messages[i:i + LOG_BATCH]}
+            self.log_output.write(json.dumps(batch).encode() + b"\n")
+        self.log_output.flush()
+
     def start_change(self):
         """Makes a change in another process, so it is completed even if this one is stopped."""
         data = self.commands.recv(MAX_COMMAND)
@@ -268,10 +280,14 @@ class Reader:
             waiting = [monitor.fileno()] + ([self.pipe] if self.pipe is not None else [])
             if self.commands:
                 waiting.append(self.commands)
+            if self.log:
+                waiting.append(self.log)
             if self.change is not None:
                 timeout = min(timeout, 0.2)
             ready = select.select(waiting, [], [], timeout)[0]
             self.end_change()
+            if self.log in ready:
+                self.send_log(self.log.read(), self.log.boot)
             if self.commands in ready:
                 self.start_change()
             if self.pipe in ready:
@@ -408,6 +424,82 @@ def command_loop(client, commands):
         time.sleep(wait)
 
 
+class LogQueue:
+    """Messages of the kernel log that have not been sent yet."""
+
+    def __init__(self, pipe):
+        self.changed = threading.Condition()
+        self.messages = collections.deque(maxlen=MAX_LOG)
+        self.boot = None
+        self.closed = False
+        # Reading must not wait for the network because the other end is the one that also reads
+        # the topology.
+        threading.Thread(target=self.read, args=(pipe,), daemon=True).start()
+
+    def read(self, pipe):
+        with os.fdopen(pipe, "rb") as f:
+            for line in f:
+                batch = json.loads(line)
+                with self.changed:
+                    self.boot = batch["boot"]
+                    self.messages.extend(batch["messages"])
+                    self.changed.notify_all()
+        with self.changed:
+            self.closed = True
+            self.changed.notify_all()
+
+    def wait(self, needed):
+        """Waits for messages that are needed, or for any if that is not known yet.
+
+        Returns None if there will not be more of them.
+        """
+        with self.changed:
+            while True:
+                while needed is not None and self.messages and self.messages[0]["seq"] < needed:
+                    self.messages.popleft()
+                if self.messages:
+                    return list(itertools.islice(self.messages, LOG_BATCH))
+                if self.closed:
+                    return None
+                self.changed.wait()
+
+
+def log_loop(client, pipe, live=True):
+    """Sends the kernel log. The collector tells where to continue from."""
+    queue = LogQueue(pipe)
+    needed = None
+    retry = 1
+
+    while True:
+        batch = queue.wait(needed)
+        if batch is None:
+            return
+        # Ask first what it has already.
+        body = {"boot": queue.boot, "now": time.time() if live else None,
+                "messages": [] if needed is None else batch}
+        try:
+            status, data = client.request("/agent/log", json.dumps(body).encode())
+            retry = 1
+            if status == http.HTTPStatus.OK:
+                needed = json.loads(data)["next"]
+                # There are usually many at the same time.
+                wait = 0 if len(batch) == LOG_BATCH else 0.2
+            elif status == http.HTTPStatus.BAD_REQUEST and needed is not None:
+                # There is no use to send the same again.
+                needed = batch[-1]["seq"] + 1
+                wait = 0
+            elif status == http.HTTPStatus.FORBIDDEN:
+                needed = None
+                wait = PENDING_RETRY
+            else:
+                wait = MAX_RETRY
+        except (OSError, http.client.HTTPException):
+            # The other loop tells about these.
+            wait = retry
+            retry = min(retry * 2, MAX_RETRY)
+        time.sleep(wait)
+
+
 def send_loop(client, pipe):
     """Sends what comes from the pipe."""
     queue = collections.deque(maxlen=MAX_QUEUED)
@@ -471,7 +563,17 @@ def run(args):
     try:
         key = derive_key(args.secret) if args.secret else read_key(args.key)
         client = Client(args.collector, args.ca, key)
-        saved = topology.host("", topology.read_state(args.input)) if args.input else None
+        saved, log_reader, saved_log = None, None, []
+        if args.input:
+            state = topology.read_state(args.input)
+            saved = topology.host("", state)
+            saved_log = kernellog.from_state(state)
+            saved_boot = f"state-{state.boot_time or 0}"
+        else:
+            try:
+                log_reader = kernellog.KernelLog(args.full_log)
+            except OSError as err:
+                log(f"Failed to open the kernel log: {err}")
     except (OSError, ValueError) as err:
         sys.exit(f"Error: {err}")
 
@@ -486,12 +588,19 @@ def run(args):
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
 
     read_end, write_end = os.pipe()
+    log_read_end, log_write_end = os.pipe()
     network = os.fork()
     if network == 0:
         code = 1
         try:
             os.close(write_end)
+            os.close(log_write_end)
+            if log_reader:
+                os.close(log_reader.fileno())
             drop_privileges(args.user)
+            sender = threading.Thread(target=log_loop, args=(client, log_read_end, not saved),
+                                      daemon=True)
+            sender.start()
             if theirs:
                 ours.close()
                 threading.Thread(target=command_loop, args=(client, theirs), daemon=True).start()
@@ -505,13 +614,15 @@ def run(args):
             os._exit(code)
 
     os.close(read_end)
+    os.close(log_read_end)
     if theirs:
         theirs.close()
     try:
-        with os.fdopen(write_end, "wb") as output:
-            reader = Reader(output, "", ours)
+        with os.fdopen(write_end, "wb") as output, os.fdopen(log_write_end, "wb") as log_output:
+            reader = Reader(output, "", ours, log_reader, log_output)
             if saved:
                 reader.send(saved)
+                reader.send_log(saved_log, saved_boot)
                 os.waitpid(network, 0)
             else:
                 reader.run(network)

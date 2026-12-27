@@ -7,16 +7,17 @@ kept here, and nothing is accepted from an agent before it is approved.
 import argparse
 import base64
 import binascii
-import datetime
 import hashlib
 import hmac
 import http.server
 import json
+import math
 import os
 import pathlib
 import re
 import secrets
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -25,7 +26,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, history, image, lab, page
+from . import certificates, changes, database, history, image, kernellog, lab, page
 
 MAX_STATE = 4 << 20
 MAX_PENDING = 100
@@ -39,6 +40,10 @@ POLL_TIMEOUT = 10  # Agents that allow changes wait for them all the time
 START_TIMEOUT = 5  # Never do these late, something else can be connected then
 RESULT_TIMEOUT = 45
 
+MAX_MESSAGES = 500
+# Time of the agent when it was sent, None if the messages are not new.
+LOG = {"boot": str, "now": (int, float, type(None)), "messages": [kernellog.MESSAGE]}
+
 
 class Refused(Exception):
     pass
@@ -50,15 +55,13 @@ class Store:
     def __init__(self, directory):
         self.directory = pathlib.Path(directory)
         self.certificate = self.directory / "collector.pem"
-        self.signing_key = self.directory / "collector.key"  # Removed after it is used
         self.server_certificate = self.directory / "server.pem"  # Has the private key too
         self.password = self.directory / "password"
         self.change_password = self.directory / "change-password"
-        self.change_log = self.directory / "changes.jsonl"
+        self.database = self.directory / "vasama.db"
         self.image_secret = self.directory / "image-secret"
         self.agents = self.directory / "agents.json"
         self.pending = self.directory / "pending.json"
-        self.history = self.directory / "history.jsonl"
 
     def read(self, path):
         try:
@@ -78,59 +81,14 @@ class Store:
             raise
 
     def create(self, names):
-        """Creates certificate for the given names and IP addresses."""
+        """Creates certificates for the given names and IP addresses."""
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.certificate.exists():
             raise FileExistsError(f"{self.certificate} exists already")
-        alternatives = []
-        for name in names:
-            if not re.fullmatch(r"[\w.:-]+", name, flags=re.ASCII):
-                raise ValueError(f"invalid name: {name}")
-            is_address = ":" in name or re.fullmatch(r"[\d.]+", name)
-            alternatives.append(f"{'IP' if is_address else 'DNS'}:{name}")
-        # Clocks of the hosts can be behind.
-        start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
-        end = start + datetime.timedelta(days=3650)
-        subprocess.run(
-            [
-                "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                "-noenc", "-not_before", f"{start:%Y%m%d%H%M%SZ}",
-                "-not_after", f"{end:%Y%m%d%H%M%SZ}", "-subj", "/CN=vasama collector",
-                "-addext", f"subjectAltName={','.join(alternatives)}",
-                "-addext", "keyUsage=critical,keyCertSign",
-                "-addext", "extendedKeyUsage=serverAuth",
-                "-keyout", self.signing_key, "-out", self.certificate,
-            ],
-            check=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, umask=0o077,
-        )
-        self.create_server_certificate(alternatives, start, end)
+        authority, server = certificates.create(self.directory, names)
+        self.write(self.server_certificate, server)
+        self.write(self.certificate, authority)
         self.write(self.password, secrets.token_urlsafe(16) + "\n")
-
-    def create_server_certificate(self, alternatives, start, end):
-        """Creates the certificate that the server uses.
-
-        Browsers do not accept the same certificate both as an authority and for the server. The
-        key that signs this is removed, so the certificate that is imported to the browsers and
-        given to the agents cannot be used to create certificates for other sites.
-        """
-        with tempfile.TemporaryDirectory(dir=self.directory) as directory:
-            key, certificate = (pathlib.Path(directory) / n for n in ("key", "certificate"))
-            subprocess.run(
-                [
-                    "openssl", "req", "-x509", "-CA", self.certificate, "-CAkey", self.signing_key,
-                    "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc",
-                    "-not_before", f"{start:%Y%m%d%H%M%SZ}", "-not_after", f"{end:%Y%m%d%H%M%SZ}",
-                    "-subj", "/CN=vasama",
-                    "-addext", f"subjectAltName={','.join(alternatives)}",
-                    "-addext", "basicConstraints=critical,CA:FALSE",
-                    "-addext", "keyUsage=critical,digitalSignature",
-                    "-addext", "extendedKeyUsage=serverAuth",
-                    "-keyout", key, "-out", certificate,
-                ],
-                check=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, umask=0o077,
-            )
-            self.write(self.server_certificate, key.read_text() + certificate.read_text())
-        self.signing_key.unlink()
 
     def create_change_password(self):
         if not self.change_password.exists():
@@ -150,7 +108,10 @@ class Collector:
         self.changed = threading.Condition()
         self.hosts = {}
         self.complete = {}  # Last ones that had tunnels too
-        self.history = history.History(store.history)
+        self.database = database.Database(store.database)
+        # Earlier versions used these.
+        self.database.import_files(store.directory / "history.jsonl",
+                                   store.directory / "changes.jsonl")
         self.seen = {}
         self.pending = {}
         self.agents = {}
@@ -183,7 +144,7 @@ class Collector:
                 if online[i] != self.online[i]:
                     change = ("added" if online[i] else "removed", "Agent",
                               "online" if online[i] else "offline")
-                    self.history.add(now if online[i] else self.seen[i], self.agents[i]["name"],
+                    self.database.add_events(now if online[i] else self.seen[i], self.agents[i]["name"],
                                      [change])
             self.online = online
             self.version += 1
@@ -234,7 +195,7 @@ class Collector:
                 if agent in self.complete:
                     changes += history.tunnel_changes(self.complete[agent], host)
                 self.complete[agent] = host
-            self.history.add(time.time() - age, self.agents[agent]["name"], changes)
+            self.database.add_events(time.time() - age, self.agents[agent]["name"], changes)
             self.hosts[agent] = host
             self.version += 1
             self.refresh()
@@ -274,12 +235,9 @@ class Collector:
         """Needs the lock."""
         now = time.time()
         what = changes.describe(command)
-        with open(self.store.change_log, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"time": round(now, 1), "host": name, "who": who, "action": action,
-                                "command": command, "message": message,
-                                **({"margins": margins} if margins else {})}) + "\n")
+        self.database.add_change(now, name, who, action, command, message, margins)
         details = message or changes.describe_margins(margins) or f"by {who}"
-        self.history.add(now, name, [(action, what, details)])
+        self.database.add_events(now, name, [(action, what, details)])
         self.version += 1
         self.changed.notify_all()
 
@@ -316,6 +274,28 @@ class Collector:
                             result["message"][:200], result["margins"])
         return {k: result[k] for k in ("done", "message", "margins")}
 
+    def add_log(self, agent, data):
+        """Returns number of the message that is needed next."""
+        if not lab.matches(data, LOG) or len(data["messages"]) > MAX_MESSAGES:
+            raise ValueError("unexpected data")
+        if not re.fullmatch(r"[\w-]{1,64}", data["boot"], flags=re.ASCII):
+            raise ValueError("invalid boot")
+        if data["now"] is not None and not math.isfinite(data["now"]):
+            raise ValueError("invalid time")
+        # Clocks of the hosts can be different.
+        offset = time.time() - data["now"] if data["now"] is not None else 0
+        for m in data["messages"]:
+            if (not 0 <= m["seq"] < 1 << 62 or not math.isfinite(m["time"])
+                    or not math.isfinite(m["timestamp"]) or not 0 <= (m["level"] or 0) <= 7
+                    or len(m["text"]) > kernellog.MAX_TEXT):
+                raise ValueError("invalid message")
+            m["time"] += offset
+        with self.changed:
+            if agent not in self.agents:
+                raise ValueError("not approved any more")
+            name = self.agents[agent]["name"]
+        return self.database.add_log(name, data["boot"], data["messages"])
+
     def sequence(self):
         return f"{self.instance}-{self.version}"
 
@@ -334,7 +314,7 @@ class Collector:
                 for i, online in self.online.items()
             ]
             sequence = self.sequence()
-            events = self.history.last(SHOWN_EVENTS)
+            events = self.database.events(SHOWN_EVENTS)
         hosts.sort(key=lambda h: h["name"])
         return {**lab.combine(hosts), "sequence": sequence, "history": events}
 
@@ -433,6 +413,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.reply(http.HTTPStatus.OK, json.dumps(result).encode(), "application/json")
 
+    def find_log(self, query):
+        def value(name, convert):
+            return convert(query[name][0]) if name in query else None
+
+        def number(text):
+            if not math.isfinite(float(text)):
+                raise ValueError("invalid number")
+            return float(text)
+
+        def identifier(text):
+            if not re.fullmatch("[0-9]{1,18}", text):
+                raise ValueError("invalid ID")
+            return int(text)
+
+        try:
+            before = None
+            if "before" in query:
+                before = (value("before", number), value("before_id", identifier) or 0)
+            messages, last = self.server.collector.database.find_log(
+                host=value("host", str), text=value("text", str), level=value("level", identifier),
+                since=value("since", number), until=value("until", number), before=before,
+                after=value("after", identifier))
+        except ValueError as err:
+            self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode(errors="replace"))
+            return
+        self.reply(http.HTTPStatus.OK, json.dumps({"messages": messages, "last": last}).encode(),
+                   "application/json")
+
     def do_GET(self):
         if self.path == "/collector.crt":
             # This is not a secret. Firefox asks to import it.
@@ -453,6 +461,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             after = urllib.parse.parse_qs(url.query).get("after", [""])[0]
             changed = collector.wait(after)
             self.reply(http.HTTPStatus.OK if changed else http.HTTPStatus.NO_CONTENT)
+        elif url.path == "/api/log":
+            self.find_log(urllib.parse.parse_qs(url.query))
         else:
             self.reply(http.HTTPStatus.NOT_FOUND)
 
@@ -489,6 +499,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.reply(http.HTTPStatus.BAD_REQUEST)
                 return
             self.reply(http.HTTPStatus.NO_CONTENT)
+        elif self.path == "/agent/log":
+            try:
+                needed = collector.add_log(agent, json.loads(body))
+            except (ValueError, RecursionError) as err:
+                print(f"Invalid log from {agent[:16]}: {err}", file=sys.stderr)
+                self.reply(http.HTTPStatus.BAD_REQUEST)
+                return
+            self.reply(http.HTTPStatus.OK, json.dumps({"next": needed}).encode(),
+                       "application/json")
         elif self.path == "/agent/command":
             request = collector.take_request(agent)
             if request:
@@ -553,16 +572,18 @@ def create(args):
 
 def run(args):
     store = Store(args.directory)
+    if not ssl.HAS_TLSv1_3:
+        sys.exit("Error: this Python does not support TLS 1.3, use a newer one")
     if not store.certificate.exists():
         create(argparse.Namespace(directory=args.directory, name=None))
     try:
         server = Server((args.address, args.port), store)
-    except (OSError, ValueError) as err:
+    except (OSError, ValueError, sqlite3.Error) as err:
         sys.exit(f"Error: {err}")
-    url = certificate_url(store.certificate, args.port)
+    url = certificates.url(store.certificate, args.port)
     print(f"Open {url} with a browser\n"
           f"Certificate to import: {url}/collector.crt\n"
-          f"SHA-256 of it: {fingerprint(store.certificate)}\n"
+          f"SHA-256 of it: {certificates.fingerprint(store.certificate)}\n"
           f"Password for the page: {store.password}\n"
           f"Password for changes:  {store.change_password}", file=sys.stderr)
     try:
@@ -603,27 +624,12 @@ def remove(args):
     store.write(store.agents, approved)
 
 
-def fingerprint(certificate):
-    der = ssl.PEM_cert_to_DER_cert(certificate.read_text(encoding="ascii"))
-    return hashlib.sha256(der).digest().hex(":").upper()
-
-
-def certificate_url(certificate, port=8443):
-    """Returns address of the collector, the first one that was given when it was created."""
-    output = subprocess.run(
-        ["openssl", "x509", "-in", certificate, "-noout", "-ext", "subjectAltName"],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-    ).stdout
-    name = re.search(r"(?:DNS|IP Address):([^,\s]+)", output)[1]
-    return f"https://{f'[{name}]' if ':' in name else name}:{port}"
-
-
 def install(args):
     store = Store(args.directory)
     if not store.certificate.exists():
         sys.exit("Error: use 'vasama collector init' first")
     try:
-        url = args.url or certificate_url(store.certificate)
+        url = args.url or certificates.url(store.certificate)
         parts = urllib.parse.urlsplit(url)
         if parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/"):
             sys.exit("Error: address of the collector must be https://HOST[:PORT]")
@@ -634,61 +640,12 @@ def install(args):
     print(f"Installed to {args.output}, using collector {url}")
 
 
-NICKNAME = "vasama collector"
-
-
-def certutil(database, *args, **kwargs):
-    try:
-        return subprocess.run(["certutil", *args, "-d", f"sql:{database}", "-n", NICKNAME],
-                              stdin=subprocess.DEVNULL, **kwargs)
-    except FileNotFoundError:
-        sys.exit("Error: certutil is needed, it is in libnss3-tools or nss-tools")
-
-
-def browser_databases():
-    """Returns where the browsers of the current user keep their certificates."""
-    home = pathlib.Path.home()
-    databases = [
-        path.parent
-        for pattern in (".mozilla/firefox/*/cert9.db", ".config/mozilla/firefox/*/cert9.db",
-                        "snap/firefox/common/.mozilla/firefox/*/cert9.db",
-                        ".pki/nssdb/cert9.db", "snap/chromium/current/.pki/nssdb/cert9.db")
-        for path in sorted(home.glob(pattern))
-    ]
-    if not databases:
-        sys.exit("Error: no browsers found")
-    return databases
-
-
-def remove_trusted(database):
-    """Removes all our certificates, also the ones that are not used anymore."""
-    removed = False
-    # There can be many with the same name and this removes one of them.
-    while certutil(database, "-L", capture_output=True).returncode == 0:
-        if certutil(database, "-D").returncode:
-            sys.exit(f"Error: failed to remove the certificate from {database}")
-        removed = True
-    return removed
-
-
 def trust(args):
-    """Adds the certificate to the browsers of the current user, replaces the previous one."""
     store = Store(args.directory)
     if not store.certificate.exists():
         sys.exit("Error: use 'vasama collector run' first")
-    for database in browser_databases():
-        removed = remove_trusted(database)
-        if certutil(database, "-A", "-t", "C,,", "-i", store.certificate).returncode:
-            sys.exit(f"Error: failed to add the certificate to {database}")
-        print(f"{'Replaced in' if removed else 'Added to'} {database}")
-    print("Restart the browser if it is running")
+    certificates.trust(store.certificate)
 
 
 def untrust(args):
-    """Removes the certificate from the browsers of the current user."""
-    for database in browser_databases():
-        if remove_trusted(database):
-            print(f"Removed from {database}")
-        else:
-            print(f"Not in {database}")
-    print("Restart the browser if it is running")
+    certificates.untrust()

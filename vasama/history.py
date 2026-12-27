@@ -1,11 +1,6 @@
-"""Finds out what has changed on the hosts and keeps history of it."""
+"""Finds out what has changed on the hosts."""
 
 import collections
-import json
-import os
-
-MAX_EVENTS = 1000
-MAX_FILE = 4 << 20
 
 
 def title(node):
@@ -54,47 +49,3 @@ def tunnel_changes(old, new):
     for action, found in (("removed", old - new), ("added", new - old)):
         for kind, src, dst in found.elements():
             yield action, f"{kind} tunnel", f"{src} to {dst}"
-
-
-class History:
-    """History in a file, one event on each line."""
-
-    def __init__(self, path):
-        self.path = path
-        self.events = collections.deque(maxlen=MAX_EVENTS)
-        try:
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        self.events.append(json.loads(line))
-                    except ValueError:
-                        # Was not written completely.
-                        pass
-        except FileNotFoundError:
-            pass
-        # Always start with a complete line.
-        self.write()
-
-    def write(self):
-        name = f"{self.path}.new"
-        with open(name, "w", encoding="utf-8") as f:
-            f.writelines(json.dumps(e) + "\n" for e in self.events)
-        os.replace(name, self.path)
-
-    def add(self, time, host, changes):
-        events = [
-            {"time": round(time, 1), "host": host, "action": action, "what": what, "details": details}
-            for action, what, details in changes
-        ]
-        if not events:
-            return
-        self.events.extend(events)
-        with open(self.path, "a", encoding="utf-8") as f:
-            f.writelines(json.dumps(e) + "\n" for e in events)
-            size = f.tell()
-        if size > MAX_FILE:
-            self.write()
-
-    def last(self, count):
-        """Returns last events, the newest first."""
-        return list(reversed(self.events))[:count]

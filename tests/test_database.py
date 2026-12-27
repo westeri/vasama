@@ -1,0 +1,213 @@
+"""Database and kernel log."""
+
+import contextlib
+import json
+import os
+import pathlib
+import tempfile
+import threading
+import types
+import unittest
+import unittest.mock
+
+from vasama import agent, collector, database, kernellog
+
+
+def message(seq, text="thunderbolt 0-1: new device found", level=6, time=None):
+    return {"seq": seq, "time": 1000.0 + seq if time is None else time, "timestamp": float(seq),
+            "level": level, "text": text}
+
+
+class Database(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = pathlib.Path(directory.name)
+        self.database = database.Database(self.directory / "vasama.db")
+        self.addCleanup(self.database.close)
+
+    def seqs(self, **kwargs):
+        return [int(m["timestamp"]) for m in self.database.find_log(**kwargs)[0]]
+
+    def test_private(self):
+        self.database.add_events(1, "a", [("added", "x", "")])
+        for path in self.directory.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+
+    def test_import(self):
+        event = {"time": 1.5, "host": "a", "action": "added", "what": "x", "details": "y"}
+        change = {"time": 2.5, "host": "a", "who": "me", "action": "done",
+                  "command": {"operation": "reset-port"}, "message": ""}
+        events, changes = self.directory / "history.jsonl", self.directory / "changes.jsonl"
+        events.write_text(json.dumps(event) + "\n" + '{"time": 1')
+        changes.write_text(json.dumps(change) + "\n")
+        for _ in range(2):
+            self.database.import_files(events, changes)
+            self.assertEqual(self.database.events(10), [event])
+            self.assertEqual(self.database.changes(), [{**change, "margins": []}])
+        self.assertTrue(pathlib.Path(f"{events}.old").exists())
+
+    def test_version(self):
+        self.database.connection.execute("PRAGMA user_version = 99")
+        with self.assertRaises(ValueError):
+            database.Database(self.directory / "vasama.db")
+
+    def test_log(self):
+        self.assertEqual(self.database.add_log("a", "boot1", []), 0)
+        self.assertEqual(self.database.add_log("a", "boot1", [message(3), message(7)]), 8)
+        # The same ones again.
+        self.assertEqual(self.database.add_log("a", "boot1", [message(7), message(9)]), 10)
+        self.assertEqual(self.database.add_log("a", "boot2", []), 0)
+        self.database.add_log("b", "boot1", [message(5, "100% wrong", 3)])
+        self.assertEqual(self.seqs(), [3, 5, 7, 9])
+        self.assertEqual(self.seqs(host="a"), [3, 7, 9])
+        self.assertEqual(self.seqs(text="NEW DEVICE"), [3, 7, 9])
+        self.assertEqual(self.seqs(text="0%"), [5])
+        self.assertEqual(self.seqs(text="t_u"), [])
+        self.assertEqual(self.seqs(level=4), [5])
+        self.assertEqual(self.seqs(since=1005, until=1007), [5, 7])
+        self.assertEqual(self.seqs(count=2), [7, 9])
+        found, last = self.database.find_log(count=2)
+        self.assertEqual(self.seqs(before=(found[0]["time"], found[0]["id"])), [3, 5])
+        self.assertEqual(self.seqs(after=last), [])
+        self.database.add_log("a", "boot2", [message(1)])
+        self.assertEqual(self.seqs(after=last), [1])
+
+    def test_prune(self):
+        with (unittest.mock.patch.object(database, "MAX_LOG", 10),
+              unittest.mock.patch.object(database, "PRUNE", 5)):
+            for i in range(0, 50, 5):
+                self.database.add_log("a", "boot", [message(i + j) for j in range(5)])
+        self.assertEqual(self.seqs(), list(range(40, 50)))
+
+
+class KernelLog(unittest.TestCase):
+    def test_record(self):
+        for record, expected in (
+            (b"6,10,1500000,-;thunderbolt 0-1: new device found\n SUBSYSTEM=thunderbolt\n",
+             (10, 1.5, 6, "thunderbolt 0-1: new device found")),
+            (b"4,11,1500000,-;something\\xc3\\xa4 failed", (11, 1.5, 4, "something\u00e4 failed")),
+            (b"6,12,1500000,-;eth0: link up", None),
+            (b"30,13,1500000,-;thunderbolt from user space", None),
+            (b"garbage", None),
+        ):
+            found = kernellog.parse_record(record)
+            self.assertEqual(found and tuple(found[k] for k in ("seq", "timestamp", "level", "text")),
+                             expected)
+        self.assertIsNotNone(kernellog.parse_record(b"6,12,1500000,-;eth0: link up", True))
+
+    def test_clock_offset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "debug"
+            self.assertEqual(kernellog.clock_offset(path), 0)
+            path.write_text("Sched Debug Version: v0.11\nktime     : 1000.5\n"
+                            "sched_clk   : 9.0\ncpu_clk    : 2800.5\n")
+            self.assertEqual(kernellog.clock_offset(path), 1.8)
+
+    def test_state(self):
+        state = types.SimpleNamespace(boot_time=100, dmesg=lambda: [
+            types.SimpleNamespace(timestamp=1.25, level=None, text="x")])
+        self.assertEqual(kernellog.from_state(state), [
+            {"seq": 0, "time": 101.25, "timestamp": 1.25, "level": None, "text": "x"}])
+        state.dmesg = lambda: None
+        self.assertEqual(kernellog.from_state(state), [])
+
+
+class LogLoop(unittest.TestCase):
+    """The agent sends to a collector that is not always there."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = collector.Store(directory.name)
+        self.collector = collector.Collector(self.store)
+        self.addCleanup(self.collector.database.close)
+        self.store.write(self.store.agents, {"id": {"name": "a"}})
+        self.collector.refresh()
+
+    def run_loop(self, batches, failures=(), live=False):
+        failures = list(failures)
+        requests = []
+
+        def request(path, body):
+            requests.append(json.loads(body))
+            if failures:
+                failure = failures.pop(0)
+                if isinstance(failure, Exception):
+                    raise failure
+                if failure:
+                    return failure, b""
+            return 200, json.dumps({"next": self.collector.add_log("id", json.loads(body))}).encode()
+
+        read_end, write_end = os.pipe()
+        def write():
+            with os.fdopen(write_end, "wb") as f:
+                for messages in batches:
+                    f.write(json.dumps({"boot": "boot", "messages": messages}).encode() + b"\n")
+
+        # The pipe does not have room for all of them.
+        writer = threading.Thread(target=write)
+        writer.start()
+        self.addCleanup(writer.join)
+        with (unittest.mock.patch.object(agent.time, "sleep"),
+              contextlib.suppress(OSError)):
+            agent.log_loop(types.SimpleNamespace(request=request), read_end, live)
+        return requests
+
+    def stored(self):
+        return [int(m["timestamp"]) for m in self.collector.database.find_log()[0]]
+
+    def test_continue(self):
+        self.collector.database.add_log("a", "boot", [message(0), message(1)])
+        requests = self.run_loop([[message(i) for i in range(5)]])
+        self.assertEqual([[m["seq"] for m in r["messages"]] for r in requests], [[], [2, 3, 4]])
+        self.assertEqual(self.stored(), [0, 1, 2, 3, 4])
+
+    def test_failures(self):
+        self.run_loop([[message(0), message(1)], [message(2)]],
+                      [OSError("down"), None, 403, None, OSError("down")])
+        self.assertEqual(self.stored(), [0, 1, 2])
+
+    def test_many(self):
+        count = 2 * agent.LOG_BATCH + 10
+        requests = self.run_loop([[message(i) for i in range(100)]] + [[message(i) for i in range(100, count)]])
+        self.assertLessEqual(max(len(r["messages"]) for r in requests), collector.MAX_MESSAGES)
+        self.assertEqual(self.collector.database.add_log("a", "boot", []), count)
+
+    def test_network_does_not_block(self):
+        """The other end of the pipe must be able to write even if nothing can be sent."""
+        blocked = threading.Event()
+        self.addCleanup(blocked.set)
+        read_end, write_end = os.pipe()
+        client = types.SimpleNamespace(request=lambda *a: blocked.wait(20) and (404, b""))
+        threading.Thread(target=agent.log_loop, args=(client, read_end), daemon=True).start()
+
+        def write():
+            with os.fdopen(write_end, "wb") as f:
+                for i in range(20):
+                    messages = [message(i * 500 + j) for j in range(500)]
+                    f.write(json.dumps({"boot": "boot", "messages": messages}).encode() + b"\n")
+
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        writer.join(5)
+        self.assertFalse(writer.is_alive())
+
+    def test_clock(self):
+        with unittest.mock.patch.object(agent.time, "time", return_value=500.0):
+            self.run_loop([[message(0, time=499.0)]], live=False)
+        self.assertEqual(self.collector.database.find_log()[0][0]["time"], 499.0)
+        with unittest.mock.patch.object(collector.time, "time", return_value=2000.0):
+            self.collector.add_log("id", {"boot": "x", "now": 500.0, "messages": [message(0, time=499.0)]})
+        self.assertEqual(self.collector.database.find_log()[0][-1]["time"], 1999.0)
+
+    def test_invalid(self):
+        good = {"boot": "x", "now": 1.0, "messages": [message(1)]}
+        for bad in ({**good, "boot": "a b"}, {**good, "now": float("nan")}, {**good, "extra": 1},
+                    {**good, "messages": [message(-1)]}, {**good, "messages": [message(1 << 63)]},
+                    {**good, "messages": [message(1, level=9)]},
+                    {**good, "messages": [message(1, text="x" * 3000)]},
+                    {**good, "messages": [message(i) for i in range(501)]}):
+            with self.assertRaises(ValueError):
+                self.collector.add_log("id", bad)
+        self.assertEqual(self.stored(), [])

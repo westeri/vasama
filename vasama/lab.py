@@ -3,7 +3,7 @@
 This does not need tbtools so it can be used on a system without it.
 """
 
-VERSION = 2
+VERSION = 3
 
 # What a host sends. The page depends on these so check them before use. None as a type means that
 # anything goes, and a tuple is a list of alternatives.

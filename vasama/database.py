@@ -1,0 +1,178 @@
+"""Database of the collector.
+
+All the SQL is here so that it is possible to use another database later.
+"""
+
+import contextlib
+import json
+import os
+import pathlib
+import sqlite3
+import threading
+
+VERSION = 1
+SCHEMA = """
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, action TEXT NOT NULL,
+    what TEXT NOT NULL, details TEXT NOT NULL
+);
+CREATE INDEX events_time ON events (time);
+CREATE TABLE changes (
+    id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, who TEXT NOT NULL,
+    action TEXT NOT NULL, command TEXT NOT NULL, message TEXT NOT NULL, margins TEXT NOT NULL
+);
+CREATE TABLE boots (
+    id INTEGER PRIMARY KEY, host TEXT NOT NULL, boot TEXT NOT NULL, UNIQUE (host, boot)
+);
+CREATE TABLE log (
+    id INTEGER PRIMARY KEY, boot INTEGER NOT NULL REFERENCES boots (id), seq INTEGER NOT NULL,
+    time REAL NOT NULL, timestamp REAL NOT NULL, level INTEGER, text TEXT NOT NULL,
+    UNIQUE (boot, seq)
+);
+CREATE INDEX log_time ON log (time, id);
+"""
+
+# Around 200 MB
+MAX_LOG = 1000000
+PRUNE = 10000
+MAX_FOUND = 1000
+
+
+def read_lines(path):
+    """Returns contents of a file that has JSON on each line."""
+    lines = []
+    with contextlib.suppress(FileNotFoundError), open(path, encoding="utf-8") as f:
+        for line in f:
+            # The last one may not be complete.
+            with contextlib.suppress(ValueError):
+                lines.append(json.loads(line))
+    return lines
+
+
+class Database:
+    def __init__(self, path):
+        self.path = pathlib.Path(path)
+        # Only the current user can read it. The other files get the same permissions.
+        os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+        self.lock = threading.Lock()
+        self.connection = sqlite3.connect(self.path, check_same_thread=False)
+        self.connection.execute("PRAGMA journal_mode = WAL")
+        self.connection.execute("PRAGMA synchronous = NORMAL")
+        version = self.connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            self.connection.executescript(
+                f"BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;")
+        elif version != VERSION:
+            raise ValueError(f"{self.path} is from another version of vasama")
+        self.added = PRUNE
+
+    def close(self):
+        self.connection.close()
+
+    def import_files(self, events, changes):
+        """Moves what the earlier versions had in files to the database."""
+        with self.lock, self.connection as db:
+            db.executemany(
+                "INSERT INTO events (time, host, action, what, details) VALUES (?, ?, ?, ?, ?)",
+                [[e[k] for k in ("time", "host", "action", "what", "details")]
+                 for e in read_lines(events)])
+            for c in read_lines(changes):
+                self.insert_change(db, c["time"], c["host"], c["who"], c["action"], c["command"],
+                                   c["message"], c.get("margins", []))
+        for path in (events, changes):
+            with contextlib.suppress(FileNotFoundError):
+                os.replace(path, f"{path}.old")
+
+    def add_events(self, time, host, changes):
+        with self.lock, self.connection as db:
+            db.executemany(
+                "INSERT INTO events (time, host, action, what, details) VALUES (?, ?, ?, ?, ?)",
+                [(round(time, 1), host, *change) for change in changes])
+
+    def events(self, count):
+        """Returns last events, the newest first."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT time, host, action, what, details FROM events ORDER BY id DESC LIMIT ?",
+                (count,)).fetchall()
+        return [dict(zip(("time", "host", "action", "what", "details"), row)) for row in rows]
+
+    @staticmethod
+    def insert_change(db, time, host, who, action, command, message, margins):
+        db.execute(
+            "INSERT INTO changes (time, host, who, action, command, message, margins) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (round(time, 1), host, who, action, json.dumps(command), message, json.dumps(margins)))
+
+    def add_change(self, *args):
+        with self.lock, self.connection as db:
+            self.insert_change(db, *args)
+
+    def changes(self):
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT time, host, who, action, command, message, margins FROM changes ORDER BY id"
+            ).fetchall()
+        return [
+            {"time": time, "host": host, "who": who, "action": action,
+             "command": json.loads(command), "message": message, "margins": json.loads(margins)}
+            for time, host, who, action, command, message, margins in rows
+        ]
+
+    def add_log(self, host, boot, messages):
+        """Adds messages of the kernel log. Returns sequence number of the next one."""
+        with self.lock, self.connection as db:
+            db.execute("INSERT OR IGNORE INTO boots (host, boot) VALUES (?, ?)", (host, boot))
+            number = db.execute(
+                "SELECT id FROM boots WHERE host = ? AND boot = ?", (host, boot)).fetchone()[0]
+            db.executemany(
+                "INSERT OR IGNORE INTO log (boot, seq, time, timestamp, level, text) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [(number, *(m[k] for k in ("seq", "time", "timestamp", "level", "text")))
+                 for m in messages])
+            self.added += len(messages)
+            if self.added >= PRUNE:
+                self.added = 0
+                db.execute("DELETE FROM log WHERE id <= (SELECT MAX(id) FROM log) - ?", (MAX_LOG,))
+            last = db.execute("SELECT MAX(seq) FROM log WHERE boot = ?", (number,)).fetchone()[0]
+        return 0 if last is None else last + 1
+
+    def find_log(self, host=None, text=None, level=None, since=None, until=None, before=None,
+                 after=None, count=MAX_FOUND):
+        """Returns messages from the oldest to the newest, and ID of the last one there is.
+
+        Before is time and ID of a message. After is ID that was returned earlier, only the ones
+        that have been added after it are returned. The rest are the newest ones.
+        """
+        where, values = ["1"], []
+
+        def add(condition, *args):
+            where.append(condition)
+            values.extend(args)
+
+        if host:
+            add("boots.host = ?", host)
+        if text:
+            escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            add("log.text LIKE ? ESCAPE '\\'", f"%{escaped}%")
+        if level is not None:
+            add("log.level <= ?", level)
+        if since is not None:
+            add("log.time >= ?", since)
+        if until is not None:
+            add("log.time <= ?", until)
+        if before is not None:
+            add("(log.time, log.id) < (?, ?)", *before)
+        if after is not None:
+            add("log.id > ?", after)
+        # This can take a while so do not block the others.
+        with contextlib.closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN")
+            last = db.execute("SELECT MAX(id) FROM log").fetchone()[0] or 0
+            rows = db.execute(
+                "SELECT log.id, boots.host, log.time, log.timestamp, log.level, log.text "
+                "FROM log JOIN boots ON boots.id = log.boot "
+                f"WHERE {' AND '.join(where)} ORDER BY log.time DESC, log.id DESC LIMIT ?",
+                (*values, count)).fetchall()
+        names = ("id", "host", "time", "timestamp", "level", "text")
+        return [dict(zip(names, row)) for row in reversed(rows)], last

@@ -116,6 +116,16 @@ dialog .bad { color: var(--bad); }
 button:disabled { opacity: .5; cursor: default; }
 button.main { background: var(--focus); border-color: var(--focus); color: var(--surface); }
 .key { flex: none; }
+.log-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.log-head h2 { margin: 0 auto 0 0; }
+.log-head input, .log-head select { font: inherit; color: var(--ink); background: var(--page);
+                                    border: 1px solid var(--link); border-radius: 6px; padding: 4px 8px; }
+.log { max-height: 420px; overflow: auto; font: 12px/1.5 ui-monospace, monospace; }
+.log div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log .when { color: var(--ink-2); }
+.log .warning { color: var(--busy); }
+.log .error { color: var(--bad); }
+.history tr[tabindex] { cursor: pointer; }
 #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
        border-radius: 6px; padding: 6px 10px; box-shadow: 0 2px 10px #0003; max-width: 320px; font-size: 12px; }
 #tip b { display: block; }
@@ -136,6 +146,16 @@ button.main { background: var(--focus); border-color: var(--focus); color: var(-
     <div class="card"><h2>Tunnels</h2><div class="scroll" id="tunnels"></div></div>
     <div class="card"><h2>Links</h2><div class="scroll" id="links"></div></div>
     <div class="card" id="history-card" hidden><h2>History</h2><div class="scroll history" id="history" tabindex="0"></div></div>
+    <div class="card" id="log-card" hidden>
+      <div class="log-head">
+        <h2>Kernel log</h2>
+        <button type="button" id="log-latest" hidden>Show the latest</button>
+        <select id="log-host" aria-label="Host"><option value="">All hosts</option></select>
+        <select id="log-level" aria-label="Level"><option value="">All levels</option><option value="4">Warnings</option><option value="3">Errors</option></select>
+        <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
+      </div>
+      <div class="log" id="log" tabindex="0"></div>
+    </div>
   </div>
   <div class="card" id="details" aria-live="polite"></div>
 </main>
@@ -690,7 +710,9 @@ if (lab.history) {
     for (const c of ["Time", "Host", "Change", "What", "Details"]) add(head, "th", { scope: "col" }, c);
     const body = add(t, "tbody");
     for (const e of lab.history) {
-      const tr = add(body, "tr");
+      const tr = add(body, "tr", { tabindex: 0, title: "Show the kernel log around this" });
+      tr.addEventListener("click", () => logAround(e.host, e.time));
+      tr.addEventListener("keydown", ev => { if (ev.key === "Enter") logAround(e.host, e.time); });
       add(tr, "td", { class: "num" }, new Date(e.time * 1000).toLocaleString());
       add(tr, "td", {}, e.host);
       add(tr, "td", { class: e.action }, e.action);
@@ -729,6 +751,127 @@ $("theme").addEventListener("click", () => {
   try { sessionStorage.setItem("theme", document.documentElement.dataset.theme); } catch { }
 });
 try { if (sessionStorage.getItem("theme")) setTheme(sessionStorage.getItem("theme")); } catch { }
+
+// Kernel log. It is either in the page, or the collector is asked for it.
+const LOG_COUNT = 1000, LOG_AROUND = 15, LOG_SHOWN = 5000;
+const live = lab.sequence !== undefined;
+let around = null, lastId = 0, first = null, asked = 0;
+async function findLog(extra = {}) {
+  const query = { host: $("log-host").value, text: $("log-text").value, level: $("log-level").value,
+                  ...(around !== null && { since: around - LOG_AROUND, until: around + LOG_AROUND }), ...extra };
+  if (live) {
+    const used = Object.entries(query).filter(([, v]) => v !== "");
+    const response = await fetch(`/api/log?${new URLSearchParams(used)}`);
+    if (response.status !== 200) throw new Error(response.status);
+    return response.json();
+  }
+  const text = query.text.toLowerCase();
+  const end = query.before_id === undefined ? lab.log.length : query.before_id;
+  const messages = lab.log.map((m, id) => ({ ...m, id })).slice(0, end).filter(m =>
+    (!query.host || m.host === query.host) && (!text || m.text.toLowerCase().includes(text)) &&
+    (query.level === "" || (m.level !== null && m.level <= query.level)));
+  return { messages: messages.slice(-LOG_COUNT), last: 0 };
+}
+function logLines(messages) {
+  const box = document.createElement("div");
+  for (const m of messages) {
+    const row = add(box, "div", { class: m.level === null || m.level > 4 ? "" : m.level === 4 ? "warning" : "error" });
+    const time = new Date(m.time * 1000);
+    const clock = `${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")}`;
+    add(row, "span", { class: "when", title: time.toLocaleString() }, `${clock} ${m.host} [${m.timestamp.toFixed(6)}] `);
+    row.append(m.text);
+  }
+  return [...box.children];
+}
+async function showLog() {
+  const mine = ++asked, box = $("log");
+  try {
+    sessionStorage.setItem("log", JSON.stringify([$("log-host").value, $("log-level").value, $("log-text").value, around]));
+  } catch { }
+  $("log-latest").hidden = around === null;
+  try {
+    const found = await findLog();
+    if (mine !== asked) return;  // Something else was selected already
+    lastId = found.last;
+    first = found.messages[0];
+    box.replaceChildren(...logLines(found.messages));
+    if (!first) add(box, "span", { class: "summary" }, "No messages");
+    if (found.messages.length >= LOG_COUNT) addOlder();
+    const near = around === null ? -1 : found.messages.findIndex(m => m.time >= around);
+    if (near >= 0) box.scrollTop = box.children[near].offsetTop - box.offsetTop - box.clientHeight / 2;
+    else box.scrollTop = box.scrollHeight;
+  } catch {
+    if (mine === asked) box.replaceChildren("Failed to get the kernel log");
+  }
+}
+function addOlder() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Older";
+  button.addEventListener("click", async () => {
+    const mine = asked;
+    button.disabled = true;
+    try {
+      const found = await findLog({ before: first.time, before_id: first.id });
+      if (mine !== asked) return;
+      const height = $("log").scrollHeight;
+      button.remove();
+      $("log").prepend(...logLines(found.messages));
+      first = found.messages[0] || first;
+      if (found.messages.length >= LOG_COUNT) addOlder();
+      $("log").scrollTop += $("log").scrollHeight - height;
+    } catch { button.disabled = false; }
+  });
+  $("log").prepend(button);
+}
+async function followLog() {
+  for (;;) {
+    await new Promise(done => setTimeout(done, 2000));
+    if (around !== null || document.hidden) continue;
+    const mine = asked, box = $("log");
+    try {
+      const found = await findLog({ after: lastId });
+      if (mine !== asked) continue;
+      lastId = found.last;
+      if (!found.messages.length) continue;
+      const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+      if (!first) { box.replaceChildren(); first = found.messages[0]; }
+      box.append(...logLines(found.messages));
+      // Do not remove what is being looked at.
+      if (atEnd) {
+        while (box.children.length > LOG_SHOWN) box.firstChild.remove();
+        box.scrollTop = box.scrollHeight;
+      }
+    } catch { }  // The summary tells if there is no connection
+  }
+}
+function logAround(host, time) {
+  around = time;
+  $("log-host").value = host;
+  $("log-text").value = "";
+  $("log-level").value = "";
+  showLog();
+  $("log-card").scrollIntoView({ block: "nearest" });
+}
+if (live || (lab.log && lab.log.length)) {
+  $("log-card").hidden = false;
+  for (const h of hosts) add($("log-host"), "option", { value: h.name }, h.name);
+  try {
+    const [host, level, text, time] = JSON.parse(sessionStorage.getItem("log")) || ["", "", "", null];
+    if (live) {
+      $("log-host").value = hosts.some(h => h.name === host) ? host : "";
+      $("log-level").value = level;
+      $("log-text").value = text;
+      around = time;
+    }
+  } catch { }
+  let typing;
+  $("log-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(showLog, 250); });
+  for (const id of ["log-host", "log-level"]) $(id).addEventListener("change", showLog);
+  $("log-latest").addEventListener("click", () => { around = null; showLog(); });
+  showLog();
+  if (live) followLog();
+}
 
 // The collector answers when there is something new.
 async function watch() {
