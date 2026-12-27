@@ -5,7 +5,10 @@ single web page, and helps to find out what happened when something does not wor
 It is meant for labs and testing where the hosts are connected to many different
 devices, or to each other.
 
-![Topology of two hosts, details of a link and the history](docs/topology.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/topology-dark.png">
+  <img src="docs/topology.png" alt="Topology of two hosts, details of a link and the history">
+</picture>
 
 - Topology of all the hosts with links, retimers, tunnels, adapters and credits,
   updated when something is connected or changed
@@ -224,7 +227,10 @@ By default nothing can be changed from the page. Start the agent with
   measured first, that is the round trip of a 4 kB message. It depends mostly on the
   hosts, so compare it to the earlier ones
 
-![Margins of all the receivers of a link](docs/link-test.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/link-test-dark.png">
+  <img src="docs/link-test.png" alt="Margins of all the receivers of a link">
+</picture>
 
 Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it
