@@ -1396,16 +1396,27 @@ for (const h of hosts) {
   const group = add(svg, "g", { class: "hostbox" });
   mark(`host ${h.name}`, group);
   interactive(group, `Host ${h.name}`, () => [h.name, `kernel ${h.kernel}`], () => selectHost(h.name));
-  add(group, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
+  const box = add(group, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
   add(group, "text", { class: "host", x: h.box.x + PAD, y: h.box.y + 27 }, h.name);
   const offset = PAD + 12 + h.name.length * 9;
   const problems = h.errors.length ? ` · ⚠ could not read everything (${h.errors.length})` : "";
   const offline = h.online === false
-    ? ` · ⚠ offline since ${new Date(h.last_seen * 1000).toLocaleString()}` : "";
+    ? ` · ⚠ offline since ${marginTime(h.last_seen)}` : "";
   const text = add(group, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
                    `kernel ${h.kernel}${h.tracing ? " · tracing" : h.complete ? "" : past === null ? " · reading ports and tunnels…" : " · ports and tunnels were not read yet"}`);
   if (isOldAgent(h)) add(text, "tspan", { class: "old" }, " · ⚠ different agent");
   if (offline || problems) add(text, "tspan", { class: "bad" }, `${offline}${problems}`);
+  // There may be only one router, or none.
+  const needed = Math.ceil(offset + text.getComputedTextLength() + PAD);
+  if (needed > h.box.w) {
+    h.box.w = needed;
+    box.setAttribute("width", needed);
+    if (h.box.x + needed > width) {
+      width = h.box.x + needed;
+      svg.setAttribute("width", width + 10);
+      svg.setAttribute("viewBox", `0 0 ${width + 10} ${y}`);
+    }
+  }
   if (problems) add(text, "title", {}, h.errors.join("\n"));
 }
 
