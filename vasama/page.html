@@ -456,9 +456,35 @@ const GAP = between.some(ends => !isLoop(ends)) ? 48 : 20;  // Links between the
 // Always in the same order so that the hosts stay in place when the links between them change.
 const hosts = [...lab.hosts].sort((a, b) => a.name < b.name ? -1 : 1);
 
+const live = lab.sequence !== undefined;
+const past = typeof lab.past === "number" ? lab.past : null;  // This is how it was then
+
+// What was on the page before it was loaded again. The devices that are gone keep their place as long
+// as they are shown, so that nothing else moves.
+const SHOWN_TIME = 6000, loaded = Date.now(), shownIn = past === null ? "shown" : "shown-past";
+let before = null;
+if (live) try {
+  before = JSON.parse(sessionStorage.getItem(shownIn));
+  if (past === null) sessionStorage.removeItem("shown-past");
+} catch { }
+// Another change can come before the earlier ones have been shown long enough.
+// The history is shown one step at a time.
+const recent = list => (past === null && list || []).filter(c => loaded - c.time < SHOWN_TIME);
+const bothKnow = names => names.every(n => n in before.complete && hosts.some(h => h.name === n));
+const ghosts = new Map();
+if (before) {
+  const gone = Object.entries(before.items).filter(([, i]) => bothKnow(i.names))
+                     .map(([key, { names, shape }]) => ({ key, time: loaded, host: names[0], shape }));
+  for (const g of [...recent(before.gone), ...gone]) {
+    const host = hosts.find(h => h.name === g.host);
+    if (g.shape?.id && host && !host.nodes.some(n => n.id === g.shape.id) && !ghosts.has(g.key)) ghosts.set(g.key, g);
+  }
+}
+
 for (const host of hosts) {
   const key = id => `${host.name}/${id}`;
-  const shown = host.nodes.filter(n => !connected.has(key(n.id)));
+  const shown = [...host.nodes.filter(n => !connected.has(key(n.id))),
+                 ...[...ghosts.values()].filter(g => g.host === host.name).map(g => ({ ...g.shape, ghost: g }))];
   const top = y;
   let row = 0, depth = 0;
   const place = (n, level) => {
@@ -467,7 +493,9 @@ for (const host of hosts) {
     const rows = children.map(c => place(c, level + 1));
     const at = rows.length ? (rows[0] + rows[rows.length - 1]) / 2 : row++;
     depth = Math.max(depth, level);
-    index.set(key(n.id), { node: n, host, x: 16 + PAD + level * COL, y: top + HEAD + at * ROW });
+    const where = { x: 16 + PAD + level * COL, y: top + HEAD + at * ROW };
+    if (n.ghost) Object.assign(n.ghost, where);
+    else index.set(key(n.id), { node: n, host, ...where });
     return at;
   };
   // Show the ones whose parent is missing too.
@@ -485,7 +513,7 @@ for (const host of hosts) {
   width = Math.max(width, host.box.x + host.box.w);
   y = top + host.box.h + GAP;
 
-  shown.filter(n => index.has(key(n.parent))).forEach(n =>
+  shown.filter(n => !n.ghost && index.has(key(n.parent))).forEach(n =>
     edges.push({ host, from: key(n.parent), to: key(n.id), node: n, tunnels: [] }));
   host.tunnels.forEach(t => tunnels.push({ ...t, host, kind_: kindOf(t), keys: t.route.map(key) }));
 }
@@ -634,8 +662,6 @@ function interactive(e, name, tip, select) {
   });
 }
 
-const live = lab.sequence !== undefined;
-const past = typeof lab.past === "number" ? lab.past : null;  // This is how it was then
 const hasLog = live || (lab.log && lab.log.length > 0);
 const hasTrace = live || (lab.traces && lab.traces.length > 0);
 let traceHosts = [], traceId = null;
@@ -1923,41 +1949,36 @@ function drawDp(place) {
 for (const p of index.values()) drawDp(p);
 
 // Shows what is different from what was on the page before it was loaded again.
-const SHOWN_TIME = 6000;
 function showChanges() {
-  const items = {}, now = Date.now(), place = past === null ? "shown" : "shown-past";
-  const complete = Object.fromEntries(hosts.map(h => [h.name, h.complete])), tops = Object.fromEntries(hosts.map(h => [h.name, h.box.y]));
+  const items = {}, now = loaded, bottom = h => h.box.y + h.box.h;
+  const complete = Object.fromEntries(hosts.map(h => [h.name, h.complete]));
   const item = (key, what, names, is, shape) => { items[key] = { names, is: JSON.stringify(is), shape, what }; };
-  for (const [key, { node: n, host, x, y }] of index) {
-    item(key, key, [host.name], [n.uuid, n.authorized], { x, y, name: clip(title(n), 20) });
+  for (const [key, { node: n, host }] of index) {
+    item(key, key, [host.name], [n.uuid, n.authorized], { id: n.id, parent: n.parent, parent_adapter: n.parent_adapter, name: clip(title(n), 20) });
     for (const a of n.adapters.filter(a => isDp(a) && knowsPlug(a))) item(`${key}:${a.adapter}`, a, [host.name], a.plugged);
   }
   for (const e of edges) {
-    item(`${e.from}:${e.node.parent_adapter} ${e.to}`, e, [e.host.name, index.get(e.to).host.name], speed(e.node.link), { points: e.points });
+    // Relative to both ends because they can move.
+    const { from, to, x1, x2, mid, mid2 = mid } = e, dy1 = e.y1 - index.get(from).y, dy2 = e.y2 - index.get(to).y;
+    const gap = e.other ? e.gap - bottom(e.host) : null;
+    item(`${e.from}:${e.node.parent_adapter} ${e.to}`, e, [e.host.name, index.get(e.to).host.name], speed(e.node.link),
+         { from, to, x1, x2, mid, mid2, dy1, dy2, gap });
   }
   // These are not known before everything has been read.
   for (const t of tunnels) if (t.host.complete) item(`${t.host.name} ${t.kind} ${t.src} ${t.dst}`, t, [t.host.name], 0);
-  let before = null;
-  try {
-    before = JSON.parse(sessionStorage.getItem(place));
-    if (past === null) sessionStorage.removeItem("shown-past");
-  } catch { }
-  // Another change can come before the earlier ones have been shown long enough.
-  // The history is shown one step at a time.
-  const recent = list => (past === null && list || []).filter(c => now - c.time < SHOWN_TIME);
   const changed = new Map(recent(before && before.changed).map(c => [c.key, c.time]));
-  let gone = recent(before && before.gone);
+  let gone = [...recent(before && before.gone).filter(g => !g.shape.id), ...ghosts.values()];
   if (before) {
-    const known = names => names.every(n => n in before.complete && n in complete);
     for (const [key, { names, is, what }] of Object.entries(items)) {
-      if (!known(names) || (tunnels.includes(what) && !before.complete[names[0]])) continue;
+      if (!bothKnow(names) || (tunnels.includes(what) && !before.complete[names[0]])) continue;
       if (before.items[key]?.is !== is) changed.set(key, now);
     }
     for (const [key, { names, shape }] of Object.entries(before.items)) {
-      if (!items[key] && shape && known(names)) gone.push({ key, time: now, host: names[0], top: before.tops[names[0]], shape });
+      if (!items[key] && shape && !shape.id && bothKnow(names)) gone.push({ key, time: now, host: names[0], shape });
     }
   }
-  gone = gone.filter(g => !items[g.key] && g.host in tops);
+  const at = key => index.get(key) || ghosts.get(key);
+  gone = gone.filter(g => !items[g.key] && (g.shape.id || (at(g.shape.from) && at(g.shape.to))));
   for (const [key, time] of changed) {
     if (!items[key]) { changed.delete(key); continue; }
     for (const element of parts.get(items[key].what) || []) {
@@ -1966,32 +1987,25 @@ function showChanges() {
       setTimeout(() => element.classList.remove("changed-now"), SHOWN_TIME - (now - time));
     }
   }
-  const [w, h] = ["width", "height"].map(k => +svg.getAttribute(k));
-  const resize = (w, h) => { svg.setAttribute("width", w); svg.setAttribute("height", h); svg.setAttribute("viewBox", `0 0 ${w} ${h}`); };
-  let right = w, bottom = h;
-  for (const { time, host, top, shape } of gone) {
-    const dy = tops[host] - top;
+  for (const { time, host, x, y, shape } of gone) {
     const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
     g.setAttribute("class", "gone");
     g.style.setProperty("--since", `${time - now}ms`);
-    if (shape.points) add(g, "path", { d: "M" + shape.points.map(([x, y]) => `${x} ${y + dy}`).join("L") });
-    else {
-      add(g, "rect", { x: shape.x, y: shape.y + dy, width: W, height: H, rx: 6 });
-      add(g, "text", { class: "name", x: shape.x + 12, y: shape.y + dy + 22 }, shape.name);
-      right = Math.max(right, shape.x + W + 10);
-      bottom = Math.max(bottom, shape.y + dy + H + 10);
+    if (shape.id) {
+      add(g, "rect", { x, y, width: W, height: H, rx: 6 });
+      add(g, "text", { class: "name", x: x + 12, y: y + 22 }, shape.name);
+    } else {
+      const y1 = at(shape.from).y + shape.dy1, y2 = at(shape.to).y + shape.dy2;
+      const gap = shape.gap === null ? "" : `V${bottom(hosts.find(h => h.name === host)) + shape.gap}H${shape.mid2}`;
+      add(g, "path", { d: `M${shape.x1} ${y1}H${shape.mid}${gap}V${y2}H${shape.x2}` });
     }
     // Something else can be in the same place now.
     svg.insertBefore(g, svg.querySelector(".edge, .node"));
     setTimeout(() => g.remove(), SHOWN_TIME - (now - time));
   }
-  if (right > w || bottom > h) {
-    resize(right, bottom);
-    setTimeout(() => resize(w, h), SHOWN_TIME - (now - Math.max(...gone.map(g => g.time))));
-  }
   for (const i of Object.values(items)) delete i.what;
   try {
-    sessionStorage.setItem(place, JSON.stringify({ items, complete, tops, gone, changed: [...changed].map(([key, time]) => ({ key, time })) }));
+    sessionStorage.setItem(shownIn, JSON.stringify({ items, complete, gone, changed: [...changed].map(([key, time]) => ({ key, time })) }));
   } catch { }
 }
 if (live) showChanges();
@@ -2962,6 +2976,16 @@ if (live) {
     (JSON.parse(sessionStorage.getItem("scroll")) || []).forEach(([left, top], i) => $(SCROLLED[i]).scrollTo(left, top));
   } catch { }
 }
+
+// Nothing is in the place of the devices that are gone after they are not shown anymore.
+async function closeGaps() {
+  const last = Math.max(...[...ghosts.values()].map(g => g.time));
+  await new Promise(done => setTimeout(done, last + SHOWN_TIME - Date.now() + 50));
+  while (busy || reading) await new Promise(done => setTimeout(done, 200));
+  // What was selected would be lost. The next update does this too.
+  if (!document.querySelector("svg .selected")) location.reload();
+}
+if (ghosts.size) closeGaps();
 
 // The collector answers when there is something new.
 async function watch() {
