@@ -116,6 +116,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .actions:empty { display: none; }
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
          padding: 18px; width: min(420px, calc(100vw - 32px)); }
+dialog.wide { width: min(640px, calc(100vw - 32px)); }
 dialog::backdrop { background: #07152580; }
 dialog p { margin: 0 0 12px; }
 dialog label { display: grid; gap: 4px; color: var(--ink-2); }
@@ -134,6 +135,22 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 dialog input:disabled { opacity: .5; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 dialog .bad { color: var(--bad); }
+#change-margins svg { display: block; width: 100%; height: auto; margin-top: 6px; }
+#change-margins text { font-size: 12px; fill: var(--ink-2); }
+#change-margins text.value { fill: var(--ink); font-weight: 600; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }
+#change-margins .range { fill: var(--line); stroke: var(--link); }
+#change-margins .grid { stroke: var(--line); }
+#change-margins .center { stroke: var(--ink-2); }
+#change-margins .result { fill: var(--focus); }
+#change-margins .earlier { fill: var(--surface); stroke: var(--ink-2); stroke-width: 1.5; }
+#change-margins p { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); }
+#change-margins p.lower { color: var(--busy); }
+#change-margins details { margin-top: 8px; font-size: 13px; }
+.margin-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--ink-2); }
+.margin-legend i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.margin-legend .range { background: var(--line); border: 1px solid var(--link); }
+.margin-legend .result { background: var(--focus); }
+.margin-legend .earlier { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--ink-2); }
 button:disabled { opacity: .5; cursor: default; }
 button.main { background: var(--focus); border-color: var(--focus); color: var(--surface); }
 button.main:hover:not(:disabled) { background: var(--focus); filter: brightness(1.12); }
@@ -776,6 +793,8 @@ function change(action) {
   }
   $("change-margins").replaceChildren();
   $("change-form").replaceChildren();
+  $("change").classList.toggle("wide", !!action.margining);
+  if (action.margining) showMargins(action);
   if (action.form) action.form($("change-form"));
   try { $("change-password").value = sessionStorage.getItem("change-password") || ""; } catch { }
   $("change").showModal();
@@ -825,15 +844,10 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
     const { key, options } = current.choice;
     current.command[key] = options[$("change-value").selectedIndex][0];
   }
-  $("change-margins").replaceChildren();
   const { again, done, message, margins } = await sendChange(current, $("change-password").value);
-  show(message || (done ? "Done" : "Failed"), !done || !!message);
-  if (margins.length) {
-    table("change-margins", ["Lane", "Side", "Margin"], margins.map(m => ({
-      cells: [m.lane, m.eye ? `${m.margin}, ${m.eye} eye` : m.margin,
-              `${m.exceeds ? "> " : ""}${+m.value.toFixed(3)} ${m.unit}`],
-    })), "");
-  }
+  // The time is in the results.
+  show(message || (!done ? "Failed" : margins.length ? "" : "Done"), !done || !!message);
+  if (margins.length) await showMargins(current);
   $("change-cancel").disabled = false;
   $("change-ok").disabled = false;
   // The margins and what went wrong are there to be read.
@@ -850,6 +864,109 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   }
   if (!again && current.after) current.after(done);
 });
+
+// Margins of one receiver. The spec only tells how much it has to be able to measure and not what is
+// good enough, so the earlier results are there to compare to.
+let marginRuns = [], marginsAsked = 0;
+async function showMargins(action) {
+  const mine = ++marginsAsked, { uuid, adapter, retimer } = action.command;
+  const query = new URLSearchParams({ uuid, adapter, retimer: retimer === null ? "" : retimer });
+  let error = "";
+  try {
+    const response = await fetch(`/api/margins?${query}`);
+    if (response.status !== 200) throw new Error(`error ${response.status}`);
+    marginRuns = await response.json();
+  } catch (err) { marginRuns = []; error = `Could not get the results: ${err.message}`; }
+  if (mine === marginsAsked && action === current) drawMargins(error);
+}
+$("change-value").addEventListener("change", () => { if (current.margining) drawMargins(); });
+const marginText = m => `${m.exceeds ? "> " : ""}${m.unit === "UI" ? m.value.toFixed(2) : m.value.toFixed(0)}`;
+const marginTime = time => new Date(time * 1000).toLocaleString([], { hour12: false, dateStyle: "short", timeStyle: "short" });
+function drawMargins(error = "") {
+  const box = $("change-margins");
+  box.replaceChildren();
+  const test = $("change-value").value;
+  const [last, ...others] = marginRuns.filter(r => r.test === test);
+  if (error || !last) { add(box, "p", {}, error || "This has not been run yet."); return; }
+  const { unit, speed, ber } = last.margins[0];
+  // Different speeds cannot be compared. It is not known for all of them.
+  const same = m => o => o.lane === m.lane && o.eye === m.eye && o.margin === m.margin;
+  const earlier = others.filter(r => (speed === null || [null, speed].includes(r.margins[0].speed)) &&
+                                     last.margins.some(m => r.margins.some(same(m)))).slice(0, 20);
+  const all = [last, ...earlier].flatMap(r => r.margins);
+  const known = Math.max(...last.margins.map(m => m.limit || 0));
+  const top = Math.max(known, ...all.map(m => m.value * (known ? 1 : 1.15)));
+  const rows = [...new Map(last.margins.map(m => [`${m.lane} ${m.eye}`, m])).values()]
+    .sort((a, b) => a.lane - b.lane);
+
+  const head = [`${test === "time" ? "Time" : "Voltage"} margins on ${marginTime(last.time)}`];
+  if (speed) head.push(`Gen ${speed}`);
+  if (ber) head.push(`BER ${ber.toExponential(0).replace("e-", "e−")}`);
+  add(box, "p", {}, head.join(" · "));
+
+  const W = 600, LEFT = 84, RIGHT = 24, ROW = 54, TOP = 22, H = TOP + rows.length * ROW + 24;
+  const middle = (LEFT + W - RIGHT) / 2, scale = (W - RIGHT - LEFT) / 2 / top;
+  const svg = add(box, "svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Margins of ${current.where}, the values are in the table` });
+  const [low, high] = test === "time" ? ["Left", "Right"] : ["Low", "High"];
+  add(svg, "text", { x: LEFT, y: 12 }, low);
+  add(svg, "text", { x: W - RIGHT, y: 12, "text-anchor": "end" }, high);
+  add(svg, "text", { x: middle, y: 12, "text-anchor": "middle" }, "Sampling point");
+  const step = [0.05, 0.1, 0.2, 10, 20, 25, 50, 100].find(s => (unit === "UI" || s >= 10) && top / s <= 4.01) || 100;
+  for (let i = -Math.floor(top / step + 0.001); i * step <= top * 1.001; i++) {
+    const x = middle + i * step * scale;
+    add(svg, "line", { class: i ? "grid" : "center", x1: x, x2: x, y1: TOP - 4, y2: H - 20 });
+    add(svg, "text", { x, y: H - 6, "text-anchor": "middle" }, `${+(Math.abs(i) * step).toFixed(2)}${i ? "" : ` ${unit}`}`);
+  }
+  rows.forEach((row, i) => {
+    const y = TOP + i * ROW + 18;
+    add(svg, "text", { x: 0, y: y + 11, class: "value" }, `Lane ${row.lane}`);
+    if (row.eye) add(svg, "text", { x: 0, y: y + 26 }, `${row.eye} eye`);
+    if (known) add(svg, "rect", { class: "range", x: middle - known * scale, y, width: 2 * known * scale, height: 14, rx: 4 });
+    for (const m of last.margins.filter(m => m.lane === row.lane && m.eye === row.eye)) {
+      const both = m.margin === "minimum";
+      for (const side of both ? [-1, 1] : [["low", "left"].includes(m.margin) ? -1 : 1]) {
+        const length = Math.max(m.value * scale - 1, 1), x = side < 0 ? middle - 1 - length : middle + 1;
+        const bar = add(svg, "rect", { class: "result", x, y, width: length, height: 14, rx: 4 });
+        add(bar, "title", {}, `${both ? "At least this on both sides" : m.margin}: ${marginText(m)} ${unit}`);
+        const end = middle + side * m.value * scale;
+        if (!both) add(svg, "text", { class: "value", x: Math.min(Math.max(end, LEFT + 14), W - RIGHT - 14), y: y - 4, "text-anchor": "middle" }, marginText(m));
+        for (const r of earlier) {
+          const o = r.margins.find(same(m));
+          if (!o) continue;
+          const dot = add(svg, "circle", { class: "earlier", cx: middle + side * o.value * scale, cy: y + 22, r: 3.5 });
+          add(dot, "title", {}, `${marginTime(r.time)}: ${marginText(o)} ${unit}`);
+        }
+      }
+      if (both) add(svg, "text", { class: "value", x: middle, y: y - 4, "text-anchor": "middle" }, `${m.exceeds ? "" : "≥ "}${marginText(m)} on both sides`);
+    }
+  });
+
+  const legend = add(box, "div", { class: "margin-legend" });
+  for (const [name, text] of [["result", "Result"], ...(known ? [["range", "What the receiver can measure"]] : []),
+                              ...(earlier.length ? [["earlier", `Earlier results (${earlier.length})`]] : [])]) {
+    const item = add(legend, "span");
+    add(item, "i", { class: name });
+    item.append(text);
+  }
+  const nameOf = m => [`Lane ${m.lane}`, m.eye && `${m.eye} eye`, m.margin !== "minimum" && m.margin].filter(Boolean).join(" ");
+  // One or two can be anything, and they are never exactly the same. This does not go away if it is
+  // run again and is still low.
+  const usual = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const lower = last.margins.map(m => [m, earlier.map(r => r.margins.find(same(m))).filter(Boolean).map(o => o.value)])
+    .filter(([m, values]) => values.length >= 3 && m.value < 0.85 * usual(values));
+  for (const [m, values] of lower) {
+    add(box, "p", { class: "lower" }, `⚠ ${nameOf(m)} is clearly lower than before, ${marginText(m)} ${unit} when it is usually ${marginText({ unit, value: usual(values) })} ${unit}.`);
+  }
+  add(box, "p", {}, `The USB4 spec does not tell what is enough. ${earlier.length ? "Compare to the earlier results, the cable or the other end can be different in those though." : "Results are kept, so the next ones can be compared to this."}`);
+  const details = add(box, "details");
+  add(details, "summary", {}, "Values");
+  add(details, "div", { id: "margin-values" });
+  table("margin-values", ["Receiver", "Margin", "Earlier"], last.margins.map(m => {
+    const values = earlier.map(r => r.margins.find(same(m))).filter(Boolean).map(o => o.value).sort((a, b) => a - b);
+    return { cells: [nameOf(m), `${m.exceeds ? "> " : ""}${+m.value.toFixed(3)} ${unit}`,
+                     values.length ? `${marginText({ unit, value: values[0] })} – ${marginText({ unit, value: values.at(-1) })} ${unit}` : ""] };
+  }), "");
+}
 
 function selectHost(name, time = null) {
   const h = hosts.find(h => h.name === name);

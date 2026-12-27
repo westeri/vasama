@@ -11,6 +11,8 @@ import sqlite3
 import threading
 import zlib
 
+from . import changes
+
 VERSION = 4
 SCHEMA = """
 CREATE TABLE events (
@@ -213,6 +215,24 @@ class Database:
              "command": json.loads(command), "message": message, "margins": json.loads(margins)}
             for time, host, who, action, command, message, margins in rows
         ]
+
+    def margins(self, uuid, adapter, retimer, limit=100):
+        """Returns the latest margins of a receiver, the newest first."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT time, command, margins FROM changes WHERE action = 'done' AND margins != '[]' "
+                "ORDER BY id DESC").fetchall()
+        found = []
+        for time, command, margins in rows:
+            command, margins = json.loads(command), json.loads(margins)
+            if (command.get("uuid"), command.get("adapter"), command.get("retimer")) != (
+                    uuid, adapter, retimer):
+                continue
+            changes.add_missing(margins)
+            found.append({"time": time, "test": command["test"], "margins": margins})
+            if len(found) == limit:
+                break
+        return found
 
     def add_read(self, time, place, registers):
         """Adds registers that were read. Returns ID of it."""

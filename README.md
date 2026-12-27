@@ -149,7 +149,9 @@ By default nothing can be changed from the page. Start the agent with
 - Authorize and de-authorize PCIe tunnel of a router
 - Receiver margining of a link or a retimer, in hardware if it is supported.
   Software margining takes longer. Needs a kernel with
-  `CONFIG_USB4_DEBUGFS_MARGINING=y`
+  `CONFIG_USB4_DEBUGFS_MARGINING=y`. The results are drawn with what the receiver
+  can measure, and with the earlier results of the same receiver at the same speed.
+  The USB4 spec does not tell what is enough
 
 Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it

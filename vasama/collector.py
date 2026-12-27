@@ -270,6 +270,8 @@ class Collector:
                 return "trace" in result
             return ("registers" if registers.is_read(command) else "margins") in result
 
+        if isinstance(result, dict):
+            changes.add_missing(result.get("margins"))
         if not any(lab.matches(result, r) for r in (changes.RESULT, registers.RESULT, traces.RESULT)):
             raise ValueError("unexpected data")
         if len(result.get("margins", [])) > changes.MAX_MARGINS:
@@ -602,6 +604,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
 
+    def find_margins(self, query):
+        """Finds the latest margins of a receiver."""
+        uuid, adapter, retimer = (query.get(k, [""])[0] for k in ("uuid", "adapter", "retimer"))
+        if not re.fullmatch("[0-9]{1,2}", adapter) or not re.fullmatch("[0-9]{0,2}", retimer):
+            self.reply(http.HTTPStatus.BAD_REQUEST)
+            return
+        found = self.server.collector.database.margins(uuid, int(adapter),
+                                                       int(retimer) if retimer else None)
+        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+
     def find_traces(self, query):
         """Finds the traces of a host, or contents of one of them."""
         number = query.get("id", [""])[0]
@@ -693,6 +705,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_log(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/registers":
             self.find_reads(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/margins":
+            self.find_margins(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/trace":
             self.find_traces(urllib.parse.parse_qs(url.query))
         else:

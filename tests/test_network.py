@@ -443,7 +443,8 @@ class Network(unittest.TestCase):
             self.assertEqual(json.loads(self.change(RESET)[1]), {"done": False, "message": "broken", "margins": []})
 
     def test_margins(self):
-        margin = {"lane": 0, "margin": "low", "eye": None, "value": 97.5, "unit": "mV", "exceeds": False}
+        margin = {"lane": 0, "margin": "low", "eye": None, "value": 97.5, "unit": "mV", "exceeds": False,
+                  "limit": 200, "speed": 3, "ber": 1e-6}
         margins = [margin, {**margin, "margin": "high", "value": 90}, {**margin, "lane": 1, "exceeds": True}]
         command = {**RESET, "operation": "margining", "retimer": 1, "test": "voltage"}
         with unittest.mock.patch.object(changes, "run", return_value=margins):
@@ -453,6 +454,20 @@ class Network(unittest.TestCase):
         self.assertEqual(event["what"], "Voltage margining of 0-0 port 3 retimer 1")
         self.assertEqual(event["details"], "lane 0: 90 mV, lane 1: > 97.5 mV")
         self.assertEqual(self.server.collector.database.changes()[-1]["margins"], margins)
+
+        place = f"/api/margins?uuid={HOST_UUID}&adapter=3&retimer="
+        found = json.loads(self.get(place + "1")[1])
+        self.assertEqual([(r["test"], r["margins"]) for r in found], [("voltage", margins)])
+        self.assertEqual(json.loads(self.get(place)[1]), [])
+        self.assertEqual(self.get(place + "x")[0], 400)
+
+    def test_margins_of_earlier_agent(self):
+        old = {"lane": 0, "margin": "low", "eye": None, "value": 97.5, "unit": "mV", "exceeds": False}
+        command = {**RESET, "operation": "margining", "retimer": None, "test": "voltage"}
+        with unittest.mock.patch.object(changes, "run", return_value=[old]):
+            self.start_agent()
+            self.assertEqual(json.loads(self.change(command)[1])["margins"],
+                             [{**old, "limit": None, "speed": None, "ber": None}])
 
     def test_change_without_answer(self):
         self.start_agent(lambda *args: None)

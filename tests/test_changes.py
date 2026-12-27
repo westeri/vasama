@@ -95,7 +95,9 @@ class Margining:
     """Port that has two lanes and margins of both are always in the results."""
 
     def __init__(self, hardware=True, all_lanes=False, time=None):
-        self.caps = {"hardware": hardware, "all_lanes": all_lanes, "time": time}
+        self.caps = {"hardware": hardware, "all_lanes": all_lanes, "time": time,
+                     "max_voltage_offset": 100.0, "ber_level_contour": [11, 12]}
+        self.ber_level_contour = None
         self.runs = []
 
     def run(self):
@@ -146,7 +148,9 @@ def margining_device(margining, states=("CL0", "CL0")):
     device = Device()
     for i, state in enumerate(states):
         device.adapters[3 + i] = types.SimpleNamespace(
-            is_lane0=i == 0, is_lane1=i == 1, state=state, margining=lambda retimer: margining)
+            is_lane0=i == 0, is_lane1=i == 1, state=state, margining=lambda retimer: margining,
+            register=lambda name, cached: types.SimpleNamespace(
+                fields=lambda: {"Current Link Speed": 4}))
     return device
 
 
@@ -285,6 +289,19 @@ class Changes(unittest.TestCase):
             self.run_change(MARGINING, margining_device(margining, states))
             self.assertEqual(margining.runs, [("hardware", "voltage", lane) for lane in lanes])
             self.assertEqual([m["lane"] for m in self.result], [0] if lanes == ["0"] else [0, 1])
+            self.assertTrue(lab.matches(self.result, [changes.MARGIN]))
+            self.assertEqual([(m["limit"], m["speed"], m["ber"]) for m in self.result],
+                             [(100, 3, None)] * len(self.result))
+
+    def test_margining_error_ratio(self):
+        margining = Margining()
+        for level, found in ((None, None), (12, 1e-6), (11, 3e-7), (0, 1e-12)):
+            margining.ber_level_contour = level
+            self.assertEqual(changes.error_ratio(margining), found)
+        margining.ber_level_contour, margining.caps["ber_level_contour"] = None, [12, 12]
+        self.assertEqual(changes.error_ratio(margining), 1e-6)
+        margining.caps["ber_level_contour"] = None
+        self.assertIsNone(changes.error_ratio(margining))
 
     def test_software_margining(self):
         limits = {(0, "low"): 0, (0, "high"): 37, (1, "low"): 99, (1, "high"): 100}
@@ -306,6 +323,7 @@ class Changes(unittest.TestCase):
         self.run_change({**MARGINING, "test": "time"}, margining_device(margining, ("CL0", "CLd")))
         self.assertEqual([(m["margin"], m["value"], m["unit"]) for m in self.result],
                          [("left", 0.2, "UI"), ("right", 0.3, "UI")])
+        self.assertEqual([(m["limit"], m["speed"], m["ber"]) for m in self.result], [(0.5, 3, None)] * 2)
 
     def test_software_margining_fails(self):
         limits = {(0, "low"): 50, (0, "high"): 50}

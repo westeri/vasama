@@ -21,9 +21,12 @@ COMMANDS = {
     "trace": {"operation": str, "enabled": bool},
     "write-register": registers.WRITE,
 }
+# Limit is the largest one the receiver can measure, speed is generation of the link and ber is the
+# bit error ratio the hardware used.
 MARGIN = {
     "lane": int, "margin": str, "eye": lab.OPTIONAL_STR, "value": (int, float), "unit": str,
-    "exceeds": bool,
+    "exceeds": bool, "limit": (int, float, type(None)), "speed": lab.OPTIONAL_INT,
+    "ber": (int, float, type(None)),
 }
 RESULT = {"id": str, "done": bool, "message": str, "margins": [MARGIN]}
 MAX_MARGINS = 64
@@ -89,6 +92,13 @@ def describe(command):
         retimer = f" retimer {command['retimer']}" if command["retimer"] else ""
         return f"{command['test'].capitalize()} margining of {command['device']} port {command['adapter']}{retimer}"
     return f"{'Authorize' if command['authorized'] else 'De-authorize'} {command['device']}"
+
+
+def add_missing(margins):
+    """Adds what the earlier agents do not send. This does not check anything."""
+    for m in margins if isinstance(margins, list) else []:
+        if isinstance(m, dict):
+            m.update({k: None for k in ("limit", "speed", "ber") if k not in m})
 
 
 def describe_margins(margins):
@@ -166,6 +176,7 @@ def run_software(margining, test, lanes):
                     margins.append({
                         "lane": int(lane), "margin": side or "minimum", "eye": eye,
                         "value": offset * limit / steps, "unit": unit, "exceeds": offset == steps,
+                        "limit": limit, "speed": None, "ber": None,
                     })
     except BaseException:
         # Do not leave the counters running.
@@ -174,6 +185,17 @@ def run_software(margining, test, lanes):
             margining.run()
         raise
     return margins
+
+
+def error_ratio(margining):
+    """Returns the bit error ratio of hardware margining, None if it is not known."""
+    level = margining.ber_level_contour
+    lowest, highest = margining.caps["ber_level_contour"] or (None, None)
+    if level is None and lowest == highest:
+        level = lowest  # Cannot be selected
+    if level is None:
+        return None
+    return float(f"{3 if level % 2 else 1}e{level // 2 - 12}")
 
 
 def run_margining(device, command):
@@ -197,18 +219,22 @@ def run_margining(device, command):
     other = device.adapter(command["adapter"] + 1)
     if other.is_lane1 and other.state.startswith("CL") and other.state != "CLd":
         lanes.append("1")
+    speed = (supported_speeds(lane_fields(adapter)["Current Link Speed"]) or [None])[0]
     if not margining.caps["hardware"]:
-        return run_software(margining, command["test"], lanes)
+        return [{**m, "speed": speed} for m in run_software(margining, command["test"], lanes)]
     if margining.caps["all_lanes"]:
         lanes = ["all"]
     margining.mode = "hardware"
     margining.test = command["test"]
+    limit = (margining.caps["time"]["max_offset"] if command["test"] == "time"
+             else margining.caps["max_voltage_offset"])
+    more = {"limit": limit, "speed": speed, "ber": error_ratio(margining)}
     margins = []
     for lane in lanes:
         margining.lanes = lane
         for m in margining.run().margins:
             if lane in ("all", str(m.lane)):
-                margins.append({k: getattr(m, k) for k in MARGIN})
+                margins.append({**{k: getattr(m, k) for k in MARGIN if k not in more}, **more})
     return margins
 
 
