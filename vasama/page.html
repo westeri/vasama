@@ -108,11 +108,16 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .adapters .disabled, .adapters .none { color: var(--off); }
 .adapters .inactive { color: var(--bad); }
 .history .removed, .history .failed { color: var(--bad); }
-.actions { margin-top: 14px; border-top: 1px solid var(--line); }
-.actions div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
-.actions div:last-child { border-bottom: 0; }
+.actions { margin-top: 14px; border-top: 1px solid var(--line); container-type: inline-size; }
+.actions > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.actions > div:last-child { border-bottom: 0; }
 .actions span { margin-right: auto; }
 .actions button { min-width: 70px; }
+/* The buttons stay together, below the name if there is no room next to it. */
+.actions .group { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
+@container (max-width: 320px) {
+  .actions .group:has(:nth-child(4)) { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+}
 .actions:empty { display: none; }
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
          padding: 18px; width: min(420px, calc(100vw - 32px)); }
@@ -668,8 +673,9 @@ function showActions(box, actions) {
     const row = add(box, "div");
     const { device } = group[0];
     add(row, "span", {}, devices.size > 1 ? `${device} ${where.slice(device.length + 1)}` : where.slice(device.length + 1).replace(/^p/, "P"));
+    const buttons = add(row, "div", { class: "group" });
     for (const a of group) {
-      add(row, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.button || a.ok)
+      add(buttons, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.button || a.ok)
         .addEventListener("click", () => change(a));
     }
   }
