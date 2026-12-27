@@ -106,6 +106,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .credits .used { background: var(--focus); }
 .credits .reserved { background: var(--link); }
 .credits .lost { grid-column: 1 / -1; color: var(--busy); }
+.credits table { grid-column: 1 / -1; margin-top: 4px; }
+.credits th, .credits td { padding: 2px 0 2px 14px; text-align: right; font-variant-numeric: tabular-nums; }
+.credits th:first-child, .credits td:first-child { padding-left: 0; text-align: left; }
+.credits .none { color: var(--off); }
+.credits p { grid-column: 1 / -1; margin: 2px 0 0; color: var(--ink-2); }
 .states { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--ink-2); }
 .states button { margin-left: auto; }
 .states + .adapters { margin-top: 6px; }
@@ -823,14 +828,35 @@ function showCredits(before, ends) {
   for (const [name, c] of found) {
     add(box, "span", {}, `Credits of ${name}`);
     add(box, "span", { class: "minor" }, `${c.used} of ${c.total} used${c.reserved ? `, ${c.reserved} reserved` : ""}`);
-    const bar = add(box, "div", { class: "bar", title: [
-      ...c.pools.filter(p => p.total).map(p => `${p.name}: ${p.used} of ${p.total}`),
-      c.shared ? `shared by many paths: ${c.shared}` : ""].filter(Boolean).join("\n") });
+    const bar = add(box, "div", { class: "bar" });
     for (const kind of ["used", "reserved"]) {
       if (c[kind] > 0) add(bar, "div", { class: kind }).style.width = `${100 * c[kind] / c.total}%`;
     }
     if (c.used && !c.paths) add(box, "span", { class: "lost" }, "⚠ These are used by nothing, the kernel did not release them.");
   }
+  showPools(box, found);
+}
+// The numbers are the same as the kernel has them, one column for each end.
+function showPools(box, found) {
+  const names = [...new Set(found.flatMap(([, c]) => c.pools.filter(p => p.total || p.used).map(p => p.name)))];
+  const shared = found.some(([, c]) => c.shared);
+  // The bars tell the same if everything is in the common pool.
+  if (names.length < 2 && !shared) return;
+  const table = add(box, "table");
+  const row = (name, cells, kind = "td") => {
+    const tr = add(table, "tr");
+    add(tr, kind, {}, name);
+    cells.forEach(text => add(tr, kind, text === "–" ? { class: "none" } : {}, text));
+  };
+  row("Pool", found.map(([name]) => name), "th");
+  for (const name of names) {
+    row(name, found.map(([, c]) => {
+      const pool = c.pools.find(p => p.name === name);
+      return pool && (pool.total || pool.used) ? `${pool.used} of ${pool.total}` : "–";
+    }));
+  }
+  if (shared) row("Shared by paths", found.map(([, c]) => c.shared || "–"));
+  if (found.some(([, c]) => c.reserved)) add(box, "p", {}, "The other pools are taken from the common one, so they are counted as used there.");
 }
 function laneActions(host, n, adapter) {
   const p = n && n.ports.find(p => p.adapter === adapter);
