@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:">
-<title>vasama</title>
+<title>Vasama · USB4/Thunderbolt lab</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23134a7a'/><path d='M5 27 14 18' stroke='%23e6eff9' stroke-width='3' stroke-linecap='round'/><path d='M28 4 9.5 11.5l8 3z' fill='%23e6eff9'/><path d='M28 4 20.5 22.5l-3-8z' fill='%23f2a600'/></svg>">
 <style>
 /* These are the same as in tbtools. */
@@ -2019,6 +2019,7 @@ $("history-note").addEventListener("click", () => change({
   },
 }));
 if (past !== null) {
+  document.title = `Vasama · ${new Date(past * 1000).toLocaleString()}`;
   $("past").hidden = false;
   $("past-text").textContent = hosts.length ? `This is how it was on ${new Date(past * 1000).toLocaleString()}`
     : `Nothing was saved before ${new Date(past * 1000).toLocaleString()}`;
