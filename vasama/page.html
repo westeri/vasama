@@ -37,8 +37,8 @@ body { margin: 0; background: var(--page); color: var(--ink);
 header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 24px;
          background: var(--brand); color: #ffffff; }
 header .summary { color: #d3e6f8; }
-header button { margin-left: auto; background: #ffffff1f; border-color: #ffffff66; }
-header button:hover { background: #ffffff33; }
+header button { margin-left: auto; color: inherit; background: #ffffff1f; border-color: #ffffff66; }
+header button:hover:not(:disabled) { background: #ffffff33; border-color: #ffffff99; }
 header :focus-visible { outline-color: #ffffff; }
 .logo { width: 24px; height: 24px; margin-right: -10px; }
 h1 { font-size: 18px; margin: 0; }
@@ -47,8 +47,11 @@ h2 { font-size: 14px; margin: 0 0 8px; }
 .kinds { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 10px 16px; }
 .kinds:empty { display: none; }
 .kinds label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
-button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line);
-         border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+button { font: inherit; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--ink); background: var(--surface);
+         border: 1px solid var(--link); border-radius: 6px; padding: 4px 12px; cursor: pointer;
+         transition: background .1s, border-color .1s; }
+button:hover:not(:disabled) { background: var(--hover); border-color: var(--focus); }
+button.danger:hover:not(:disabled) { color: var(--bad); border-color: var(--bad); }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 16px; align-items: start;
        padding: 16px 24px 24px; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
@@ -97,7 +100,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .adapters .disabled, .adapters .none { color: var(--off); }
 .adapters .inactive { color: var(--bad); }
 .history .removed, .history .failed { color: var(--bad); }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.actions { margin-top: 14px; border-top: 1px solid var(--line); }
+.actions div { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.actions div:last-child { border-bottom: 0; }
+.actions span { margin-right: auto; }
+.actions button { min-width: 76px; }
 .actions:empty { display: none; }
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
          padding: 18px; width: min(420px, calc(100vw - 32px)); }
@@ -112,6 +119,9 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top
 dialog .bad { color: var(--bad); }
 button:disabled { opacity: .5; cursor: default; }
 button.main { background: var(--focus); border-color: var(--focus); color: var(--surface); }
+button.main:hover:not(:disabled) { background: var(--focus); filter: brightness(1.12); }
+button.main.danger, button.main.danger:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); color: var(--surface); }
+dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .key { flex: none; }
 .hostbox { cursor: pointer; outline: none; }
 .hostbox.selected .group, .hostbox:focus-visible .group { stroke: var(--focus); stroke-width: 2; }
@@ -442,9 +452,25 @@ function select(what, heading, rows, trace, actions = [], adapters = []) {
     add(list, "dt", {}, k);
     add(list, "dd", {}, v);
   }
-  const buttons = add(box, "div", { class: "actions" });
-  for (const a of actions) add(buttons, "button", { type: "button" }, a.label).addEventListener("click", () => change(a));
+  showActions(add(box, "div", { class: "actions" }), actions);
   if (adapters.length) showAdapters(box, adapters);
+}
+
+// One row for each port or retimer.
+function showActions(box, actions) {
+  const rows = new Map();
+  for (const a of actions) rows.set(a.where, [...(rows.get(a.where) || []), a]);
+  // No need to repeat the device if there is only one.
+  const devices = new Set(actions.map(a => a.device));
+  for (const [where, group] of rows) {
+    const row = add(box, "div");
+    const { device } = group[0];
+    add(row, "span", {}, devices.size > 1 ? `${device} ${where.slice(device.length + 1)}` : where.slice(device.length + 1).replace(/^p/, "P"));
+    for (const a of group) {
+      add(row, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.ok === "Run" ? "Margin" : a.ok)
+        .addEventListener("click", () => change(a));
+    }
+  }
 }
 
 // The same colors as in tbman.
@@ -473,7 +499,8 @@ let busy = false;  // The page is not updated when this is set
 function resetAction(host, n, adapter) {
   if (!host.changeable || !n || !n.uuid || !n.usb4_version) return [];
   return [{
-    label: `Reset ${host.name} ${n.id} port ${adapter}`, ok: "Reset", host: host.name,
+    title: `Reset ${host.name} ${n.id} port ${adapter}`, ok: "Reset", danger: true, host: host.name,
+    device: `${host.name} ${n.id}`, where: `${host.name} ${n.id} port ${adapter}`,
     text: "Everything behind this port is disconnected and connected again. PCIe tunnels may need to be " +
           "authorized again. If there is another host behind it, the link may stay down until the port " +
           "of that host is reset too.",
@@ -484,7 +511,8 @@ function marginAction(host, n, adapter, retimer = null) {
   if (!host.changeable || !n || !n.uuid) return [];
   const what = `${host.name} ${n.id} port ${adapter}${retimer ? ` retimer ${retimer}` : ""}`;
   return [{
-    label: `Margin ${what}`, title: `Receiver margining of ${what}`, ok: "Run", host: host.name, margining: true,
+    title: `Receiver margining of ${what}`, ok: "Run", host: host.name, margining: true,
+    device: `${host.name} ${n.id}`, where: what,
     text: "Measures how much margin the receiver has on each lane. The link stays up. Time margining is " +
           "not run if it would cause errors on the link.",
     command: { operation: "margining", device: n.id, uuid: n.uuid, adapter, retimer, test: "voltage" },
@@ -494,9 +522,8 @@ function authorizeAction(host, n) {
   if (!host.changeable || !n.uuid || n.kind !== "router" || n.route === 0 || n.authorized === null) return [];
   const authorized = !n.authorized;
   return [{
-    label: authorized ? "Authorize PCIe" : "De-authorize PCIe",
     title: `${authorized ? "Authorize" : "De-authorize"} PCIe of ${host.name} ${n.id}`, ok: authorized ? "Authorize" : "De-authorize",
-    host: host.name,
+    danger: !authorized, host: host.name, device: `${host.name} ${n.id}`, where: `${host.name} ${n.id} PCIe`,
     text: authorized
       ? `Creates PCIe tunnel to ${title(n)} (${n.id}), and to the routers before it if they do not have it.`
       : `Removes PCIe tunnel of ${title(n)} (${n.id}). All PCIe devices behind it are lost, also the ones in use.`,
@@ -510,10 +537,11 @@ let current = null;
 function change(action) {
   current = action;
   busy = true;
-  $("change-title").textContent = action.title || action.label;
+  $("change-title").textContent = action.title;
   $("change-text").textContent = action.text;
   $("change-status").textContent = "";
   $("change-ok").textContent = action.ok;
+  $("change-ok").classList.toggle("danger", !!action.danger);
   $("change-ok").hidden = false;
   $("change-ok").disabled = false;
   $("change-cancel").textContent = "Cancel";
