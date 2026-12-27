@@ -310,7 +310,7 @@ class Network(unittest.TestCase):
                 while data := root.recv(agent.MAX_COMMAND):
                     result = answer(agent.parse_request(data), allow_changes)
                     if result:
-                        root.send(agent.encode_answer(result))
+                        agent.send_answer(root, result)
 
         for target, args in ((serve, ()), (agent.command_loop, (self.client, network, allow_changes))):
             threading.Thread(target=target, args=args, daemon=True).start()
@@ -437,12 +437,26 @@ class Network(unittest.TestCase):
             self.assertEqual(self.read(READ), (409, b"timeout"))
         many = [{**REGISTER, "offset": i} for i in range(5000)]
         with unittest.mock.patch.object(registers, "run", return_value=many):
+            # Does not fit to the socket at once.
+            status, data = self.read(READ)
+            self.assertEqual((status, json.loads(data)["registers"]), (200, many))
+        with (unittest.mock.patch.object(registers, "run", return_value=many),
+              unittest.mock.patch.object(agent, "MAX_ANSWER", 200000)):
             self.assertEqual(self.read(READ), (409, b"there are too many registers"))
         self.assertEqual(self.read(READ, host="other")[0], 409)
         self.assertEqual(self.read({**READ, "adapter": 64})[0], 400)
         self.assertEqual(self.read(RESET)[0], 400)
         self.assertEqual(self.read(READ, viewer=b"wrong")[0], 401)
         self.assertEqual(self.read(READ, content_type="text/plain")[0], 415)
+
+    def test_late_answer(self):
+        root, network = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with root, network, unittest.mock.patch.object(agent, "MAX_PART", 10):
+            for i in ("1", "2"):
+                agent.send_answer(root, {"id": i, "message": "x" * 50})
+            self.assertEqual(json.loads(agent.receive_answer(network, {"id": "2"}))["id"], "2")
+            root.close()
+            self.assertIsNone(agent.receive_answer(network, {"id": "3"}))
 
     def test_registers_at_the_same_time(self):
         def slow(command):

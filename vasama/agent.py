@@ -25,6 +25,7 @@ import select
 import signal
 import socket
 import ssl
+import struct
 import sys
 import threading
 import time
@@ -48,7 +49,9 @@ LOG_BATCH = 500
 PRODUCT_UUID = "/sys/class/dmi/id/product_uuid"
 
 MAX_COMMAND = 16384
-MAX_ANSWER = 200000  # More than this does not fit to the socket
+MAX_ANSWER = 3 << 20
+MAX_PART = 65536  # Of the answer, all of it does not fit to the socket
+SEND_TIMEOUT = 10
 CHANGE_TIMEOUT = 30
 
 
@@ -261,7 +264,7 @@ class Reader:
         try:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            self.commands.send(encode_answer(answer(request, self.allow_changes)))
+            send_answer(self.commands, answer(request, self.allow_changes))
         except BaseException as err:  # Must not continue as the parent
             log(f"Failed to answer to the collector: {err}")
         finally:
@@ -336,6 +339,32 @@ def answer(request, allow_changes):
     if registers.is_read(request["command"]):
         return read_registers(request)
     return make_change(request, allow_changes)
+
+
+def answer_header(request):
+    return json.dumps(request["id"]).encode() + b"\n"
+
+
+def send_answer(commands, result):
+    """Sends the answer in parts, the last one is marked with a dot."""
+    header, data = answer_header(result), encode_answer(result)
+    for i in range(0, len(data), MAX_PART):
+        last = i + MAX_PART >= len(data)
+        commands.send(header + (b"." if last else b"+") + data[i:i + MAX_PART])
+
+
+def receive_answer(commands, request):
+    """Returns None if the other end is not there any more."""
+    header, data = answer_header(request), b""
+    while True:
+        part = commands.recv(MAX_COMMAND + MAX_PART)
+        if not part:
+            return None
+        # Skip the ones that were too late.
+        if part.startswith(header):
+            data += part[len(header) + 1:]
+            if part[len(header):len(header) + 1] == b".":
+                return data
 
 
 def encode_answer(result):
@@ -430,13 +459,7 @@ def forward_change(commands, data):
     commands.send(json.dumps(request).encode())
     commands.settimeout(CHANGE_TIMEOUT)
     try:
-        while True:
-            answer = commands.recv(MAX_ANSWER)
-            if not answer:
-                return None
-            # Skip the ones that were too late.
-            if json.loads(answer)["id"] == request["id"]:
-                return answer
+        return receive_answer(commands, request)
     except TimeoutError:
         contents = "registers" if registers.is_read(request["command"]) else "margins"
         return json.dumps(
@@ -641,6 +664,8 @@ def run(args):
     ours, theirs = None, None
     if not saved:
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        # If nobody waits for the answer any more.
+        ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", SEND_TIMEOUT, 0))
 
     read_end, write_end = os.pipe()
     log_read_end, log_write_end = os.pipe()
