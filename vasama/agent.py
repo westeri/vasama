@@ -98,12 +98,30 @@ class Reader:
         self.output.write(json.dumps(host).encode() + b"\n")
         self.output.flush()
 
+    def send_quick(self):
+        """Sends what can be found out without waking up the hardware."""
+        import tbtools
+
+        empty = {
+            "name": self.name, "kernel": platform.release(), "time": None, "errors": [],
+            "nodes": [], "tunnels": [],
+        }
+        try:
+            host = topology.quick_host(tbtools.find_devices(), self.host or empty)
+        except OSError:
+            # Something was removed at the same time, there will be an event about it.
+            return
+        # Changes in the tunnels cannot be seen here.
+        if not self.host or any(host[k] != self.host[k] for k in ("nodes", "tunnels")):
+            self.send(host)
+
     def run(self, network):
         import tbtools
 
         tbtools.mount_debugfs()
         # This must be before the first read so that nothing is missed.
         monitor = tbtools.Monitor()
+        self.send_quick()
         changed = True
         not_before = 0
 
@@ -123,11 +141,14 @@ class Reader:
         """Returns True if there were changes."""
         try:
             changed = any([is_change(e, self.host) for e in monitor.read(timeout=timeout)])
+            if not changed:
+                return False
+            self.send_quick()
             # There are many events when something is connected.
             end = time.monotonic() + MAX_SETTLE
-            while changed and time.monotonic() < end and monitor.read(timeout=SETTLE):
-                pass
-            return changed
+            while time.monotonic() < end and monitor.read(timeout=SETTLE):
+                self.send_quick()
+            return True
         except OSError as err:
             # Most likely there were too many events.
             log(f"Failed to read events: {err}")

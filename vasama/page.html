@@ -298,7 +298,7 @@ for (const h of lab.hosts) {
   const offline = h.online === false
     ? ` · ⚠ offline since ${new Date(h.last_seen * 1000).toLocaleString()}` : "";
   const text = add(svg, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
-                   `kernel ${h.kernel}`);
+                   `kernel ${h.kernel}${h.complete ? "" : " · reading ports and tunnels…"}`);
   if (offline || problems) add(text, "tspan", { class: "bad" }, `${offline}${problems}`);
   if (problems) add(text, "title", {}, h.errors.join("\n"));
 }

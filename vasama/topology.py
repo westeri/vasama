@@ -48,7 +48,7 @@ def ports(router):
     ]
 
 
-def node(device, errors):
+def node(device):
     data = {
         "id": device.kernel_name,
         "kind": device.kind,
@@ -71,13 +71,16 @@ def node(device, errors):
     }
     if device.parent_route is not None:
         data["parent"] = f"{device.domain}-{device.parent_route:x}"
-    if device.is_router:
-        try:
-            data["ports"] = ports(device)
-        except OSError as err:
-            # The rest does not need the registers.
-            errors.append(f"{device.kernel_name}: {err}")
     return data
+
+
+def add_retimers(nodes, devices):
+    by_route = {(n["domain"], n["route"]): n for n in nodes}
+    for device in devices:
+        if device.kind == "retimer":
+            parent = by_route.get((device.domain, device.route))
+            if parent:
+                parent["retimers"].append(retimer(device))
 
 
 def parent_adapter(device):
@@ -150,25 +153,56 @@ def host(name, state):
     """Returns topology of a single host."""
     errors = list(state.errors)
     devices = state.find_devices()
-    nodes = [node(d, errors) for d in devices if d.is_router or d.is_xdomain]
+    nodes = []
+    for device in devices:
+        if not device.is_router and not device.is_xdomain:
+            continue
+        nodes.append(node(device))
+        if device.is_router:
+            try:
+                nodes[-1]["ports"] = ports(device)
+            except OSError as err:
+                # The rest does not need the registers.
+                errors.append(f"{device.kernel_name}: {err}")
+    add_retimers(nodes, devices)
     try:
         tunnels = [tunnel(t, nodes) for t in state.find_tunnels()]
     except OSError as err:
         errors.append(f"tunnels: {err}")
         tunnels = []
 
-    by_route = {(n["domain"], n["route"]): n for n in nodes}
-    for device in devices:
-        if device.kind == "retimer":
-            parent = by_route.get((device.domain, device.route))
-            if parent:
-                parent["retimers"].append(retimer(device))
-
     return {
         "name": name,
+        "complete": True,
         "kernel": state.kernel,
         "time": state.time,
         "errors": errors,
         "nodes": nodes,
         "tunnels": tunnels,
+    }
+
+
+def quick_host(devices, previous):
+    """Returns topology of a single host without reading the registers.
+
+    This is fast and does not wake up the hardware. Ports and tunnels are the ones from the
+    previous topology that can still be there.
+    """
+    nodes = [node(d) for d in devices if d.is_router or d.is_xdomain]
+    add_retimers(nodes, devices)
+
+    known = {(n["id"], n["uuid"]): n for n in previous["nodes"]}
+    for n in nodes:
+        old = known.get((n["id"], n["uuid"]))
+        if old:
+            n["ports"] = old["ports"]
+    # Same name is not enough, it can be another device now.
+    same = {n["id"] for n in nodes if (n["id"], n["uuid"]) in known}
+
+    return {
+        **previous,
+        "complete": False,
+        "errors": [],
+        "nodes": nodes,
+        "tunnels": [t for t in previous["tunnels"] if same.issuperset(t["route"])],
     }

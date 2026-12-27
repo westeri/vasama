@@ -87,6 +87,31 @@ class Topology(unittest.TestCase):
         self.assertTrue(host["errors"])
         page.render(combined)
 
+    def test_quick(self):
+        devices = state(
+            device("0-0", "device", 0, unique_id=HOST_UUID),
+            device("0-1", "device", 1, unique_id=PEER_UUID),
+            device("0-3", "device", 3, unique_id="3"),
+        ).find_devices()
+        previous = topology.host("a", state(
+            device("0-0", "device", 0, unique_id=HOST_UUID),
+            device("0-1", "device", 1, unique_id=PEER_UUID),
+            device("0-3", "device", 3, unique_id="4"),
+        ))
+        port = {"adapter": 1, "state": "CL0", "upstream": False, "route": 1}
+        for n in previous["nodes"]:
+            n["ports"] = [port]
+        previous["tunnels"] = [
+            {"kind": "PCI", "src": "0-0:9", "dst": dst, "route": route, "details": None, "paths": []}
+            for dst, route in (("0-1:9", ["0-0", "0-1"]), ("0-3:9", ["0-0", "0-3"]))
+        ]
+        host = topology.quick_host(devices, previous)
+        lab.check_host(host)
+        self.assertFalse(host["complete"])
+        # The last one was replaced with another device.
+        self.assertEqual([n["ports"] for n in host["nodes"]], [[port], [port], []])
+        self.assertEqual([t["dst"] for t in host["tunnels"]], ["0-1:9"])
+
     def test_compressed(self):
         contents = state(device("0-0", "device", 0)).to_json().encode()
         with tempfile.TemporaryDirectory() as directory:

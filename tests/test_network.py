@@ -18,7 +18,7 @@ from .test_topology import HOST_UUID, PEER_UUID
 
 def host(uuid=HOST_UUID, **values):
     return {
-        "name": "", "kernel": "7.4.0", "time": 1, "errors": [], "tunnels": [],
+        "name": "", "complete": True, "kernel": "7.4.0", "time": 1, "errors": [], "tunnels": [],
         "nodes": [{
             "id": "0-0", "kind": "router", "domain": 0, "route": 0, "uuid": uuid,
             "vendor_id": 1, "device_id": 1, "vendor": None, "name": None, "generation": 4,

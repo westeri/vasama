@@ -28,7 +28,7 @@ TUNNEL = {
     "paths": [{"name": str, "hops": [HOP]}],
 }
 HOST = {
-    "name": str, "kernel": OPTIONAL_STR, "time": None, "errors": [str], "nodes": [NODE],
+    "name": str, "complete": bool, "kernel": OPTIONAL_STR, "time": None, "errors": [str], "nodes": [NODE],
     "tunnels": [TUNNEL],
 }
 
