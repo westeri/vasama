@@ -77,12 +77,26 @@ def adapter_state(adapter):
     return adapter.state
 
 
+def is_plugged(adapter):
+    """Returns True if there is a monitor, None if it cannot be known.
+
+    The field is reserved in the other adapters, also in DP IN.
+    """
+    if not adapter.kind.startswith("DisplayPort OUT"):
+        return None
+    try:
+        return bool(adapter.register("ADP_CS_4").fields()["Plugged"])
+    except KeyError:
+        return None
+
+
 def adapters(router):
     found = []
     for adapter in router.adapters:
         kind = adapter_kind(adapter)
         found.append({
             "adapter": adapter.number, "kind": kind, "state": adapter_state(adapter) if kind else None,
+            "plugged": is_plugged(adapter) if kind else None,
         })
     return found
 
@@ -295,7 +309,9 @@ def update_tunnels(host, events):
         active = states.get((node["id"], a["adapter"]))
         if active is None or (active and a["state"] != "Disabled"):
             return a
-        return {**a, "state": "Enabled" if active else "Disabled"}
+        # The tunnel is created only if there is a monitor. It can be removed for other reasons.
+        plugged = True if active and a["plugged"] is False else a["plugged"]
+        return {**a, "state": "Enabled" if active else "Disabled", "plugged": plugged}
 
     nodes = [{**n, "adapters": [adapter(n, a) for a in n["adapters"]]} for n in host["nodes"]]
     return {**host, "nodes": nodes, "tunnels": tunnels}

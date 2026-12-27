@@ -194,6 +194,7 @@ class Collector:
     def update(self, agent, host, age=0):
         # The agent only has this if it is true.
         tracing = isinstance(host, dict) and host.pop("tracing", False) is True
+        lab.add_missing(host)
         lab.check_host(host)
         host["tracing"] = tracing
         with self.changed:

@@ -62,6 +62,11 @@ logs of the hosts. Select a host or anything in it to see its log, or a line in
 the history to see the log around it.
 These are kept in `~/.local/share/vasama/vasama.db`, that is a SQLite database.
 
+DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor
+is connected, and all of them are blue when a tunnel uses them. If a monitor is
+connected but there is no DP IN left for it, this is seen when the topology changes
+the next time.
+
 Only messages about USB4, and warnings and worse are sent from the kernel log.
 Use `--full-log` in the agent to send all of it.
 

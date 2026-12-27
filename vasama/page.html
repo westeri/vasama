@@ -75,6 +75,13 @@ svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px;
 .port { fill: var(--surface); stroke: var(--link); }
 .port.used { fill: var(--link); }
 .retimer circle.dot { fill: var(--surface); stroke: var(--ink-2); stroke-width: 2; }
+.dp { cursor: pointer; outline: none; }
+.dp .shape { fill: none; stroke: var(--off); stroke-width: 1.3; stroke-linejoin: round; }
+.dp .stand { fill: none; stroke: var(--off); stroke-width: 1.3; }
+.dp.plugged .shape { fill: var(--off); }
+.dp.used .shape { fill: var(--dp); stroke: var(--dp); }
+.dp.used .stand { stroke: var(--dp); }
+.dp:hover .shape, .dp:focus-visible .shape, .dp.selected .shape { stroke: var(--focus); stroke-width: 2.5; }
 .tunnel { fill: none; stroke-width: 2; stroke-linejoin: round; }
 .node, .edge, .retimer, tr[tabindex] { cursor: pointer; outline: none; }
 .node:hover .box, .node:focus-visible .box, .node.selected .box { stroke: var(--focus); stroke-width: 2; }
@@ -319,7 +326,9 @@ const usb4 = n => n.kind === "xdomain" ? "other host"
 const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
 
 // Layout: one column for each level, one row for each leaf.
-const W = 190, H = 72, COL = 375, ROW = 108, PAD = 14, HEAD = 50;
+const isDp = a => /^DisplayPort (IN|OUT)/.test(a.kind || "");
+const hasDp = lab.hosts.some(h => h.nodes.some(n => n.adapters.some(isDp)));  // These need one more row
+const W = 190, H = hasDp ? 92 : 72, COL = 375, ROW = H + 36, PAD = 14, HEAD = 50;
 const SIDE = 34;  // Room for the retimers of a device next to the router
 const index = new Map(), edges = [], tunnels = [];
 let width = 0, y = 16;
@@ -618,7 +627,8 @@ function showAdapters(box, adapters) {
       tr.addEventListener("keydown", ev => { if (ev.key === "Enter") run(); });
     }
     add(tr, "td", { class: "num" }, a.adapter);
-    add(tr, "td", { class: a.kind ? "" : "none" }, a.kind || "Not implemented");
+    const kind = add(tr, "td", { class: a.kind ? "" : "none" }, a.kind || "Not implemented");
+    if (knowsPlug(a)) add(kind, "span", { class: a.plugged ? "" : "none" }, ` · ${plugText(a)}`);
     add(tr, "td", { class: a.state ? `num dot ${stateClass(a.state)}` : "" }, a.state || "");
   }
 }
@@ -893,6 +903,39 @@ for (const [key, p] of index) {
   interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`], openNode.get(key));
 }
 for (const p of index.values()) drawRetimers(p);
+
+// DP adapters are at the bottom of the router. These are filled when there is a monitor, or when a
+// tunnel uses them, and blue when there is a tunnel.
+const dpTunnel = (host, n, a) => tunnels.find(t => t.host === host && t.kind_.id === "dp" &&
+                                                   [t.src, t.dst].includes(`${n.id}:${a.adapter}`));
+// Not known for DP IN, or if the agent or collector is too old.
+const knowsPlug = a => typeof a.plugged === "boolean";
+const plugText = a => !knowsPlug(a) ? "" : a.plugged ? "monitor connected" : "no monitor";
+function drawDp(place) {
+  const { node: n, host } = place, found = n.adapters.filter(isDp);
+  const step = Math.min(36, 150 / found.length);
+  found.forEach((a, i) => {
+    const out = a.kind.startsWith("DisplayPort OUT"), t = dpTunnel(host, n, a);
+    const g = add(svg, "g", { class: `dp${t ? " used" : a.plugged ? " plugged" : ""}`,
+                              transform: `translate(${place.x + 12 + i * step} ${place.y + 69})` });
+    add(g, "rect", { x: -3, y: -4, width: step - 2, height: 22, fill: "transparent" });
+    // A monitor, or the connector.
+    add(g, "path", { class: "shape", d: out ? "M.5 .5H14.5V10H.5Z" : "M.5 1.5H14.5V7.5L11.5 10.5H.5Z" });
+    if (out) add(g, "path", { class: "stand", d: "M7.5 10V13M4 13H11" });
+    add(g, "text", { class: "minor", x: 18, y: 10 }, a.adapter);
+    mark(a, g);
+    const use = t ? "in use" : "not in use", plugged = plugText(a);
+    interactive(g, `${a.kind} ${n.id} adapter ${a.adapter}, ${plugged || use}`,
+      () => [`${a.kind} ${a.adapter}`, plugged, use], () => {
+        select(a, a.kind, [["Host", host.name], ["Router", `${title(n)} (${n.id})`], ["Adapter", a.adapter],
+          ["State", a.state], ["Monitor", !knowsPlug(a) ? null : a.plugged ? "connected" : "not connected"],
+          ["Tunnel", t ? `${t.src} to ${t.dst}` : "none"]]);
+        registersOf(host, n, a.adapter);
+        logOf([host.name]);
+      });
+  });
+}
+for (const p of index.values()) drawDp(p);
 
 function detailRows(t) {
   if (typeof t.details === "string") return [["Details", t.details]];

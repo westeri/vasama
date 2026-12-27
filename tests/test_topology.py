@@ -120,8 +120,9 @@ class Topology(unittest.TestCase):
 
         nodes = [
             {"id": name, "kind": kind, "parent": parent, "parent_adapter": adapter, "adapters": [
-                {"adapter": 9, "kind": "PCIe Down", "state": "Disabled"},
-                {"adapter": 12, "kind": "USB3 Gen X Down", "state": "U0"}]}
+                {"adapter": 9, "kind": "PCIe Down", "state": "Disabled", "plugged": None},
+                {"adapter": 12, "kind": "USB3 Gen X Down", "state": "U0", "plugged": None},
+                {"adapter": 11, "kind": "DisplayPort OUT", "state": "Disabled", "plugged": False}]}
             for name, kind, parent, adapter in (
                 ("0-0", "router", None, None), ("0-1", "router", "0-0", 1),
                 ("0-3", "router", "0-0", 3), ("0-501", "router", "0-1", 5),
@@ -141,7 +142,9 @@ class Topology(unittest.TestCase):
             ("DisplayPort", "0-3:5", "0-501:11", ["0-3", "0-0", "0-1", "0-501"]),
         ])
         states = {n["id"]: [a["state"] for a in n["adapters"]] for n in host["nodes"]}
-        self.assertEqual((states["0-1"], states["0-3"]), (["Enabled", "U0"], ["Disabled", "U0"]))
+        self.assertEqual((states["0-1"], states["0-3"]), (["Enabled", "U0", "Disabled"], ["Disabled", "U0", "Disabled"]))
+        self.assertEqual([n["adapters"][2]["plugged"] for n in host["nodes"]],
+                         [False, False, False, True, False])
         host = topology.update_tunnels(host, [event("deactivated", "1:9 <-> 501:9 (PCI)")])
         self.assertEqual([t["kind"] for t in host["tunnels"]], ["USB3 Gen X", "DMA", "DisplayPort"])
         self.assertEqual(host["nodes"][1]["adapters"][0]["state"], "Disabled")
@@ -150,7 +153,8 @@ class Topology(unittest.TestCase):
     def test_adapters(self):
         def adapter(number, kind, state, names=None, **values):
             def register(name):
-                return types.SimpleNamespace(value_name=(names or {})[name].get)
+                values = (names or {})[name]
+                return types.SimpleNamespace(value_name=values.get, fields=lambda: values)
             flags = dict.fromkeys(("is_lane0", "is_lane1", "is_protocol", "is_upstream"), False)
             return types.SimpleNamespace(number=number, kind=kind, state=state, register=register,
                                          **{**flags, **values})
@@ -163,10 +167,17 @@ class Topology(unittest.TestCase):
             adapter(4, "PCIe Down", "Enabled", ltssm, is_protocol=True),
             adapter(5, "PCIe Down", "Disabled", ltssm, is_protocol=True),
             adapter(6, "USB 3 Down", "Enabled", is_protocol=True),
+            adapter(7, "DisplayPort OUT", "Disabled", {"ADP_CS_4": {"Plugged": 1}}, is_protocol=True),
+            adapter(8, "DisplayPort OUT", "Disabled", {"ADP_CS_4": {"Plugged": 0}}, is_protocol=True),
+            adapter(9, "DisplayPort IN", "Disabled", {"ADP_CS_4": {"Plugged": 0}}, is_protocol=True),
+            adapter(10, "DisplayPort OUT", "Disabled", is_protocol=True),
         ])
         self.assertEqual([tuple(a.values()) for a in topology.adapters(router)], [
-            (1, "Lane 0 (upstream)", "CL0"), (2, "Lane 1", "CLd"), (3, None, None),
-            (4, "PCIe Down", "L1"), (5, "PCIe Down", "Disabled"), (6, "USB 3 Down", "Enabled"),
+            (1, "Lane 0 (upstream)", "CL0", None), (2, "Lane 1", "CLd", None), (3, None, None, None),
+            (4, "PCIe Down", "L1", None), (5, "PCIe Down", "Disabled", None),
+            (6, "USB 3 Down", "Enabled", None), (7, "DisplayPort OUT", "Disabled", True),
+            (8, "DisplayPort OUT", "Disabled", False), (9, "DisplayPort IN", "Disabled", None),
+            (10, "DisplayPort OUT", "Disabled", None),
         ])
 
     def test_compressed(self):

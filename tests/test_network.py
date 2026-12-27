@@ -265,6 +265,22 @@ class Network(unittest.TestCase):
         self.addCleanup(again.close)
         self.assertEqual(again.events(10), events)
 
+    def test_monitor(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+
+        def with_monitor(**values):
+            adapter = {"adapter": 11, "kind": "DisplayPort OUT", "state": "Disabled", **values}
+            return host(nodes=[{**host()["nodes"][0], "adapters": [adapter]}])
+
+        # The first one is from an earlier agent.
+        for state in (with_monitor(), with_monitor(plugged=False), with_monitor(plugged=True),
+                      with_monitor(plugged=True), with_monitor(plugged=False)):
+            self.send(self.client, state)
+        events = json.loads(self.get("/api/lab")[1])["history"]
+        self.assertEqual([e["details"] for e in reversed(events)],
+                         ["monitor connected to adapter 11", "monitor removed from adapter 11"])
+
     def test_log(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")

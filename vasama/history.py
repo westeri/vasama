@@ -38,6 +38,11 @@ def device_changes(old, new):
             yield "changed", title(n), "authorized" if n["authorized"] else "deauthorized"
         if o["nvm_version"] != n["nvm_version"] and o["nvm_version"] and n["nvm_version"]:
             yield "changed", title(n), f"NVM {o['nvm_version']} to {n['nvm_version']}"
+        plugged = {a["adapter"]: a["plugged"] for a in o["adapters"]}
+        for a in n["adapters"]:
+            if a["plugged"] is not None and a["plugged"] != bool(plugged.get(a["adapter"])):
+                yield ("changed", title(n),
+                       f"monitor {'connected to' if a['plugged'] else 'removed from'} adapter {a['adapter']}")
 
 
 def tunnel_changes(old, new):

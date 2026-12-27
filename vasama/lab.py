@@ -11,7 +11,10 @@ OPTIONAL_STR = (str, type(None))
 OPTIONAL_INT = (int, type(None))
 LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": None, "tx_lanes": None}
 PORT = {"adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT}
-ADAPTER = {"adapter": int, "kind": OPTIONAL_STR, "state": OPTIONAL_STR}
+# Plugged tells if there is a monitor, it is only known for DP OUT.
+ADAPTER = {
+    "adapter": int, "kind": OPTIONAL_STR, "state": OPTIONAL_STR, "plugged": (bool, type(None)),
+}
 RETIMER = {
     "id": str, "adapter": int, "index": int, "vendor_id": int, "device_id": int,
     "vendor": OPTIONAL_STR, "nvm_version": OPTIONAL_STR,
@@ -49,6 +52,21 @@ def matches(data, schema):
         )
     # True and False are integers too.
     return isinstance(data, schema) and (schema is bool or not isinstance(data, bool))
+
+
+# What the earlier agents do not send.
+MISSING = {"adapters": {"plugged": None}}
+
+
+def add_missing(host):
+    """Makes data from an earlier agent look like the current one. This does not check anything."""
+    nodes = host.get("nodes") if isinstance(host, dict) else None
+    for n in nodes if isinstance(nodes, list) else []:
+        for key, values in MISSING.items():
+            found = n.get(key) if isinstance(n, dict) else None
+            for data in found if isinstance(found, list) else []:
+                if isinstance(data, dict):
+                    data.update({k: v for k, v in values.items() if k not in data})
 
 
 def check_host(host):
