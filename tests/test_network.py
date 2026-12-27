@@ -341,7 +341,7 @@ class Network(unittest.TestCase):
         self.approve(self.key, "lab2")
         hub = {**host("hub")["nodes"][0], "id": "0-1", "route": 1, "parent": "0-0", "name": "Hub"}
         port = {"adapter": 1, "state": "CL0", "upstream": False, "route": None, "speeds": [],
-                "target_speed": None, "lanes": None}
+                "target_speed": None, "lanes": None, "credits": None}
         tunnel = {"kind": "PCIe", "src": "0-0:9", "dst": "0-1:9", "route": [], "details": None,
                   "paths": []}
         with_ports = host(nodes=[{**host()["nodes"][0], "ports": [port]}])
@@ -431,6 +431,18 @@ class Network(unittest.TestCase):
         self.assertEqual([e["details"] for e in reversed(events)],
                          ["port 1 lane 1 disabled", "port 1 both lanes disabled",
                           "port 1 both lanes enabled"])
+
+    def test_credits(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+
+        for used, paths in ((12, 0), (40, 2), (26, 0), (26, 0), (12, 0)):
+            pools = [{"name": "common", "used": used, "total": 58}, {"name": "DP", "used": 0, "total": 12}]
+            port = {"adapter": 1, "state": "CL0", "upstream": False, "route": None,
+                    "credits": {"pools": pools, "shared": 0, "paths": paths}}
+            self.send(self.client, host(nodes=[{**host()["nodes"][0], "ports": [port]}]))
+        events = json.loads(self.get("/api/lab")[1])["history"]
+        self.assertEqual([e["details"] for e in events], ["port 1 has 14 credits in use without any paths"])
 
     def test_log(self):
         self.client.post("/agent/ping")

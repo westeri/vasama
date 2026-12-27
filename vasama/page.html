@@ -100,6 +100,12 @@ dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; m
 dt { color: var(--ink-2); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .adapters { margin-top: 14px; font-size: 13px; }
+.credits { display: grid; grid-template-columns: 1fr auto; gap: 3px 14px; margin-top: 14px; font-size: 13px; }
+.credits .minor { color: var(--ink-2); }
+.credits .bar { grid-column: 1 / -1; display: flex; gap: 2px; height: 6px; margin-bottom: 5px; border-radius: 3px; overflow: hidden; background: var(--line); }
+.credits .used { background: var(--focus); }
+.credits .reserved { background: var(--link); }
+.credits .lost { grid-column: 1 / -1; color: var(--busy); }
 .states { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--ink-2); }
 .states button { margin-left: auto; }
 .states + .adapters { margin-top: 6px; }
@@ -795,6 +801,34 @@ function resetAction(host, n, adapter) {
 }
 // These need to know what the port supports, so the agent must not be too old either.
 const SPEED_NAMES = { 2: "Gen 2, 10 Gb/s per lane", 3: "Gen 3, 20 Gb/s per lane", 4: "Gen 4, 40 Gb/s per lane" };
+// The kernel takes the reserved pools from the common one, so they are counted as used there even if
+// nothing has allocated them.
+function creditsOf(port) {
+  const c = port && port.credits;
+  const common = c && c.pools.find(p => p.name === "common");
+  if (!common || !common.total) return null;
+  const reserved = c.pools.reduce((n, p) => p === common ? n : n + p.total - p.used, 0);
+  return { ...c, reserved, used: common.used - reserved, total: common.total };
+}
+// One row for each end of the link.
+function showCredits(before, ends) {
+  const found = ends.map(([name, port]) => [name, creditsOf(port)]).filter(([, c]) => c);
+  if (!found.length) return;
+  const box = document.createElement("div");
+  box.className = "credits";
+  before.before(box);
+  for (const [name, c] of found) {
+    add(box, "span", {}, `Credits of ${name}`);
+    add(box, "span", { class: "minor" }, `${c.used} of ${c.total} used${c.reserved ? `, ${c.reserved} reserved` : ""}`);
+    const bar = add(box, "div", { class: "bar", title: [
+      ...c.pools.filter(p => p.total).map(p => `${p.name}: ${p.used} of ${p.total}`),
+      c.shared ? `shared by many paths: ${c.shared}` : ""].filter(Boolean).join("\n") });
+    for (const kind of ["used", "reserved"]) {
+      if (c[kind] > 0) add(bar, "div", { class: kind }).style.width = `${100 * c[kind] / c.total}%`;
+    }
+    if (c.used && !c.paths) add(box, "span", { class: "lost" }, "⚠ These are used by nothing, the kernel did not release them.");
+  }
+}
 function laneActions(host, n, adapter) {
   const p = n && n.ports.find(p => p.adapter === adapter);
   if (!host.changeable || !n || !n.uuid || !n.usb4_version || !p || p.upstream || !p.speeds || !p.speeds.length ||
@@ -1580,6 +1614,10 @@ function selectLink(e) {
     ["Lanes", laneText(index.get(e.from).node.ports.find(p => p.adapter === e.node.parent_adapter))],
     ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
   ], null, linkActions(e));
+  const near = index.get(e.from), far = e.other ? index.get(e.to) : null;
+  const farPort = far ? e.other.parent_adapter : upstream(e.node), farNode = far ? far.node : e.node;
+  showCredits(document.querySelector("#details .actions"), [[near, near.node, e.node.parent_adapter], [far || near, farNode, farPort]]
+    .map(([place, n, a]) => [`${far && !e.loop ? `${place.host.name} ` : ""}${portName(n.id, a)}`, n.ports.find(p => p.adapter === a)]));
   registersOf(e.host, index.get(e.from).node, e.node.parent_adapter);
   logOf(e.other && !e.loop ? [e.host.name, index.get(e.to).host.name] : [e.host.name]);
 }

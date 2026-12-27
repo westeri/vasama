@@ -55,6 +55,19 @@ def lanes(router, adapter):
     }
 
 
+def credits(adapter):
+    """Returns how the credits are used, None if it is not known."""
+    # Earlier versions of tbtools do not have this.
+    found = adapter.read_credits() if hasattr(adapter, "read_credits") else None
+    if found is None:
+        return None
+    return {
+        "pools": [{"name": p.name, "used": p.used, "total": p.total} for p in found.pools],
+        "shared": found.shared.credits if found.shared else 0,
+        "paths": len(adapter.paths),
+    }
+
+
 def ports(router):
     """Returns the ports of the router, these are the lane 0 adapters."""
     return [
@@ -64,6 +77,7 @@ def ports(router):
             "upstream": adapter.is_upstream,
             "route": adapter.downstream_route,
             **lanes(router, adapter),
+            "credits": credits(adapter),
         }
         for adapter in router.adapters
         if adapter.is_lane0

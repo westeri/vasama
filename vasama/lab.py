@@ -15,9 +15,11 @@ OPTIONAL_INT = (int, type(None))
 LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": None, "tx_lanes": None}
 # Speeds are generations of the link that the port supports, target is the highest one it tries to
 # use. Lanes is how many of them are enabled. These are not known for all routers.
+# Paths is how many of them enter the router through the port, each needs credits.
+CREDITS = {"pools": [{"name": str, "used": int, "total": int}], "shared": int, "paths": int}
 PORT = {
     "adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT, "speeds": [int],
-    "target_speed": OPTIONAL_INT, "lanes": OPTIONAL_INT,
+    "target_speed": OPTIONAL_INT, "lanes": OPTIONAL_INT, "credits": (CREDITS, type(None)),
 }
 # Plugged tells if there is a monitor, it is only known for DP OUT.
 ADAPTER = {
@@ -80,7 +82,7 @@ REFRESH = {"operation": "refresh"}
 
 # What the earlier agents do not send.
 MISSING = {
-    "ports": {"speeds": [], "target_speed": None, "lanes": None},
+    "ports": {"speeds": [], "target_speed": None, "lanes": None, "credits": None},
     "adapters": {"plugged": None},
 }
 
@@ -94,6 +96,15 @@ def add_missing(host):
             for data in found if isinstance(found, list) else []:
                 if isinstance(data, dict):
                     data.update({k: v for k, v in values.items() if k not in data})
+
+
+def used_credits(credits):
+    """Returns how many credits the paths have.
+
+    The kernel takes the reserved pools from the common one, so they are counted as used there even
+    if nothing has allocated them.
+    """
+    return sum(p["used"] if p["name"] == "common" else p["used"] - p["total"] for p in credits["pools"])
 
 
 def check_host(host):

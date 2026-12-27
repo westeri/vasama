@@ -2,6 +2,8 @@
 
 import collections
 
+from . import lab
+
 
 def is_same(old, new):
     """Returns True if there is no need to save the new one too.
@@ -12,7 +14,7 @@ def is_same(old, new):
         nodes = [
             {**{k: n[k] for k in ("id", "uuid", "link", "authorized", "nvm_version", "retimers")},
              "plugged": [a["adapter"] for a in n["adapters"] if a["plugged"]],
-             "lanes": [(p["adapter"], p["lanes"], p["target_speed"]) for p in n["ports"]]}
+             "lanes": [(p["adapter"], p["lanes"], p["target_speed"], p["credits"]) for p in n["ports"]]}
             for n in host["nodes"]
         ]
         return nodes, sorted((t["kind"], t["src"], t["dst"]) for t in host["tunnels"])
@@ -35,6 +37,12 @@ def speed(link):
     rx = side(link["rx_speed"], link["rx_lanes"])
     tx = side(link["tx_speed"], link["tx_lanes"])
     return rx if rx == tx else f"RX {rx}, TX {tx}"
+
+
+def lost_credits(port):
+    """Returns how many credits are used by nothing. This is a bug in the kernel."""
+    found = port["credits"]
+    return lab.used_credits(found) if found and not found["paths"] else 0
 
 
 def device_changes(old, new):
@@ -60,6 +68,11 @@ def device_changes(old, new):
             if None not in (p["lanes"], lanes.get(p["adapter"])) and p["lanes"] != lanes[p["adapter"]]:
                 what = ("both lanes disabled", "lane 1 disabled", "both lanes enabled")[p["lanes"]]
                 yield "changed", title(n), f"port {p['adapter']} {what}"
+        lost = {p["adapter"]: lost_credits(p) for p in o["ports"]}
+        for p in n["ports"]:
+            count = lost_credits(p)
+            if count and count != lost.get(p["adapter"]):
+                yield "changed", title(n), f"port {p['adapter']} has {count} credits in use without any paths"
         plugged = {a["adapter"]: a["plugged"] for a in o["adapters"]}
         for a in n["adapters"]:
             if a["plugged"] is not None and a["plugged"] != bool(plugged.get(a["adapter"])):

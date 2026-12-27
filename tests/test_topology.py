@@ -100,7 +100,7 @@ class Topology(unittest.TestCase):
             device("0-3", "device", 3, unique_id="4"),
         ))
         port = {"adapter": 1, "state": "CL0", "upstream": False, "route": 1, "speeds": [2, 3],
-                "target_speed": 3, "lanes": 2}
+                "target_speed": 3, "lanes": 2, "credits": None}
         for n in previous["nodes"]:
             n["ports"] = [port]
         previous["tunnels"] = [
@@ -201,6 +201,27 @@ class Topology(unittest.TestCase):
         port, = topology.ports(router((0, 0), names=()))
         self.assertTrue(lab.matches(port, lab.PORT))
         self.assertEqual((port["speeds"], port["lanes"]), ([], None))
+        self.assertIsNone(port["credits"], "earlier tbtools")
+
+    def test_credits(self):
+        def pool(name, used, total):
+            return types.SimpleNamespace(name=name, used=used, total=total)
+
+        def adapter(found):
+            return types.SimpleNamespace(read_credits=lambda: found, paths=[1, 2])
+
+        self.assertIsNone(topology.credits(adapter(None)))
+        for pools, used in (
+            ((pool("common", 12, 58), pool("DP", 0, 3), pool("PCIe", 0, 9)), 0),
+            ((pool("common", 103, 158), pool("DP", 1, 2), pool("DMA", 0, 1)), 101),
+            ((pool("common", 0, 0),), 0),
+        ):
+            shared = types.SimpleNamespace(credits=14)
+            found = topology.credits(adapter(types.SimpleNamespace(pools=pools, shared=shared)))
+            self.assertTrue(lab.matches(found, lab.CREDITS))
+            self.assertEqual((lab.used_credits(found), found["shared"], found["paths"]), (used, 14, 2))
+        found = topology.credits(adapter(types.SimpleNamespace(pools=[], shared=None)))
+        self.assertEqual(found["shared"], 0)
 
     def test_compressed(self):
         contents = state(device("0-0", "device", 0)).to_json().encode()
