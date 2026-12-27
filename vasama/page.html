@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:">
 <title>vasama</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23134a7a'/><path d='M4 28 21 11' stroke='%23e6eff9' stroke-width='3' stroke-linecap='round'/><path d='M29 3 14 9l5 4 4 5z' fill='%23f2a600'/><path d='M9 23H3M9 23v6' stroke='%23e6eff9' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23134a7a'/><path d='M5 27 14 18' stroke='%23e6eff9' stroke-width='3' stroke-linecap='round'/><path d='M28 4 9.5 11.5l8 3z' fill='%23e6eff9'/><path d='M28 4 20.5 22.5l-3-8z' fill='%23f2a600'/></svg>">
 <style>
 /* These are the same as in tbtools. */
 :root {
@@ -40,8 +40,8 @@ header .summary { color: #d3e6f8; }
 header button { margin-left: auto; color: inherit; background: #ffffff1f; border-color: #ffffff66; }
 header button:hover:not(:disabled) { background: #ffffff33; border-color: #ffffff99; }
 header :focus-visible { outline-color: #ffffff; }
-.logo { width: 24px; height: 24px; margin-right: -10px; }
-h1 { font-size: 18px; margin: 0; }
+h1 { margin: 0; }
+.logo { display: block; width: 130px; height: 28px; }
 h2 { font-size: 14px; margin: 0 0 8px; }
 .summary { color: var(--ink-2); }
 .kinds { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 10px 16px; }
@@ -285,10 +285,12 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 </head>
 <body>
 <header>
-  <svg class="logo" viewBox="0 0 32 32" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M4 28 21 11M9 23H3M9 23v6" stroke="#e6eff9"/><path d="M29 3 14 9l5 4 4 5z" fill="#f2a600"/>
-  </svg>
-  <h1>vasama</h1><span class="summary" id="summary"></span>
+  <h1><svg class="logo" viewBox="0 0 148 32" fill="none" role="img" aria-label="Vasama">
+    <path d="M5 27 14 18" stroke="#e6eff9" stroke-width="3" stroke-linecap="round"/>
+    <path d="M28 4 9.5 11.5l8 3z" fill="#e6eff9"/><path d="M28 4 20.5 22.5l-3-8z" fill="#f2a600"/>
+    <path d="M41 8 48 24 55 8M59 24 66 8 73 24M88 10.6C86.6 8.8 84.6 8 82.6 8 79.8 8 77.8 9.6 77.8 11.9 77.8 17.4 88.6 14.4 88.6 20 88.6 22.4 86.4 24 83.4 24 81 24 78.8 23 77.4 21.2M93 24 100 8 107 24M112 24V8L119.5 18.5 127 8V24M132 24 139 8 146 24"
+          stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg></h1><span class="summary" id="summary"></span>
   <button id="theme" type="button">Theme</button>
 </header>
 <main>
