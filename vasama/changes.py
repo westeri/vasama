@@ -7,7 +7,7 @@ import contextlib
 import re
 import time
 
-from . import lab, registers, traces
+from . import lab, registers, streams, traces
 
 COMMANDS = {
     "reset-port": {"operation": str, "device": str, "uuid": str, "adapter": int},
@@ -20,6 +20,7 @@ COMMANDS = {
     "authorize": {"operation": str, "device": str, "uuid": str, "authorized": bool},
     "trace": {"operation": str, "enabled": bool},
     "write-register": registers.WRITE,
+    "test-data": streams.COMMAND,
 }
 # Limit is the largest one the receiver can measure, speed is generation of the link and ber is the
 # bit error ratio the hardware used.
@@ -29,6 +30,7 @@ MARGIN = {
     "ber": (int, float, type(None)),
 }
 RESULT = {"id": str, "done": bool, "message": str, "margins": [MARGIN]}
+DATA_RESULT = {**RESULT, "data": [streams.DATA]}  # Only for the data test
 MAX_MARGINS = 64
 
 RESET_TIME = 1
@@ -57,6 +59,9 @@ def check(command):
     if operation == "write-register":
         registers.check_write(command)
         return
+    if operation == "test-data":
+        streams.check(command)
+        return
     if not re.fullmatch(r"[0-9]{1,3}-[0-9a-f]{1,16}", command["device"], flags=re.ASCII):
         raise ValueError("invalid device")
     if not command["uuid"] or len(command["uuid"]) > 64:
@@ -82,6 +87,8 @@ def describe(command):
         return f"{'Start' if command['enabled'] else 'Stop'} tracing"
     if registers.is_write(command):
         return registers.describe_write(command)
+    if streams.is_test(command):
+        return streams.describe(command)
     if command["operation"] == "reset-port":
         return f"Reset {command['device']} port {command['adapter']}"
     if command["operation"] == "retrain":

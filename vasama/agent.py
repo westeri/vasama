@@ -31,7 +31,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, kernellog, lab, registers, topology, traces
+from . import changes, kernellog, lab, registers, streams, topology, traces
 
 # Reading the topology wakes up the hardware and takes seconds, so do not do it all the time.
 MIN_INTERVAL = 10
@@ -282,7 +282,8 @@ class Reader:
         pid = os.fork()
         if pid:
             self.change = pid
-            self.keeps_topology = is_read(request["command"]) or changes.is_trace(request["command"])
+            self.keeps_topology = (is_read(request["command"]) or changes.is_trace(request["command"])
+                                   or streams.is_test(request["command"]) and request["command"].get("step") != "open")
             return
         try:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -468,7 +469,10 @@ def make_change(request, allow_changes=True, allow_writes=False):
             raise ValueError("changes are not allowed on this host")
         changes.check(request["command"])
         log(f"{changes.describe(request['command'])}: started")
-        result["margins"] = changes.run(request["command"])
+        if streams.is_test(request["command"]):
+            result["data"] = streams.run(request["command"])
+        else:
+            result["margins"] = changes.run(request["command"])
         result["done"] = True
     except (OSError, LookupError, TypeError, ValueError, RecursionError) as err:
         result["message"] = str(err)[:200] or type(err).__name__
@@ -550,7 +554,7 @@ def forward_change(commands, data):
 
 def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
-    allowed = ["registers", "refresh"] + ["changes", "trace"] * allow_changes + ["writes"] * allow_writes
+    allowed = ["registers", "refresh"] + ["changes", "trace", "data"] * allow_changes + ["writes"] * allow_writes
     headers = {"X-Allow": ", ".join(allowed)}
     retry = 1
     while True:

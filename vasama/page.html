@@ -880,7 +880,8 @@ function change(action) {
   $("change").classList.toggle("wide", !!action.margining);
   trainedAfter = null;
   $("change").classList.toggle("whole", !!action.receivers);
-  if (action.receivers) {
+  if (action.draw) action.draw();
+  else if (action.receivers) {
     action.receivers.forEach(r => Object.assign(r, { since: null, failed: {} }));
     showLink(action);
   } else if (action.margining) showMargins(action);
@@ -919,6 +920,7 @@ async function sendChange({ hosts, host, command }, password) {
   } catch { }
   return {
     again, done: results.every(r => r.done), margins: results.flatMap(r => r.margins),
+    data: results.flatMap(r => r.data || []),
     message: again ? "Wrong password"
       : results.map((r, i) => r.message && (all.length > 1 ? `${all[i]}: ${r.message}` : r.message)).filter(Boolean).join(" · "),
   };
@@ -940,7 +942,8 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
     current.command[key] = options[$("change-value").selectedIndex][0];
   }
   const trainings = current.margining && $("trainings") ? +$("trainings").value : 0;
-  const { again, done, message, margins } = current.receivers ? await runLink(trainings, show)
+  const { again, done, message, margins } = current.run ? await current.run(show)
+    : current.receivers ? await runLink(trainings, show)
     : trainings ? await runTrainings(trainings, show)
     : await (current.margining ? measureMargins : sendChange)(current, $("change-password").value);
   // The time is in the results.
@@ -1044,7 +1047,7 @@ async function showMargins(action) {
   try { marginRuns = await readMargins(action.command); } catch (err) { marginRuns = []; error = `Could not get the results: ${err.message}`; }
   if (mine === marginsAsked && action === current) drawMargins(error);
 }
-$("change-value").addEventListener("change", () => { if (current.receivers) drawLink(); else if (current.margining) drawMargins(); });
+$("change-value").addEventListener("change", () => { if (current.draw) return; if (current.receivers) drawLink(); else if (current.margining) drawMargins(); });
 const usual = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const marginText = m => `${m.exceeds ? "> " : ""}${m.unit === "UI" ? m.value.toFixed(2) : m.value.toFixed(0)}`;
 const marginTime = time => new Date(time * 1000).toLocaleString([], { hour12: false, dateStyle: "short", timeStyle: "short" });
@@ -1370,6 +1373,106 @@ async function runLink(count, show) {
   return { again, done: !problem, margins: [], message: again ? problem : problem ? `${problem}${after && ` (${after.trim()})`}` : stopped ? `Stopped${after}` : "" };
 }
 
+// Sends data through the link and checks it. The ends can be on the same host too.
+function dataAction(e) {
+  const places = e.other ? [[e.host, e.node], [index.get(e.to).host, e.other]] : loopbacks.has(e.node) ? [[e.host, e.node]] : [];
+  if (!places.length || places.some(([h, n]) => !h.testable || !n.uuid)) return [];
+  const ends = places.map(([host, n], i) => ({ host: host.name, device: n.id, uuid: n.uuid,
+    // Where the data that it receives comes from.
+    name: places.length > 1 ? `${host.name} ${portName(n.parent, n.parent_adapter)}` : null, i }));
+  const lanes = e.node.link && Math.min(e.node.link.rx_lanes, e.node.link.tx_lanes);
+  return [{
+    title: `Test data of link ${linkName(e)}`, ok: "Run", button: "Test data", margining: true, device: "", where: " Link",
+    text: "Sends data through the link with USB4STREAM and checks all of it. The link stays up, but everything else that uses it is slower. " +
+          "The streams are kept open after this until the link is disconnected.",
+    choice: { key: "time", label: "Time", value: 10, options: [[10, "10 seconds"], [60, "1 minute"], [600, "10 minutes"]] },
+    command: {}, ends, lanes, results: [], form: ends.length > 1 && directionForm, run: runData, draw: drawData,
+  }];
+}
+function directionForm(box) {
+  const list = add(add(box, "label", {}, "Direction"), "select", { id: "direction" });
+  for (const [value, text] of [["both", "Both at the same time"], ["one", "One at a time"]]) add(list, "option", { value }, text);
+}
+async function runData(show) {
+  const action = current, password = $("change-password").value, { ends } = action;
+  const total = action.command.time, piece = total > 60 ? 15 : 10;
+  const stop = $("change-cancel"), lists = [$("change-value"), $("direction")].filter(Boolean);
+  const oneAtATime = $("direction") && $("direction").value === "one";
+  // Each step is made on both hosts at the same time.
+  const step = async (name, values, seconds = 0, run = 0) => {
+    const hosts = [...new Set(ends.map(e => e.host))];
+    const results = await Promise.all(hosts.map(host => sendChange({ host, command: {
+      operation: "test-data", step: name, seconds, run,
+      ends: ends.filter(e => e.host === host).map(e => ({ device: e.device, uuid: e.uuid, ...values(e) })),
+    } }, password)));
+    const failed = results.map((r, i) => [r, hosts[i]]).filter(([r]) => !r.done);
+    return { again: results.some(r => r.again), done: !failed.length, data: results.map((r, i) => (r.data || []).map(d => ({ ...d, host: hosts[i] }))).flat(),
+             message: failed.map(([r, host]) => hosts.length > 1 ? `${host}: ${r.message}` : r.message).join(" · ") };
+  };
+  lists.forEach(e => { e.disabled = true; });
+  trainingsLeft = 1;
+  stop.textContent = "Stop";
+  stop.disabled = false;
+  show("Opening the streams…");
+  let result, hops;
+  // The network driver can have some of these. Both ends must be free before anything is opened.
+  for (const first of [10, 12, 14, 16, 18]) {
+    const pair = ends.length > 1 ? [first, first + 1] : [first, first];
+    hops = e => ({ in_hopid: pair[e.i], out_hopid: pair[1 - e.i], send: false, receive: false });
+    result = await step("reserve", hops);
+    if (result.done || !result.message.includes("HopID is in use")) break;
+  }
+  if (result.done && trainingsLeft) result = await step("open", hops);
+  const phases = oneAtATime ? [[0], [1]] : [[0, 1]];
+  if (result.done) action.results = ends.map(e => ({ ...e, seconds: 0, received: 0, errors: 0, lost: 0, wrong: 0, rates: [], problems: [] }));
+  let past = 0;
+  for (const senders of phases) {
+    for (let left = total; left > 0 && result.done && trainingsLeft; left -= piece) {
+      show(`${senders.length > 1 || ends.length < 2 ? "Sending" : `Sending from ${ends[senders[0]].name}`}, ${past} of ${total * phases.length} seconds…`);
+      const seconds = Math.min(piece, left);
+      const receives = e => ends.length < 2 || senders.includes(1 - e.i);
+      result = await step("run", e => ({ ...hops(e), send: senders.includes(e.i), receive: receives(e) }), seconds, Date.now());
+      past += seconds;
+      for (const r of action.results) {
+        const d = result.data.find(d => d.host === r.host && d.device === r.device);
+        if (!d) continue;
+        if (d.problem) r.problems.push(d.problem);
+        if (!receives(r)) continue;
+        r.seconds += seconds;
+        for (const key of ["received", "errors", "lost", "wrong"]) r[key] += d[key];
+        if (d.rate !== null) r.rates.push(d.rate);
+      }
+      if (action === current) drawData();
+      if (result.done && action.results.some(r => r.problems.length)) result = { ...result, done: false, message: "Failed: not everything went through" };
+    }
+  }
+  const stopped = !trainingsLeft;
+  trainingsLeft = 0;
+  lists.forEach(e => { e.disabled = false; });
+  return { again: result.again, done: result.done, margins: [], message: result.done && stopped ? `Stopped after ${past} seconds` : result.message };
+}
+function drawData() {
+  const box = $("change-margins"), { results, ends, lanes } = current;
+  box.replaceChildren();
+  if (!results.length) return;
+  const gb = v => `${(v / 1e9).toFixed(1)}`;
+  add(box, "div", { id: "data-results" });
+  table("data-results", ["Direction", "Speed", "Lowest", "Received", "Errors"], results.filter(r => r.seconds).map(r => {
+    const from = ends.length > 1 ? ends[1 - r.i].name : "Through the dongle";
+    const mean = r.rates.length ? r.rates.reduce((a, b) => a + b) / r.rates.length : null;
+    return { cells: [ends.length > 1 ? `${from} → ${r.name}` : from, mean === null ? "–" : `${gb(mean)} Gb/s`,
+                     r.rates.length ? `${gb(Math.min(...r.rates))} Gb/s` : "–", `${gb(r.received)} GB`, r.errors + r.lost + r.wrong ? "yes" : "none"] };
+  }), "");
+  for (const r of results) {
+    const where = r.name ? `${r.name}: ` : "";
+    const found = [r.errors && `${r.errors} damaged packets`, r.lost && `${r.lost} lost`, r.wrong && `${r.wrong} with wrong data`].filter(Boolean);
+    if (found.length) add(box, "p", { class: "lower" }, `⚠ ${where}${found.join(", ")}.`);
+    for (const p of r.problems) add(box, "p", { class: "lower" }, `⚠ ${where}${p}.`);
+  }
+  add(box, "p", {}, "All the data is checked, so the CPU of the host can limit the speed and not the link.");
+  if (lanes === 1) add(box, "p", { class: "lower" }, "⚠ The link uses only one lane, so the other one was not tested.");
+}
+
 // It is the same if the collector is restarted after an update and the agent is copied again.
 const isOldAgent = h => h.online && h.agent_current === false;
 const agentText = h => !h.online || h.agent_current === undefined ? null
@@ -1434,7 +1537,7 @@ const linkName = e => e.loop ? `${portName(e.node.parent, e.node.parent_adapter)
   (e.other ? `${e.to.split("/")[0]} ${portName(e.other.parent, e.other.parent_adapter)}` : e.node.id);
 const upstream = n => (n.ports.find(p => p.upstream) || {}).adapter;
 const linkActions = e => [
-  ...wholeLinkAction(e),
+  ...wholeLinkAction(e), ...dataAction(e),
   ...marginAction(e.host, index.get(e.from).node, e.node.parent_adapter),
   ...(e.other ? marginAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter)
       : upstream(e.node) ? marginAction(e.host, e.node, upstream(e.node)) : []),

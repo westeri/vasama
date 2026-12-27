@@ -13,7 +13,7 @@ import zlib
 
 from . import changes
 
-VERSION = 4
+VERSION = 5
 SCHEMA = """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, action TEXT NOT NULL,
@@ -58,7 +58,9 @@ CREATE TABLE topologies (
 );
 CREATE INDEX topologies_host ON topologies (host, time, id);
 """
-ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES}
+# Added in version 5. Results of the data test.
+DATA = "ALTER TABLE changes ADD COLUMN data TEXT NOT NULL DEFAULT '[]';"
+ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES, 5: DATA}
 PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
@@ -212,11 +214,13 @@ class Database:
             return self.connection.execute("SELECT MIN(time) FROM topologies").fetchone()[0]
 
     @staticmethod
-    def insert_change(db, time, host, who, action, command, message, margins):
+    def insert_change(db, time, host, who, action, command, message, margins,
+                      data=()):
         db.execute(
-            "INSERT INTO changes (time, host, who, action, command, message, margins) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (round(time, 1), host, who, action, json.dumps(command), message, json.dumps(margins)))
+            "INSERT INTO changes (time, host, who, action, command, message, margins, data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (round(time, 1), host, who, action, json.dumps(command), message, json.dumps(margins),
+             json.dumps(data)))
 
     def add_change(self, *args):
         with self.lock, self.connection as db:
@@ -225,12 +229,13 @@ class Database:
     def changes(self):
         with self.lock:
             rows = self.connection.execute(
-                "SELECT time, host, who, action, command, message, margins FROM changes ORDER BY id"
+                "SELECT time, host, who, action, command, message, margins, data FROM changes ORDER BY id"
             ).fetchall()
         return [
             {"time": time, "host": host, "who": who, "action": action,
-             "command": json.loads(command), "message": message, "margins": json.loads(margins)}
-            for time, host, who, action, command, message, margins in rows
+             "command": json.loads(command), "message": message, "margins": json.loads(margins),
+             **({"data": json.loads(data)} if data != "[]" else {})}
+            for time, host, who, action, command, message, margins, data in rows
         ]
 
     def margins(self, uuid, adapter, retimer, limit=100):

@@ -26,7 +26,8 @@ import threading
 import time
 import urllib.parse
 
-from . import certificates, changes, database, history, image, kernellog, lab, page, registers, traces
+from . import (certificates, changes, database, history, image, kernellog, lab, page, registers,
+               streams, traces)
 
 MAX_STATE = 4 << 20
 MAX_RESULT = 16 << 20
@@ -285,10 +286,13 @@ class Collector:
 
         if isinstance(result, dict):
             changes.add_missing(result.get("margins"))
-        if not any(lab.matches(result, r) for r in (changes.RESULT, registers.RESULT, traces.RESULT)):
+        if not any(lab.matches(result, r) for r in (
+                changes.RESULT, changes.DATA_RESULT, registers.RESULT, traces.RESULT)):
             raise ValueError("unexpected data")
         if len(result.get("margins", [])) > changes.MAX_MARGINS:
             raise ValueError("too many margins")
+        if len(result.get("data", [])) > 2:
+            raise ValueError("too many results")
         if len(result.get("registers", [])) > MAX_REGISTERS:
             raise ValueError("too many registers")
         if result.get("trace"):
@@ -302,12 +306,16 @@ class Collector:
                 request["result"] = result
                 self.changed.notify_all()
 
-    def log_change(self, name, action, command, who, message="", margins=()):
+    def log_change(self, name, action, command, who, message="", margins=(), data=()):
         """Needs the lock."""
         now = time.time()
         what = changes.describe(command)
-        self.database.add_change(now, name, who, action, command, message, margins)
-        details = message or changes.describe_margins(margins) or f"by {who}"
+        self.database.add_change(now, name, who, action, command, message, margins, data)
+        if streams.is_test(command) and (
+                action == "requested" or action == "done" and command["step"] != "run"):
+            return  # There are many of these in one test
+        details = (message or changes.describe_margins(margins) or streams.describe_data(data)
+                   or f"by {who}")
         self.database.add_events(now, name, [(action, what, details)])
         self.version += 1
         self.changed.notify_all()
@@ -325,6 +333,8 @@ class Collector:
                 raise Refused("changes are not allowed on this host")
             if changes.is_trace(command) and "trace" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
+            if streams.is_test(command) and "data" not in self.allowed[agent]:
+                raise Refused("the agent is too old for this")
             self.wait_previous(agent, only_reads=True)
             request = self.add_request(agent, command)
             self.log_change(name, "requested", command, who)
@@ -341,8 +351,8 @@ class Collector:
                 except Refused as err:
                     result = {**result, "message": f"could not read the trace: {err}"}
             self.log_change(name, "done" if result["done"] else "failed", command, who,
-                            result["message"][:200], result["margins"])
-        return {k: result[k] for k in ("done", "message", "margins")}
+                            result["message"][:200], result["margins"], result.get("data", []))
+        return {k: result[k] for k in ("done", "message", "margins", "data") if k in result}
 
     @staticmethod
     def is_read(command):
@@ -466,6 +476,7 @@ class Collector:
                     "name": self.agents[i]["name"],
                     "online": online,
                     "readable": i in self.readable,
+                    "testable": i in self.changeable and "data" in self.allowed[i],
                     "refreshable": i in self.readable and "refresh" in self.allowed[i],
                     "changeable": i in self.changeable,
                     "traceable": i in self.changeable and "trace" in self.allowed[i],
