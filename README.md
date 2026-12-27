@@ -7,7 +7,7 @@ devices, or to each other.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/topology-dark.png">
-  <img src="docs/topology.png" alt="Topology of two hosts, details of a link and the history">
+  <img src="docs/topology.png" alt="Topology of two hosts, adapters of a router with their states and the history">
 </picture>
 
 - Topology of all the hosts with links, retimers, tunnels, adapters and credits,
@@ -230,6 +230,11 @@ By default nothing can be changed from the page. Start the agent with
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/link-test-dark.png">
   <img src="docs/link-test.png" alt="Margins of all the receivers of a link">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/data-test-dark.png">
+  <img src="docs/data-test.png" alt="Speed and latency of a link between two hosts">
 </picture>
 
 Select a router or a link on the page to see them. Changes need another password
