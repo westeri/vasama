@@ -23,13 +23,14 @@ import threading
 import time
 import urllib.parse
 
-from . import lab, page
+from . import history, lab, page
 
 MAX_STATE = 4 << 20
 MAX_PENDING = 100
 PENDING_TIMEOUT = 600
 OFFLINE = 75  # Agents send something at least every 30 s
 LONG_POLL = 25
+SHOWN_EVENTS = 200
 
 
 class Store:
@@ -42,6 +43,7 @@ class Store:
         self.password = self.directory / "password"
         self.agents = self.directory / "agents.json"
         self.pending = self.directory / "pending.json"
+        self.history = self.directory / "history.jsonl"
 
     def read(self, path):
         try:
@@ -95,6 +97,8 @@ class Collector:
         self.store = store
         self.changed = threading.Condition()
         self.hosts = {}
+        self.complete = {}  # Last ones that had tunnels too
+        self.history = history.History(store.history)
         self.seen = {}
         self.pending = {}
         self.agents = {}
@@ -119,6 +123,12 @@ class Collector:
         now = time.time()
         online = {i: now - self.seen.get(i, 0) < OFFLINE for i in self.agents if i in self.hosts}
         if online != self.online:
+            for i in online.keys() & self.online.keys():
+                if online[i] != self.online[i]:
+                    change = ("added" if online[i] else "removed", "Agent",
+                              "online" if online[i] else "offline")
+                    self.history.add(now if online[i] else self.seen[i], self.agents[i]["name"],
+                                     [change])
             self.online = online
             self.version += 1
 
@@ -149,9 +159,19 @@ class Collector:
         with self.changed:
             return agent in self.hosts
 
-    def update(self, agent, host):
+    def update(self, agent, host, age=0):
         lab.check_host(host)
         with self.changed:
+            if agent not in self.agents:
+                return
+            changes = []
+            if agent in self.hosts:
+                changes += history.device_changes(self.hosts[agent], host)
+            if host["complete"]:
+                if agent in self.complete:
+                    changes += history.tunnel_changes(self.complete[agent], host)
+                self.complete[agent] = host
+            self.history.add(time.time() - age, self.agents[agent]["name"], changes)
             self.hosts[agent] = host
             self.version += 1
             self.refresh()
@@ -174,8 +194,9 @@ class Collector:
                 for i, online in self.online.items()
             ]
             sequence = self.sequence()
+            events = self.history.last(SHOWN_EVENTS)
         hosts.sort(key=lambda h: h["name"])
-        return {**lab.combine(hosts), "sequence": sequence}
+        return {**lab.combine(hosts), "sequence": sequence, "history": events}
 
     def wait(self, sequence):
         """Returns True if there is something newer."""
@@ -278,7 +299,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.NO_CONTENT if has_state else http.HTTPStatus.CONFLICT)
         elif self.path == "/agent/state":
             try:
-                collector.update(agent, json.loads(body))
+                age = float(self.headers.get("X-Age", 0))
+                if not 0 <= age <= 7 * 24 * 3600:
+                    raise ValueError("invalid age")
+                collector.update(agent, json.loads(body), age)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid state from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)

@@ -1,6 +1,7 @@
 """Runs the collector and sends to it."""
 
 import base64
+import collections
 import contextlib
 import http.client
 import json
@@ -8,10 +9,11 @@ import pathlib
 import ssl
 import tempfile
 import threading
+import time
 import types
 import unittest
 
-from vasama import agent, collector, lab
+from vasama import agent, collector, history
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -116,6 +118,42 @@ class Network(unittest.TestCase):
         self.server.collector.seen[agent.agent_id(self.key)] -= collector.OFFLINE + 1
         (h,) = json.loads(self.get("/api/lab")[1])["hosts"]
         self.assertFalse(h["online"])
+
+    def test_history(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        hub = {**host("hub")["nodes"][0], "id": "0-1", "route": 1, "parent": "0-0", "name": "Hub",
+               "link": {"mode": "usb4", "rx_speed": 20, "rx_lanes": 2, "tx_speed": 20, "tx_lanes": 2}}
+        tunnel = {"kind": "PCIe", "src": "0-0:9", "dst": "0-1:9", "route": [], "details": None,
+                  "paths": []}
+        with_hub = host(nodes=[*host()["nodes"], hub], tunnels=[tunnel])
+        self.send(self.client, with_hub)
+        # The tunnels are not known in the second one.
+        self.send(self.client, {**host(), "complete": False})
+        self.client.post("/agent/state", json.dumps(host()).encode(), 100)
+        self.send(self.client, with_hub)
+        events = json.loads(self.get("/api/lab")[1])["history"]
+        self.assertEqual([(e["action"], e["what"], e["details"]) for e in reversed(events)], [
+            ("removed", "Hub (0-1)", ""),
+            ("removed", "PCIe tunnel", "0-0:9 to 0-1:9"),
+            ("added", "Hub (0-1)", "20 Gb/s x2"),
+            ("added", "PCIe tunnel", "0-0:9 to 0-1:9"),
+        ])
+        self.assertAlmostEqual(events[1]["time"] - events[2]["time"], 100, delta=2)
+        # It is there after restart too, even if the last write was not completed.
+        with open(self.store.history, "a") as f:
+            f.write('{"time"')
+        self.assertEqual(history.History(self.store.history).last(10), events)
+
+    def test_queue(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        states = [host(), host(nodes=[]), {"invalid": 1}, host()]
+        queue = collections.deque((time.monotonic(), json.dumps(s).encode()) for s in states)
+        self.assertEqual(agent.send_all(self.client, queue), 204)
+        self.assertFalse(queue)
+        events = json.loads(self.get("/api/lab")[1])["history"]
+        self.assertEqual([e["action"] for e in events], ["added", "removed"])
 
     def test_invalid_state(self):
         self.client.post("/agent/ping")

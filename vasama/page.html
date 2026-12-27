@@ -87,6 +87,9 @@ dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; m
 dt { color: var(--ink-2); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; }
+.history { max-height: 360px; overflow-y: auto; }
+.history th { position: sticky; top: 0; background: var(--surface); }
+.history .removed { color: var(--bad); }
 .key { flex: none; }
 #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
        border-radius: 6px; padding: 6px 10px; box-shadow: 0 2px 10px #0003; max-width: 320px; font-size: 12px; }
@@ -107,6 +110,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     <div class="card map" id="map"><div class="kinds" id="kinds"></div></div>
     <div class="card"><h2>Tunnels</h2><div class="scroll" id="tunnels"></div></div>
     <div class="card"><h2>Links</h2><div class="scroll" id="links"></div></div>
+    <div class="card" id="history-card" hidden><h2>History</h2><div class="scroll history" id="history" tabindex="0"></div></div>
   </div>
   <div class="card" id="details" aria-live="polite"></div>
 </main>
@@ -424,6 +428,25 @@ table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
 table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: () => selectLink(e),
 })), "Nothing is connected");
+
+if (lab.history) {
+  $("history-card").hidden = false;
+  if (!lab.history.length) add($("history"), "span", { class: "summary" }, "Nothing has changed yet");
+  else {
+    const t = add($("history"), "table");
+    const head = add(add(t, "thead"), "tr");
+    for (const c of ["Time", "Host", "Change", "What", "Details"]) add(head, "th", { scope: "col" }, c);
+    const body = add(t, "tbody");
+    for (const e of lab.history) {
+      const tr = add(body, "tr");
+      add(tr, "td", { class: "num" }, new Date(e.time * 1000).toLocaleString());
+      add(tr, "td", {}, e.host);
+      add(tr, "td", { class: e.action }, e.action);
+      add(tr, "td", {}, e.what);
+      add(tr, "td", {}, e.details);
+    }
+  }
+}
 
 for (const kind of [...KINDS, OTHER].filter(k => tunnels.some(t => t.kind_ === k))) {
   const label = add($("kinds"), "label");

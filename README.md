@@ -34,6 +34,9 @@ $ python3 -m vasama collector approve 0123456789abcdef myhost
 Then open `https://192.168.1.10:8443` with a browser. The password is in
 `~/.local/share/vasama/password`, user name can be anything.
 
+The page also shows what has been connected, removed or changed. This is kept in
+`~/.local/share/vasama/history.jsonl`.
+
 The agent only reads. It does not listen on any port, and the process that uses
 the network does not run as root. If `/var/lib/vasama/agent.key` is not kept over
 reboot, such as when booting from an image, the host needs to be approved again.
