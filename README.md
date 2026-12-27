@@ -82,11 +82,21 @@ reboot the host needs to be approved again. For images see below.
 
 Select a router, a retimer or a link, or one of the adapters in the list of a
 router, and open the Registers tab. It has the config spaces, counters and
-sideband registers. This only reads them, so it works without allowing changes.
+sideband registers. Reading them works without allowing changes.
 
 What was read is kept in the database, and is compared to the previous one by
 default. Use "Compare to this" and then select something else to compare two
 adapters, routers or hosts.
+
+Registers can be written too if the agent was started with `--allow-register-writes`.
+This is not part of `--allow-changes` because the driver does not know about the
+writes, and a wrong value can break the connections or hang the host. Click a value
+in the list to change the whole register or some of its fields. The other fields are
+kept as they are in the hardware at that time. Writing something the USB4 spec does
+not allow, such as a read-only field, needs to be selected separately. Counters
+cannot be written. This needs the password for changes, and is in the history like
+the other changes. The kernel needs `CONFIG_USB4_DEBUGFS_WRITE=y`, and it is tainted
+by the first write.
 
 ## Trace
 
@@ -119,8 +129,9 @@ $ make install
 Use `BR_HOME` if Buildroot is somewhere else, or `DESTDIR` for any other image.
 Address of the collector is the first one given to `collector init`, set
 `COLLECTOR=https://HOST:PORT` to use another. Changes are allowed on these hosts,
-use `make install CHANGES=` if they should not be. The image needs Python with
-SSL support and the Python module of tbtools.
+use `make install CHANGES=` if they should not be. Writing registers is not, use
+`make install WRITES=1` for that. The image needs Python with SSL support and the
+Python module of tbtools.
 
 The same image can be used on many hosts. The ID comes from a secret in the image
 and UUID of the system, so each host needs to be approved only once. Anyone who

@@ -7,7 +7,7 @@ import contextlib
 import re
 import time
 
-from . import lab, traces
+from . import lab, registers, traces
 
 COMMANDS = {
     "reset-port": {"operation": str, "device": str, "uuid": str, "adapter": int},
@@ -19,6 +19,7 @@ COMMANDS = {
     },
     "authorize": {"operation": str, "device": str, "uuid": str, "authorized": bool},
     "trace": {"operation": str, "enabled": bool},
+    "write-register": registers.WRITE,
 }
 MARGIN = {
     "lane": int, "margin": str, "eye": lab.OPTIONAL_STR, "value": (int, float), "unit": str,
@@ -49,6 +50,9 @@ def check(command):
         raise ValueError("unexpected data")
     if operation == "trace":
         return
+    if operation == "write-register":
+        registers.check_write(command)
+        return
     if not re.fullmatch(r"[0-9]{1,3}-[0-9a-f]{1,16}", command["device"], flags=re.ASCII):
         raise ValueError("invalid device")
     if not command["uuid"] or len(command["uuid"]) > 64:
@@ -72,6 +76,8 @@ def is_trace(command):
 def describe(command):
     if is_trace(command):
         return f"{'Start' if command['enabled'] else 'Stop'} tracing"
+    if registers.is_write(command):
+        return registers.describe_write(command)
     if command["operation"] == "reset-port":
         return f"Reset {command['device']} port {command['adapter']}"
     if command["operation"] == "retrain":
@@ -342,6 +348,9 @@ def run(command):
         return device
 
     device = find()
+    if registers.is_write(command):
+        registers.write(device, command)
+        return []
     if command["operation"] == "reset-port":
         reset_port(device, command["adapter"])
         return []

@@ -109,6 +109,8 @@ def add_collector(commands):
                                        "the first one in the certificate by default")
     command.add_argument("--allow-changes", action="store_true",
                          help="allow changes on the hosts that use the image")
+    command.add_argument("--allow-register-writes", action="store_true",
+                         help="allow writing registers on the hosts that use the image")
     command.set_defaults(run=collector("install"))
 
 
@@ -138,6 +140,8 @@ def main():
     command.add_argument("--user", default="nobody", help="user that the network process runs as")
     command.add_argument("--allow-changes", action="store_true",
                          help="allow port reset, PCIe authorization, margining and tracing from the page")
+    command.add_argument("--allow-register-writes", action="store_true",
+                         help="allow writing any register from the page, this can hang the host")
     command.add_argument("--full-log", action="store_true",
                          help="send the whole kernel log, not only messages about USB4 and warnings")
     command.add_argument("--input", metavar="FILE",

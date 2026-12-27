@@ -126,6 +126,7 @@ class Collector:
         self.allowed = {}  # What the agent said the last time
         self.readable = set()  # Agents that can read registers
         self.changeable = set()  # Agents that allow changes
+        self.writable = set()  # Agents that allow writing registers
         self.requests = {}
         self.modified = None
         # Not to be confused with the one before restart.
@@ -164,8 +165,9 @@ class Collector:
                    if online.get(i) and (now - t < POLL_TIMEOUT or i in self.requests)}
         readable = {i for i in waiting if "registers" in self.allowed[i]}
         changeable = {i for i in waiting if "changes" in self.allowed[i]}
-        if (readable, changeable) != (self.readable, self.changeable):
-            self.readable, self.changeable = readable, changeable
+        writable = {i for i in waiting if "writes" in self.allowed[i]}
+        if (readable, changeable, writable) != (self.readable, self.changeable, self.writable):
+            self.readable, self.changeable, self.writable = readable, changeable, writable
             self.version += 1
 
         pending = {
@@ -301,7 +303,10 @@ class Collector:
         with self.changed:
             self.refresh()
             agent = self.find_agent(name)
-            if agent not in self.changeable:
+            if registers.is_write(command):
+                if agent not in self.writable:
+                    raise Refused("writing registers is not allowed on this host")
+            elif agent not in self.changeable:
                 raise Refused("changes are not allowed on this host")
             if changes.is_trace(command) and "trace" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
@@ -432,6 +437,7 @@ class Collector:
                     "readable": i in self.readable,
                     "changeable": i in self.changeable,
                     "traceable": i in self.changeable and "trace" in self.allowed[i],
+                    "writable": i in self.writable,
                     "last_seen": int(self.seen.get(i, 0)),
                 }
                 for i, online in self.online.items()
@@ -869,7 +875,8 @@ def install(args):
         if parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/"):
             sys.exit("Error: address of the collector must be https://HOST[:PORT]")
         store.create_image_secret()
-        image.create(args.output, url, store.certificate, store.image_secret, args.allow_changes)
+        image.create(args.output, url, store.certificate, store.image_secret, args.allow_changes,
+                     args.allow_register_writes)
     except (OSError, subprocess.CalledProcessError) as err:
         sys.exit(f"Error: {err}")
     print(f"Installed to {args.output}, using collector {url}")

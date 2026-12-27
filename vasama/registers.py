@@ -1,9 +1,11 @@
-"""Reads registers of a router, an adapter or the sideband.
+"""Reads and writes registers of a router, an adapter or the sideband.
 
-The collector and the agent both check what is asked. This never writes anything.
+The collector and the agent both check what is asked. Writing is one of the changes and needs an
+option of its own in the agent.
 """
 
 import re
+import warnings
 
 from . import lab
 
@@ -20,6 +22,15 @@ REGISTER = {
     "fields": [FIELD],
 }
 RESULT = {"id": str, "done": bool, "message": str, "registers": [REGISTER]}
+
+# Either the whole register or some of the fields is written. Name makes sure that it is the right one.
+# Force is needed if the USB4 spec does not allow it, for example if the field is read only.
+WRITE = {
+    **COMMAND, "offset": int, "name": lab.OPTIONAL_STR, "values": [int],
+    "fields": [{"name": str, "value": int}], "force": bool,
+}
+MAX_NAME = 100
+MAX_VALUES = 16
 
 # From the USB4 spec, tbtools does not have these.
 COUNTERS = ("Received Counter Low", "Received Counter High", "Dropped Packets")
@@ -45,6 +56,69 @@ def check(command):
     if command["retimer"] is not None and (
             command["space"] != "sideband" or not 0 < command["retimer"] < 16):
         raise ValueError("invalid retimer")
+
+
+def is_write(command):
+    return isinstance(command, dict) and command.get("operation") == "write-register"
+
+
+def check_write(command):
+    """Raises ValueError if this is not something that can be written."""
+    if not is_write(command) or not lab.matches(command, WRITE):
+        raise ValueError("unexpected data")
+    check({**{k: command[k] for k in COMMAND}, "operation": "registers"})
+    if command["space"] == "counters":
+        raise ValueError("counters cannot be written")
+    if not 0 <= command["offset"] < 0x2000 or len(command["name"] or "") > MAX_NAME:
+        raise ValueError("invalid register")
+    values, fields = command["values"], command["fields"]
+    if bool(values) == bool(fields):
+        raise ValueError("either the value or the fields are needed")
+    if len(values) > (MAX_VALUES if command["space"] == "sideband" else 1) or len(fields) > 32:
+        raise ValueError("too many values")
+    if len({f["name"] for f in fields}) != len(fields) or any(len(f["name"]) > MAX_NAME for f in fields):
+        raise ValueError("invalid fields")
+    if not all(0 <= v < 1 << 32 for v in values + [f["value"] for f in fields]):
+        raise ValueError("invalid value")
+
+
+def describe_write(command):
+    adapter = f" adapter {command['adapter']}" if command["adapter"] else ""
+    retimer = f" retimer {command['retimer']}" if command["retimer"] else ""
+    what = ", ".join(f"{f['name']} = {f['value']:#x}" for f in command["fields"])
+    if command["values"]:
+        what = " ".join(f"0x{v:08x}" for v in command["values"])
+    space = f"{command['space']} " if command["space"] != "config" else ""
+    if command["space"] == "path":
+        space = f"HopID {command['offset'] // 2} "  # The names are the same in all of them
+    return (f"Write {space}{command['name'] or hex(command['offset'])} of "
+            f"{command['device']}{adapter}{retimer}: {what}")
+
+
+def write(router, command):
+    """Writes the register. The fields that are not given are kept as they are in the hardware."""
+    adapter = router.adapter(command["adapter"]) if command["adapter"] else None
+    if command["space"] == "path":
+        found, function = adapter.path_registers, adapter.write_path
+    elif command["space"] == "sideband":
+        if not adapter.has_sideband:
+            raise ValueError("this adapter does not have sideband registers")
+        sideband = adapter.sideband(command["retimer"])
+        found, function = sideband.registers, sideband.write
+    else:
+        target = adapter or router
+        found, function = target.registers, target.write
+    register = next((r for r in found if r.offset == command["offset"]), None)
+    if register is None or register.name != command["name"]:
+        raise ValueError("the register is not there")
+    value = command["values"] or {f["name"]: f["value"] for f in command["fields"]}
+    with warnings.catch_warnings():
+        # These are given before anything is written.
+        warnings.simplefilter("ignore" if command["force"] else "error")
+        try:
+            function(command["offset"], value)
+        except Warning as err:
+            raise ValueError(f"not allowed by the USB4 spec: {err}") from None
 
 
 def convert(register, name, place, values):

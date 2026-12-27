@@ -123,6 +123,15 @@ dialog label + label { margin-top: 10px; }
 dialog [hidden] { display: none; }
 dialog input, dialog select { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--link);
                border-radius: 6px; padding: 5px 8px; }
+#change-form:not(:empty) { margin: 10px 0; }
+#change-form label { font-size: 13px; }
+#change-form input[type="text"] { font: 13px ui-monospace, monospace; }
+#change-form .hint { color: var(--good); }
+.write-fields { max-height: 40vh; overflow: auto; margin: 10px -4px; padding: 4px 6px 4px 4px; }
+.write-fields label { grid-template-columns: minmax(0, 1fr) 120px; align-items: center; }
+.write-fields label + label { margin-top: 4px; }
+#change-form label.check { display: flex; gap: 8px; align-items: center; }
+dialog input:disabled { opacity: .5; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 dialog .bad { color: var(--bad); }
 button:disabled { opacity: .5; cursor: default; }
@@ -171,6 +180,8 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .regs .decimal { color: var(--ink-2); }
 .regs td:nth-child(3) { white-space: nowrap; }
 .regs .reg td:nth-child(3) { white-space: normal; }
+.regs [data-write] { cursor: pointer; text-decoration: underline dotted var(--link); text-underline-offset: 3px; }
+.regs [data-write]:hover { color: var(--focus); text-decoration-color: var(--focus); }
 .regs .status { padding: 6px 0; color: var(--ink-2); }
 .adapters tr[tabindex]:hover td:nth-child(2) { color: var(--focus); }
 #trace-tools { flex-wrap: wrap; align-items: center; }
@@ -308,6 +319,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
     <p id="change-text"></p>
     <label id="change-choice"><span id="change-what"></span><select id="change-value" required></select></label>
     <label id="change-login">Password for changes<input id="change-password" type="password" autocomplete="off" required></label>
+    <div id="change-form"></div>
     <p id="change-status" role="status"></p>
     <div id="change-margins"></div>
     <div class="buttons"><button type="button" id="change-cancel">Cancel</button><button class="main" id="change-ok"></button></div>
@@ -763,6 +775,8 @@ function change(action) {
     options("change-value", action.choice.options, action.choice.value);
   }
   $("change-margins").replaceChildren();
+  $("change-form").replaceChildren();
+  if (action.form) action.form($("change-form"));
   try { $("change-password").value = sessionStorage.getItem("change-password") || ""; } catch { }
   $("change").showModal();
 }
@@ -800,6 +814,11 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   ev.preventDefault();
   const status = $("change-status");
   const show = (text, bad) => { status.textContent = text; status.className = bad ? "bad" : ""; };
+  if (current.collect) {
+    const { problem, ...values } = current.collect();
+    if (problem) { show(problem, true); return; }
+    Object.assign(current.command, values);
+  }
   $("change-ok").disabled = $("change-cancel").disabled = true;
   show("Working…");
   if (current.choice) {
@@ -824,12 +843,12 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
     $("change-ok").textContent = "Run again";
     $("change-login").hidden = true;
     $("change-cancel").textContent = "Close";
-  } else if (!again) {
+  } else if (!again && !(current.collect && !done)) {
     $("change-ok").hidden = true;
     $("change-login").hidden = true;
     $("change-cancel").textContent = "Close";
   }
-  if (!again && current.after) current.after();
+  if (!again && current.after) current.after(done);
 });
 
 function selectHost(name, time = null) {
@@ -1405,6 +1424,61 @@ async function showRegisters({ id = null, read = null } = {}) {
 }
 let regCompare = "previous";
 
+// Registers can be written if the agent allows it, and the ones that were read last are shown.
+const canWrite = () => regPlace && regRead && past === null && regPlace.space !== "counters" &&
+  $("reg-time").selectedIndex === 0 && lab.hosts.some(h => h.name === regPlace.host && h.writable && h.online);
+function parseNumber(text) {
+  const number = /^(0x[0-9a-f]+|[0-9]+)$/i.test(text.trim()) ? Number(text) : NaN;
+  return number < 2 ** 32 ? number : null;
+}
+function writeRegister(r, field = null) {
+  const { host, device, uuid, adapter, space, retimer } = regPlace;
+  const name = `${space === "path" ? `${r.place} ` : ""}${r.name || `0x${hex(r.offset, 4)}`}`;
+  const inputs = [];
+  let force = null;
+  const input = (box, label, value, text) => {
+    const row = add(box, "label");
+    const what = add(row, "span", {}, label);
+    if (text) add(what, "span", { class: "hint" }, ` ${text}`);
+    const e = add(row, "input", { type: "text", spellcheck: "false", autocomplete: "off" });
+    e.value = value;
+    inputs.push({ e, label, value });
+    // Either the whole register or fields of it.
+    e.addEventListener("input", () => {
+      const all = inputs[0].e.value !== inputs[0].value, some = inputs.slice(1).some(i => i.e.value !== i.value);
+      inputs.slice(1).forEach(i => { i.e.disabled = all; });
+      inputs[0].e.disabled = some;
+    });
+    return e;
+  };
+  change({
+    title: `Write ${name} of ${placeName(regPlace)}`, ok: "Write", danger: true, host,
+    text: "The driver does not know about this. A wrong value can break the connections or hang the host.",
+    command: { operation: "write-register", device, uuid, adapter, space, retimer, offset: r.offset, name: r.name },
+    form: box => {
+      const whole = input(box, "Whole register", hex32(r.values));
+      const list = add(box, "div", { class: "write-fields" });
+      const found = r.fields.map(f => [f, input(list, f.name, `0x${hex(f.value)}`, f.text)]).find(([f]) => f.name === field);
+      const row = add(box, "label", { class: "check" });
+      force = add(row, "input", { type: "checkbox" });
+      row.append("Write even if the USB4 spec does not allow it");
+      setTimeout(() => { const e = found ? found[1] : whole; e.focus(); e.select(); });
+    },
+    collect: () => {
+      const changed = inputs.filter(i => i.e.value !== i.value);
+      if (!changed.length) return { problem: "Nothing was changed" };
+      const numbers = changed.map(i => i.e.value.trim().split(/\s+/).map(parseNumber));
+      const all = changed[0] === inputs[0];
+      if (numbers.some(n => n.includes(null) || (!all && n.length !== 1)) || (all && numbers[0].length !== r.values.length)) {
+        return { problem: "Use numbers such as 0x1f or 31" };
+      }
+      return { values: all ? numbers[0] : [], fields: all ? [] : changed.map((i, n) => ({ name: i.label, value: numbers[n][0] })), force: force.checked };
+    },
+    // The new values are compared to the previous ones.
+    after: done => { if (done) showRegisters({ read: true }); },
+  });
+}
+
 // Offsets can be different on another router, so use place in the capability if there is one.
 function regKeys(registers) {
   const seen = new Map();
@@ -1429,6 +1503,14 @@ function drawRegisters(error = "") {
   for (const c of ["Offset", "Register", "Value", "Meaning", ...(old ? [$("reg-compare").value === "kept" ? "Other" : "Before"] : [])]) add(head, "th", { scope: "col" }, c);
   const body = add(t, "tbody");
   let count = 0, different = 0;
+  const editable = canWrite();
+  const edit = (td, i, field = "") => {
+    if (!editable) return;
+    td.dataset.write = i;
+    td.dataset.field = field;
+    td.tabIndex = 0;
+    td.title = "Click to write";
+  };
   regRead.registers.forEach((r, i) => {
     const before = old && old.get(keys[i]);
     const changed = !!old && (!before || before.values.join() !== r.values.join());
@@ -1442,7 +1524,7 @@ function drawRegisters(error = "") {
     const row = add(body, "tr", { class: `reg${changed ? " changed" : ""}${r.name ? "" : " unknown"}` });
     add(row, "td", {}, `0x${hex(r.offset, 4)}`);
     add(row, "td", {}, names(r));
-    add(row, "td", {}, hex32(r.values));
+    edit(add(row, "td", {}, hex32(r.values)), i);
     add(row, "td");
     if (old) add(row, "td", { class: "before" }, !before ? "not there" : changed ? hex32(before.values) : "");
     for (const f of fields) {
@@ -1453,6 +1535,7 @@ function drawRegisters(error = "") {
       add(line, "td");
       add(line, "td", {}, f.name);
       const value = add(line, "td", {}, `0x${hex(f.value)}`);
+      edit(value, i, f.name);
       if (f.value > 9) add(value, "span", { class: "decimal" }, ` (${f.value})`);
       add(line, "td", {}, f.text || "");
       if (old) add(line, "td", { class: "before" }, !differs ? "" : !was ? "not there" : `0x${hex(was.value)}${was.text ? ` ${was.text}` : ""}`);
@@ -1472,6 +1555,15 @@ if (hasRegisters) {
   $("reg-time").addEventListener("change", () => showRegisters({ id: +$("reg-time").value, read: false }));
   $("reg-compare").addEventListener("change", () => { regCompare = $("reg-compare").value; showRegisters({ id: regRead.id, read: false }); });
   $("reg-show").addEventListener("change", () => drawRegisters());
+  const write = ev => {
+    const td = ev.target.closest("[data-write]");
+    // The text can be selected too.
+    if (!td || (ev.type === "click" && String(getSelection()))) return;
+    ev.preventDefault();
+    writeRegister(regRead.registers[td.dataset.write], td.dataset.field || null);
+  };
+  $("registers").addEventListener("click", write);
+  $("registers").addEventListener("keydown", ev => { if (ev.key === "Enter") write(ev); });
   $("reg-text").addEventListener("input", () => drawRegisters());
   $("reg-read").addEventListener("click", () => showRegisters({ read: true }));
   $("reg-keep").addEventListener("click", () => {

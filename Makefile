@@ -8,6 +8,8 @@ DESTDIR ?= $(BR_HOME)/output/target
 COLLECTOR ?=
 # Clear this if changes are not allowed on the hosts
 CHANGES ?= 1
+# Set this if registers can be written on the hosts
+WRITES ?=
 
 run:
 	@$(PYTHON) -B -m vasama collector run
@@ -22,7 +24,8 @@ install:
 	@test -d "$(DESTDIR)/etc/init.d" || \
 		{ echo "Error: no $(DESTDIR)/etc/init.d, set DESTDIR" 1>&2; exit 1; }
 	$(PYTHON) -B -m vasama collector install $(if $(COLLECTOR),--url "$(COLLECTOR)") \
-		$(if $(CHANGES),--allow-changes) "$(DESTDIR)"
+		$(if $(CHANGES),--allow-changes) $(if $(WRITES),--allow-register-writes) \
+		"$(DESTDIR)"
 
 uninstall:
 	$(RM) -rf "$(DESTDIR)/usr/share/vasama" "$(DESTDIR)/etc/vasama"

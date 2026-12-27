@@ -26,6 +26,10 @@ from .test_topology import HOST_UUID, PEER_UUID
 
 
 RESET = {"operation": "reset-port", "device": "0-0", "uuid": HOST_UUID, "adapter": 3}
+WRITE = {
+    "operation": "write-register", "device": "0-0", "uuid": HOST_UUID, "adapter": 3, "space": "config",
+    "retimer": None, "offset": 1, "name": "ADP_CS_1", "values": [5], "fields": [], "force": False,
+}
 READ = {
     "operation": "registers", "device": "0-0", "uuid": HOST_UUID, "adapter": 3, "space": "config",
     "retimer": None,
@@ -188,14 +192,15 @@ class Network(unittest.TestCase):
     def test_install(self):
         output = self.directory / "image"
         args = types.SimpleNamespace(
-            directory=self.store.directory, url=None, output=output, allow_changes=True)
+            directory=self.store.directory, url=None, output=output, allow_changes=True,
+            allow_register_writes=True)
         for _ in range(2):
             with contextlib.redirect_stdout(io.StringIO()):
                 collector.install(args)
         self.assertEqual((output / "etc/vasama/secret").stat().st_mode & 0o777, 0o600)
         self.assertEqual((output / "etc/init.d/S70vasama").stat().st_mode & 0o777, 0o755)
         config = (output / "etc/default/vasama").read_text()
-        self.assertIn("--allow-changes", config)
+        self.assertIn("'--allow-changes --allow-register-writes'", config)
         self.assertIn("COLLECTOR=https://127.0.0.1:8443\n", config)
         subprocess.run(["sh", "-n", output / "etc/init.d/S70vasama"], check=True)
         # Everything that is needed must be there.
@@ -393,7 +398,7 @@ class Network(unittest.TestCase):
             response = connection.getresponse()
             return response.status, response.read()
 
-    def start_agent(self, answer=agent.answer, allow_changes=True):
+    def start_agent(self, answer=agent.answer, allow_changes=True, allow_writes=False):
         """Runs the part of the agent that handles requests."""
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
@@ -404,11 +409,11 @@ class Network(unittest.TestCase):
         def serve():
             with contextlib.suppress(OSError):
                 while data := root.recv(agent.MAX_COMMAND):
-                    result = answer(agent.parse_request(data), allow_changes)
+                    result = answer(agent.parse_request(data), allow_changes, allow_writes)
                     if result:
                         agent.send_answer(root, result)
 
-        for target, args in ((serve, ()), (agent.command_loop, (self.client, network, allow_changes))):
+        for target, args in ((serve, ()), (agent.command_loop, (self.client, network, allow_changes, allow_writes))):
             threading.Thread(target=target, args=args, daemon=True).start()
         for _ in range(50):
             if json.loads(self.get("/api/lab")[1])["hosts"][0]["readable"]:
@@ -526,6 +531,29 @@ class Network(unittest.TestCase):
             result = agent.answer({"id": "1", "command": RESET}, False)
         self.assertIn("not allowed", result["message"])
         run.assert_not_called()
+
+    def test_write_register(self):
+        with unittest.mock.patch.object(changes, "run", return_value=[]) as run:
+            self.start_agent(allow_changes=False, allow_writes=True)
+            shown = json.loads(self.get("/api/lab")[1])["hosts"][0]
+            self.assertEqual((shown["changeable"], shown["writable"]), (False, True))
+            self.assertTrue(json.loads(self.change(WRITE)[1])["done"])
+            run.assert_called_once_with(WRITE)
+            self.assertNotEqual(self.change(RESET)[0], 200)
+            run.assert_called_once()
+        event = json.loads(self.get("/api/lab")[1])["history"][0]
+        self.assertEqual((event["action"], event["what"]), ("done", changes.describe(WRITE)))
+
+    def test_write_register_not_allowed(self):
+        with unittest.mock.patch.object(changes, "run") as run:
+            self.start_agent()
+            self.assertFalse(json.loads(self.get("/api/lab")[1])["hosts"][0]["writable"])
+            status, data = self.change(WRITE)
+            self.assertNotEqual(status, 200)
+            self.assertIn("not allowed", str(data))
+            # The agent does not trust the collector.
+            self.assertIn("not allowed", agent.answer({"id": "1", "command": WRITE}, True)["message"])
+            run.assert_not_called()
 
     def test_registers_fail(self):
         self.start_agent()

@@ -125,12 +125,13 @@ class Reader:
     """Reads the topology each time it changes. This is the part that needs root."""
 
     def __init__(self, output, name, commands=None, log=None, log_output=None,
-                 allow_changes=False):
+                 allow_changes=False, allow_writes=False):
         self.output = output
         self.log = log
         self.log_output = log_output
         self.commands = commands
         self.allow_changes = allow_changes
+        self.allow_writes = allow_writes
         self.change = None  # Process that makes a change or reads registers
         self.keeps_topology = False
         self.tracing = False
@@ -273,7 +274,7 @@ class Reader:
         try:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            send_answer(self.commands, answer(request, self.allow_changes))
+            send_answer(self.commands, answer(request, self.allow_changes, self.allow_writes))
         except BaseException as err:  # Must not continue as the parent
             log(f"Failed to answer to the collector: {err}")
         finally:
@@ -359,12 +360,12 @@ def is_read(command):
     return registers.is_read(command) or traces.is_read(command)
 
 
-def answer(request, allow_changes):
+def answer(request, allow_changes, allow_writes=False):
     if traces.is_read(request["command"]):
         return read_trace(request)
     if registers.is_read(request["command"]):
         return read_registers(request)
-    return make_change(request, allow_changes)
+    return make_change(request, allow_changes, allow_writes)
 
 
 def answer_header(request):
@@ -422,10 +423,13 @@ def read_trace(request):
     return result
 
 
-def make_change(request, allow_changes=True):
+def make_change(request, allow_changes=True, allow_writes=False):
     result = {"id": request["id"], "done": False, "message": "", "margins": []}
     try:
-        if not allow_changes:
+        if registers.is_write(request["command"]):
+            if not allow_writes:
+                raise ValueError("writing registers is not allowed on this host")
+        elif not allow_changes:
             raise ValueError("changes are not allowed on this host")
         changes.check(request["command"])
         log(f"{changes.describe(request['command'])}: started")
@@ -508,9 +512,10 @@ def forward_change(commands, data):
         ).encode()
 
 
-def command_loop(client, commands, allow_changes=True):
+def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
-    headers = {"X-Allow": "registers, changes, trace" if allow_changes else "registers"}
+    allowed = ["registers"] + ["changes", "trace"] * allow_changes + ["writes"] * allow_writes
+    headers = {"X-Allow": ", ".join(allowed)}
     retry = 1
     while True:
         wait = 0
@@ -697,11 +702,13 @@ def run(args):
 
     log(f"Agent ID {agent_id(key)[:16]} on {platform.node()}")
 
-    if args.allow_changes and args.input:
+    if (args.allow_changes or args.allow_register_writes) and args.input:
         sys.exit("Error: saved state cannot be changed")
 
     if args.allow_changes:
         log("Changes are allowed")
+    if args.allow_register_writes:
+        log("Writing registers is allowed")
     ours, theirs = None, None
     if not saved:
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -724,7 +731,8 @@ def run(args):
             sender.start()
             if theirs:
                 ours.close()
-                threading.Thread(target=command_loop, args=(client, theirs, args.allow_changes),
+                threading.Thread(target=command_loop, args=(client, theirs, args.allow_changes,
+                                                             args.allow_register_writes),
                                  daemon=True).start()
             send_loop(client, read_end)
             code = 0
@@ -741,7 +749,8 @@ def run(args):
         theirs.close()
     try:
         with os.fdopen(write_end, "wb") as output, os.fdopen(log_write_end, "wb") as log_output:
-            reader = Reader(output, "", ours, log_reader, log_output, args.allow_changes)
+            reader = Reader(output, "", ours, log_reader, log_output, args.allow_changes,
+                            args.allow_register_writes)
             if saved:
                 reader.send(saved)
                 reader.send_log(saved_log, saved_boot)

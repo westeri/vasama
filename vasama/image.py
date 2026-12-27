@@ -57,7 +57,7 @@ esac
 """
 
 
-def create(directory, collector, certificate, secret, allow_changes=False):
+def create(directory, collector, certificate, secret, allow_changes=False, allow_writes=False):
     """Creates the files under the directory, the ones that are there already are replaced."""
     directory = pathlib.Path(directory)
 
@@ -72,7 +72,8 @@ def create(directory, collector, certificate, secret, allow_changes=False):
     for source in sorted(PACKAGE.iterdir()):
         if source.suffix in (".py", ".html"):
             write(f"usr/share/vasama/vasama/{source.name}", source.read_text(encoding="utf-8"))
-    arguments = "--allow-changes" if allow_changes else ""
+    arguments = " ".join(["--allow-changes"] * allow_changes
+                         + ["--allow-register-writes"] * allow_writes)
     write("etc/default/vasama",
           f"COLLECTOR={shlex.quote(collector)}\nVASAMA_ARGS={shlex.quote(arguments)}\n")
     write("etc/vasama/collector.pem", pathlib.Path(certificate).read_text(encoding="ascii"))
