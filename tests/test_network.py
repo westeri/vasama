@@ -316,7 +316,7 @@ class Network(unittest.TestCase):
             self.assertEqual(self.get(f"/?time={wrong}")[0], 200 if not wrong else 400)
 
         # It is not saved again after restart, but it is online again.
-        self.server.collector.database.add_events(time.time(), "lab2", [("removed", "Agent", "offline")])
+        self.server.collector.database.add_events(time.time() - 1, "lab2", [("removed", "Agent", "offline")])
         other = collector.Collector(self.store)
         self.addCleanup(other.database.close)
         other.refresh()
