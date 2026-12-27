@@ -99,7 +99,8 @@ class Topology(unittest.TestCase):
             device("0-1", "device", 1, unique_id=PEER_UUID),
             device("0-3", "device", 3, unique_id="4"),
         ))
-        port = {"adapter": 1, "state": "CL0", "upstream": False, "route": 1}
+        port = {"adapter": 1, "state": "CL0", "upstream": False, "route": 1, "speeds": [2, 3],
+                "target_speed": 3, "lanes": 2}
         for n in previous["nodes"]:
             n["ports"] = [port]
         previous["tunnels"] = [
@@ -179,6 +180,27 @@ class Topology(unittest.TestCase):
             (8, "DisplayPort OUT", "Disabled", False), (9, "DisplayPort IN", "Disabled", None),
             (10, "DisplayPort OUT", "Disabled", None),
         ])
+
+    def test_lanes(self):
+        def router(disabled, names=("LANE_ADP_CS_0", "LANE_ADP_CS_1")):
+            def register(lane, name):
+                if name not in names:
+                    raise KeyError(name)
+                values = {"Supported Link Speeds": 14, "Target Link Speed": 12,
+                          "Lane Disable": disabled[lane]}
+                return types.SimpleNamespace(fields=lambda: values)
+            found = {i + 1: types.SimpleNamespace(
+                number=i + 1, state="CL0", is_lane0=not i, is_lane1=bool(i), is_upstream=False,
+                downstream_route=1, register=lambda name, i=i: register(i, name)) for i in (0, 1)}
+            return types.SimpleNamespace(adapters=found.values(), adapter=found.get)
+
+        for disabled, lanes in (((0, 0), 2), ((0, 1), 1), ((1, 1), 0)):
+            port, = topology.ports(router(disabled))
+            self.assertTrue(lab.matches(port, lab.PORT))
+            self.assertEqual((port["speeds"], port["target_speed"], port["lanes"]), ([2, 3, 4], 3, lanes))
+        port, = topology.ports(router((0, 0), names=()))
+        self.assertTrue(lab.matches(port, lab.PORT))
+        self.assertEqual((port["speeds"], port["lanes"]), ([], None))
 
     def test_compressed(self):
         contents = state(device("0-0", "device", 0)).to_json().encode()

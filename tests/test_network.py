@@ -281,6 +281,23 @@ class Network(unittest.TestCase):
         self.assertEqual([e["details"] for e in reversed(events)],
                          ["monitor connected to adapter 11", "monitor removed from adapter 11"])
 
+    def test_lanes(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+
+        def with_port(**values):
+            port = {"adapter": 1, "state": "CL0", "upstream": False, "route": None, **values}
+            return host(nodes=[{**host()["nodes"][0], "ports": [port]}])
+
+        # The first one is from an earlier agent.
+        for lanes in (None, 2, 1, 0, 2):
+            known = {"speeds": [2, 3], "target_speed": 3, "lanes": lanes}
+            self.send(self.client, with_port(**(known if lanes is not None else {})))
+        events = json.loads(self.get("/api/lab")[1])["history"]
+        self.assertEqual([e["details"] for e in reversed(events)],
+                         ["port 1 lane 1 disabled", "port 1 both lanes disabled",
+                          "port 1 both lanes enabled"])
+
     def test_log(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")

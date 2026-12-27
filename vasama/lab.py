@@ -10,7 +10,12 @@ VERSION = 3
 OPTIONAL_STR = (str, type(None))
 OPTIONAL_INT = (int, type(None))
 LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": None, "tx_lanes": None}
-PORT = {"adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT}
+# Speeds are generations of the link that the port supports, target is the highest one it tries to
+# use. Lanes is how many of them are enabled. These are not known for all routers.
+PORT = {
+    "adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT, "speeds": [int],
+    "target_speed": OPTIONAL_INT, "lanes": OPTIONAL_INT,
+}
 # Plugged tells if there is a monitor, it is only known for DP OUT.
 ADAPTER = {
     "adapter": int, "kind": OPTIONAL_STR, "state": OPTIONAL_STR, "plugged": (bool, type(None)),
@@ -55,7 +60,10 @@ def matches(data, schema):
 
 
 # What the earlier agents do not send.
-MISSING = {"adapters": {"plugged": None}}
+MISSING = {
+    "ports": {"speeds": [], "target_speed": None, "lanes": None},
+    "adapters": {"plugged": None},
+}
 
 
 def add_missing(host):

@@ -9,6 +9,8 @@ import re
 
 import tbtools
 
+from . import changes
+
 GZIP_MAGIC = b"\x1f\x8b"
 
 
@@ -35,6 +37,24 @@ def link(device):
     }
 
 
+def lanes(router, adapter):
+    """Returns what is needed for changing the speed and the lanes."""
+    unknown = {"speeds": [], "target_speed": None, "lanes": None}
+    try:
+        other = router.adapter(adapter.number + 1)
+        if not other.is_lane1:
+            return unknown
+        supported = adapter.register("LANE_ADP_CS_0").fields()["Supported Link Speeds"]
+        first, second = (a.register("LANE_ADP_CS_1").fields() for a in (adapter, other))
+    except LookupError:
+        return unknown
+    return {
+        "speeds": changes.supported_speeds(supported),
+        "target_speed": changes.target_speed(first["Target Link Speed"]),
+        "lanes": 0 if first["Lane Disable"] else 1 if second["Lane Disable"] else 2,
+    }
+
+
 def ports(router):
     """Returns the ports of the router, these are the lane 0 adapters."""
     return [
@@ -43,6 +63,7 @@ def ports(router):
             "state": adapter.state,
             "upstream": adapter.is_upstream,
             "route": adapter.downstream_route,
+            **lanes(router, adapter),
         }
         for adapter in router.adapters
         if adapter.is_lane0

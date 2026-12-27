@@ -11,6 +11,8 @@ from . import lab, traces
 
 COMMANDS = {
     "reset-port": {"operation": str, "device": str, "uuid": str, "adapter": int},
+    "retrain": {"operation": str, "device": str, "uuid": str, "adapter": int, "speed": int},
+    "set-lanes": {"operation": str, "device": str, "uuid": str, "adapter": int, "lanes": int},
     "margining": {
         "operation": str, "device": str, "uuid": str, "adapter": int,
         "retimer": lab.OPTIONAL_INT, "test": str,
@@ -26,6 +28,12 @@ RESULT = {"id": str, "done": bool, "message": str, "margins": [MARGIN]}
 MAX_MARGINS = 64
 
 RESET_TIME = 1
+LINK_TIME = 10  # For the link to come back after reset
+
+# Generation of the link: bit in Supported and Current Link Speed, and value of Target Link Speed.
+# The target allows the slower ones too.
+SPEEDS = {2: (0x8, 0x8), 3: (0x4, 0xc), 4: (0x2, 0xe)}
+LINK_UP = range(2, 7)  # Adapter State is one of the CL states, not CLd
 
 # Software margining is slower. The agent does not wait for the result forever.
 SOFTWARE_TIME = 25
@@ -51,6 +59,10 @@ def check(command):
         raise ValueError("invalid retimer")
     if command.get("test", "voltage") not in ("voltage", "time"):
         raise ValueError("no such test")
+    if command.get("speed", 2) not in SPEEDS:
+        raise ValueError("no such speed")
+    if command.get("lanes", 0) not in (0, 1, 2):
+        raise ValueError("invalid lanes")
 
 
 def is_trace(command):
@@ -62,6 +74,11 @@ def describe(command):
         return f"{'Start' if command['enabled'] else 'Stop'} tracing"
     if command["operation"] == "reset-port":
         return f"Reset {command['device']} port {command['adapter']}"
+    if command["operation"] == "retrain":
+        return f"Retrain {command['device']} port {command['adapter']} at Gen {command['speed']}"
+    if command["operation"] == "set-lanes":
+        what = ("Disable both lanes", "Disable lane 1", "Enable both lanes")[command["lanes"]]
+        return f"{what} of {command['device']} port {command['adapter']}"
     if command["operation"] == "margining":
         retimer = f" retimer {command['retimer']}" if command["retimer"] else ""
         return f"{command['test'].capitalize()} margining of {command['device']} port {command['adapter']}{retimer}"
@@ -189,7 +206,16 @@ def run_margining(device, command):
     return margins
 
 
-def reset_port(device, number):
+def supported_speeds(value):
+    return [speed for speed, (bit, _) in SPEEDS.items() if value & bit]
+
+
+def target_speed(value):
+    return next((speed for speed, (_, target) in SPEEDS.items() if value == target), None)
+
+
+def reset_port(device, number, during=None):
+    """Resets the port. The other function is called when it is in reset."""
     adapter = device.adapter(number)
     if not adapter.is_lane0:
         raise ValueError("this adapter is not a USB4 port")
@@ -198,6 +224,8 @@ def reset_port(device, number):
     try:
         adapter.write("PORT_CS_19", {"DPR": 1})
         time.sleep(RESET_TIME)
+        if during:
+            during()
     finally:
         # Never leave the port in reset.
         for left in reversed(range(5)):
@@ -208,6 +236,91 @@ def reset_port(device, number):
                 if not left:
                     raise
                 time.sleep(0.2)
+
+
+def lane_adapters(device, number):
+    """Returns both lane adapters of the port."""
+    lane0, lane1 = device.adapter(number), device.adapter(number + 1)
+    if not lane0.is_lane0 or not lane1.is_lane1:
+        raise ValueError("this adapter is not a USB4 port")
+    if lane0.is_upstream:
+        raise ValueError("this can only be done from the other end of the link")
+    return lane0, lane1
+
+
+def lane_fields(adapter):
+    return adapter.register("LANE_ADP_CS_1", cached=False).fields()
+
+
+def wait_link(adapter):
+    """Waits until the link is up again. Returns speed of it."""
+    deadline = time.monotonic() + LINK_TIME
+    while time.monotonic() < deadline:
+        # The router can be busy with something else.
+        with contextlib.suppress(OSError):
+            fields = lane_fields(adapter)
+            if fields["Adapter State"] in LINK_UP:
+                return (supported_speeds(fields["Current Link Speed"]) or [None])[0]
+        time.sleep(0.2)
+    raise ValueError("the link did not come up again")
+
+
+def set_target(adapters, speed):
+    # Both have to be the same.
+    for adapter in adapters:
+        adapter.write("LANE_ADP_CS_1", {"Target Link Speed": SPEEDS[speed][1]})
+
+
+def retrain(device, number, speed):
+    """Initializes the link again so that the speed is not higher than what was given."""
+    adapters = lane0, lane1 = lane_adapters(device, number)
+    supported = lane0.register("LANE_ADP_CS_0").fields()["Supported Link Speeds"]
+    if speed not in supported_speeds(supported):
+        raise ValueError(f"Gen {speed} is not supported by this port")
+    before = lane_fields(lane0)
+    if before["Lane Disable"]:
+        raise ValueError("the lanes are disabled")
+    if speed == 4 and lane_fields(lane1)["Lane Disable"]:
+        raise ValueError("Gen 4 needs both lanes")
+    set_target(adapters, speed)
+    reset_port(device, number)
+    if before["Adapter State"] in LINK_UP:
+        found = wait_link(lane0)
+        if found != speed:
+            raise ValueError(f"the link is Gen {found} now, the other end or the cable may not "
+                             f"support Gen {speed}")
+
+
+def set_lanes(device, number, lanes):
+    """Changes how many lanes are enabled. Lane 1 cannot be used without lane 0.
+
+    Lane Disable can be changed only when the lanes are not bonded and the port is not initializing
+    them. This is the case during reset, and when the lane is disabled already.
+    """
+    adapters = lane0, lane1 = lane_adapters(device, number)
+    before = [lane_fields(a) for a in adapters]
+    disabled = [not lanes, lanes < 2]
+    if disabled == [bool(f["Lane Disable"]) for f in before]:
+        return
+    if lanes == 1 and target_speed(before[0]["Target Link Speed"]) == 4:
+        # It does not work with one lane.
+        set_target(adapters, 3)
+
+    # Lane 0 must be enabled before lane 1, and disabled after it.
+    for adapter, fields, disable in zip(adapters, before, disabled):
+        if fields["Lane Disable"] and not disable:
+            adapter.write("LANE_ADP_CS_1", {"LD": 0})
+
+    def disable_lanes():
+        for adapter, fields, disable in reversed(list(zip(adapters, before, disabled))):
+            if disable and not fields["Lane Disable"]:
+                adapter.write("LANE_ADP_CS_1", {"LD": 1})
+
+    reset_port(device, number, disable_lanes)
+    if lanes and before[0]["Adapter State"] in LINK_UP:
+        wait_link(lane0)
+    if disabled != [bool(lane_fields(a)["Lane Disable"]) for a in adapters]:
+        raise ValueError("the lanes were changed by something else, most likely by the driver")
 
 
 def run(command):
@@ -231,6 +344,12 @@ def run(command):
     device = find()
     if command["operation"] == "reset-port":
         reset_port(device, command["adapter"])
+        return []
+    if command["operation"] == "retrain":
+        retrain(device, command["adapter"], command["speed"])
+        return []
+    if command["operation"] == "set-lanes":
+        set_lanes(device, command["adapter"], command["lanes"])
         return []
     if command["operation"] == "margining":
         return run_margining(device, command)

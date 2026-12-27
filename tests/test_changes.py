@@ -24,6 +24,52 @@ class Adapter:
         self.writes.append((register, value["DPR"]))
 
 
+class Lanes:
+    """USB4 port that checks that the lanes are changed in the way the specification says."""
+
+    def __init__(self, target=12, disabled=(0, 0), up=True, peer=3, supported=12, upstream=False):
+        self.target, self.disabled = [target, target], list(disabled)
+        self.up, self.peer, self.supported = up, peer, supported
+        self.reset, self.resets, self.fail = False, 0, None
+        self.adapters = [types.SimpleNamespace(
+            is_lane0=not i, is_lane1=bool(i), is_upstream=upstream,
+            write=lambda *a, i=i: self.write(i, *a), register=lambda *a, i=i, **k: self.register(i, *a))
+            for i in (0, 1)]
+
+    def write(self, lane, register, value):
+        if self.fail == (register, value):
+            raise OSError("timeout")
+        if register == "PORT_CS_19":
+            assert not lane
+            if self.reset and not value["DPR"]:
+                self.resets += 1
+            self.reset = bool(value["DPR"])
+        elif "LD" in value:
+            if value["LD"]:
+                assert self.reset, "the lane is in use"
+                assert lane or self.disabled[1], "lane 1 must be disabled first"
+            else:
+                assert not lane or not self.disabled[0], "lane 0 must be enabled first"
+            self.disabled[lane] = value["LD"]
+        else:
+            assert not self.reset
+            self.target[lane] = value["Target Link Speed"]
+
+    def register(self, lane, name):
+        if name == "LANE_ADP_CS_0":
+            return types.SimpleNamespace(fields=lambda: {"Supported Link Speeds": self.supported})
+        speed = min(self.peer, {8: 2, 12: 3, 14: 4}[self.target[0]])
+        up = self.up and not self.reset and not self.disabled[lane]
+        return types.SimpleNamespace(fields=lambda: {
+            "Lane Disable": self.disabled[lane], "Adapter State": 2 if up else 7,
+            "Target Link Speed": self.target[lane], "Current Link Speed": {2: 8, 3: 4, 4: 2}[speed]})
+
+    def device(self):
+        device = Device()
+        device.adapters = dict(zip((3, 4), self.adapters))
+        return device
+
+
 class Device:
     is_router = True
 
@@ -40,6 +86,8 @@ class Device:
             self.authorized = authorized
 
 
+RETRAIN = {**RESET, "operation": "retrain", "speed": 2}
+LANES = {**RESET, "operation": "set-lanes", "lanes": 1}
 MARGINING = {**RESET, "operation": "margining", "retimer": None, "test": "voltage"}
 
 
@@ -123,7 +171,9 @@ class Changes(unittest.TestCase):
             {**RESET, "extra": 1}, {**RESET, "adapter": "3"}, {**RESET, "adapter": 0},
             {**RESET, "adapter": 64}, {**RESET, "adapter": True}, {**RESET, "device": "0-1/../.."},
             {**RESET, "device": "0-1\n"}, {**RESET, "uuid": ""}, {**AUTHORIZE, "authorized": 1},
-            {**AUTHORIZE, "adapter": 1},
+            {**AUTHORIZE, "adapter": 1}, {**RETRAIN, "speed": 1}, {**RETRAIN, "speed": 5},
+            {**RETRAIN, "speed": True}, {**LANES, "lanes": 3}, {**LANES, "lanes": -1},
+            {**LANES, "lanes": False}, {**LANES, "speed": 2},
         ):
             with self.assertRaises(ValueError, msg=command):
                 changes.check(command)
@@ -150,8 +200,65 @@ class Changes(unittest.TestCase):
                 self.run_change(RESET, Device(adapter))
             self.assertEqual(adapter.writes, [])
 
+    def test_retrain(self):
+        for speed, target in ((2, 8), (3, 12)):
+            port = Lanes()
+            self.run_change({**RETRAIN, "speed": speed}, port.device())
+            self.assertEqual((port.target, port.resets, port.reset), ([target] * 2, 1, False))
+        # Nothing is connected.
+        port = Lanes(up=False)
+        self.run_change(RETRAIN, port.device())
+        self.assertEqual((port.target, port.resets), ([8, 8], 1))
+
+    def test_retrain_slower(self):
+        port = Lanes(target=8, supported=14, peer=3)
+        with self.assertRaisesRegex(ValueError, "Gen 3 now"):
+            self.run_change({**RETRAIN, "speed": 4}, port.device())
+        self.assertEqual((port.target, port.resets), ([14, 14], 1))
+
+    def test_retrain_refused(self):
+        for port, speed in ((Lanes(), 4), (Lanes(upstream=True), 2), (Lanes(disabled=(1, 1)), 2),
+                            (Lanes(supported=14, disabled=(0, 1)), 4)):
+            with self.assertRaises(ValueError):
+                self.run_change({**RETRAIN, "speed": speed}, port.device())
+            self.assertEqual((port.target, port.resets), ([12, 12], 0))
+
+    def test_lanes(self):
+        disabled = {0: [1, 1], 1: [0, 1], 2: [0, 0]}
+        for before in disabled:
+            for after in disabled:
+                port = Lanes(disabled=disabled[before])
+                self.run_change({**LANES, "lanes": after}, port.device())
+                self.assertEqual((port.disabled, port.resets, port.reset),
+                                 (disabled[after], int(before != after), False))
+        port = Lanes(target=14, supported=14)
+        self.run_change(LANES, port.device())
+        self.assertEqual(port.target, [12, 12])
+
+    def test_lanes_fail(self):
+        port = Lanes(upstream=True)
+        with self.assertRaises(ValueError):
+            self.run_change(LANES, port.device())
+        self.assertEqual(port.resets, 0)
+        port = Lanes()
+        port.fail = ("LANE_ADP_CS_1", {"LD": 1})
+        with self.assertRaises(OSError):
+            self.run_change(LANES, port.device())
+        self.assertEqual((port.resets, port.reset), (1, False))
+
+    def test_link_does_not_come_up(self):
+        port = Lanes()
+
+        def sleep(_):
+            port.up = False
+        self.sleep.side_effect = sleep
+        with (unittest.mock.patch.object(changes, "LINK_TIME", 0.05),
+              self.assertRaisesRegex(ValueError, "did not come up")):
+            self.run_change(RETRAIN, port.device())
+        self.assertFalse(port.reset)
+
     def test_other_device(self):
-        for command in (RESET, AUTHORIZE):
+        for command in (RESET, AUTHORIZE, RETRAIN, LANES):
             adapter = Adapter()
             device = Device(adapter)
             for found in (None, device):

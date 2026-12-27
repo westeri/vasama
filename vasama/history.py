@@ -38,6 +38,11 @@ def device_changes(old, new):
             yield "changed", title(n), "authorized" if n["authorized"] else "deauthorized"
         if o["nvm_version"] != n["nvm_version"] and o["nvm_version"] and n["nvm_version"]:
             yield "changed", title(n), f"NVM {o['nvm_version']} to {n['nvm_version']}"
+        lanes = {p["adapter"]: p["lanes"] for p in o["ports"]}
+        for p in n["ports"]:
+            if None not in (p["lanes"], lanes.get(p["adapter"])) and p["lanes"] != lanes[p["adapter"]]:
+                what = ("both lanes disabled", "lane 1 disabled", "both lanes enabled")[p["lanes"]]
+                yield "changed", title(n), f"port {p['adapter']} {what}"
         plugged = {a["adapter"]: a["plugged"] for a in o["adapters"]}
         for a in n["adapters"]:
             if a["plugged"] is not None and a["plugged"] != bool(plugged.get(a["adapter"])):

@@ -125,6 +125,8 @@ By default nothing can be changed from the page. Start the agent with
 `--allow-changes` to allow these on that host:
 
 - Reset of a USB4 port
+- Retraining of a link, with a lower speed if wanted
+- Disable and enable the lanes of a port, either lane 1 or both of them
 - Start and stop tracing
 - Authorize and de-authorize PCIe tunnel of a router
 - Receiver margining of a link or a retimer, in hardware if it is supported.
@@ -134,6 +136,12 @@ By default nothing can be changed from the page. Start the agent with
 Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it
 until it is closed.
+
+Retraining and changing the lanes reset the port, so what is behind it is
+disconnected for a while. This is done from the end that is closer to the host. The
+speed and the disabled lanes stay until they are changed again or the host router
+is reset. Gen 4 needs both lanes, and the driver enables lane 1 by itself if there
+is another host.
 
 All changes are in the history on the page and in the database, with the user name given to the browser
 and the address. The name is not checked.

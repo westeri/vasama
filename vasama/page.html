@@ -74,6 +74,7 @@ svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px;
 .hit { fill: none; stroke: transparent; stroke-width: 24; }
 .port { fill: var(--surface); stroke: var(--link); }
 .port.used { fill: var(--link); }
+.off { stroke: var(--bad); stroke-width: 2; }
 .retimer circle.dot { fill: var(--surface); stroke: var(--ink-2); stroke-width: 2; }
 .dp { cursor: pointer; outline: none; }
 .dp .shape { fill: none; stroke: var(--off); stroke-width: 1.3; stroke-linejoin: round; }
@@ -108,10 +109,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .adapters .inactive { color: var(--bad); }
 .history .removed, .history .failed { color: var(--bad); }
 .actions { margin-top: 14px; border-top: 1px solid var(--line); }
-.actions div { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.actions div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .actions div:last-child { border-bottom: 0; }
 .actions span { margin-right: auto; }
-.actions button { min-width: 76px; }
+.actions button { min-width: 70px; }
 .actions:empty { display: none; }
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
          padding: 18px; width: min(420px, calc(100vw - 32px)); }
@@ -278,7 +279,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
   <form>
     <h2 id="change-title"></h2>
     <p id="change-text"></p>
-    <label id="change-test">Test<select id="change-kind"><option value="voltage">Voltage</option><option value="time">Time</option></select></label>
+    <label id="change-choice"><span id="change-what"></span><select id="change-value" required></select></label>
     <label id="change-login">Password for changes<input id="change-password" type="password" autocomplete="off" required></label>
     <p id="change-status" role="status"></p>
     <div id="change-margins"></div>
@@ -600,7 +601,7 @@ function showActions(box, actions) {
     const { device } = group[0];
     add(row, "span", {}, devices.size > 1 ? `${device} ${where.slice(device.length + 1)}` : where.slice(device.length + 1).replace(/^p/, "P"));
     for (const a of group) {
-      add(row, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.ok === "Run" ? "Margin" : a.ok)
+      add(row, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.button || a.ok)
         .addEventListener("click", () => change(a));
     }
   }
@@ -646,15 +647,45 @@ function resetAction(host, n, adapter) {
     command: { operation: "reset-port", device: n.id, uuid: n.uuid, adapter },
   }];
 }
+// These need to know what the port supports, so the agent must not be too old either.
+const SPEED_NAMES = { 2: "Gen 2, 10 Gb/s per lane", 3: "Gen 3, 20 Gb/s per lane", 4: "Gen 4, 40 Gb/s per lane" };
+function laneActions(host, n, adapter) {
+  const p = n && n.ports.find(p => p.adapter === adapter);
+  if (!host.changeable || !n || !n.uuid || !n.usb4_version || !p || p.upstream || !p.speeds || !p.speeds.length ||
+      typeof p.lanes !== "number") return [];
+  const what = `${host.name} ${n.id} port ${adapter}`;
+  const common = { danger: true, host: host.name, device: `${host.name} ${n.id}`, where: what };
+  const target = { device: n.id, uuid: n.uuid, adapter };
+  const peer = host.nodes.some(o => o.kind === "xdomain" && o.parent === n.id && o.parent_adapter === adapter);
+  const again = "Everything behind this port is disconnected and connected again. PCIe tunnels may need to be authorized again.";
+  return [...(p.lanes ? [{
+    ...common, title: `Retrain ${what}`, ok: "Retrain",
+    text: `${again} The speed is used as long as the host is up. If the other end or the cable does not support it, the link will be slower.`,
+    choice: { key: "speed", label: "Highest speed", value: p.target_speed,
+              options: p.speeds.filter(s => s < 4 || p.lanes === 2).map(s => [s, SPEED_NAMES[s]]) },
+    command: { ...target, operation: "retrain" },
+  }] : []), {
+    ...common, title: `Lanes of ${what}`, ok: "Change", button: "Lanes",
+    text: `${again} If all lanes are disabled, the link stays down until they are enabled here. ` +
+          "Do not disable them if network of this host is behind the port." +
+          (peer ? " The driver enables lane 1 by itself when there is another host." : "") +
+          (p.target_speed === 4 ? " With one lane the speed is changed to Gen 3 because Gen 4 needs both." : ""),
+    choice: { key: "lanes", label: "Enabled lanes", value: p.lanes,
+              options: [[2, "Both lanes"], ...(peer ? [] : [[1, "Lane 0 only"]]), [0, "None"]] },
+    command: { ...target, operation: "set-lanes" },
+  }];
+}
+const laneText = p => p && p.lanes === 0 ? "both lanes are disabled" : p && p.lanes === 1 ? "lane 1 is disabled" : "";
 function marginAction(host, n, adapter, retimer = null) {
   if (!host.changeable || !n || !n.uuid) return [];
   const what = `${host.name} ${n.id} port ${adapter}${retimer ? ` retimer ${retimer}` : ""}`;
   return [{
-    title: `Receiver margining of ${what}`, ok: "Run", host: host.name, margining: true,
+    title: `Receiver margining of ${what}`, ok: "Run", button: "Margin", host: host.name, margining: true,
     device: `${host.name} ${n.id}`, where: what,
     text: "Measures how much margin the receiver has on each lane. The link stays up. Time margining is " +
           "not run if it would cause errors on the link.",
-    command: { operation: "margining", device: n.id, uuid: n.uuid, adapter, retimer, test: "voltage" },
+    choice: { key: "test", label: "Test", value: "voltage", options: [["voltage", "Voltage"], ["time", "Time"]] },
+    command: { operation: "margining", device: n.id, uuid: n.uuid, adapter, retimer },
   }];
 }
 function authorizeAction(host, n) {
@@ -670,7 +701,7 @@ function authorizeAction(host, n) {
   }];
 }
 const portActions = (host, n) =>
-  n.ports.filter(p => !p.upstream).flatMap(p => resetAction(host, n, p.adapter));
+  n.ports.filter(p => !p.upstream).flatMap(p => [...laneActions(host, n, p.adapter), ...resetAction(host, n, p.adapter)]);
 
 let current = null;
 function change(action) {
@@ -685,7 +716,11 @@ function change(action) {
   $("change-ok").disabled = false;
   $("change-cancel").textContent = "Cancel";
   $("change-login").hidden = false;
-  $("change-test").hidden = !action.margining;
+  $("change-choice").hidden = !action.choice;
+  if (action.choice) {
+    $("change-what").textContent = action.choice.label;
+    options("change-value", action.choice.options, action.choice.value);
+  }
   $("change-margins").replaceChildren();
   try { $("change-password").value = sessionStorage.getItem("change-password") || ""; } catch { }
   $("change").showModal();
@@ -726,7 +761,10 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   const show = (text, bad) => { status.textContent = text; status.className = bad ? "bad" : ""; };
   $("change-ok").disabled = $("change-cancel").disabled = true;
   show("Working…");
-  if (current.margining) current.command.test = $("change-kind").value;
+  if (current.choice) {
+    const { key, options } = current.choice;
+    current.command[key] = options[$("change-value").selectedIndex][0];
+  }
   $("change-margins").replaceChildren();
   const { again, done, message, margins } = await sendChange(current, $("change-password").value);
   show(message || (done ? "Done" : "Failed"), !done || !!message);
@@ -801,12 +839,15 @@ const linkActions = e => [
   ...marginAction(e.host, index.get(e.from).node, e.node.parent_adapter),
   ...(e.other ? marginAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter)
       : upstream(e.node) ? marginAction(e.host, e.node, upstream(e.node)) : []),
+  ...laneActions(e.host, index.get(e.from).node, e.node.parent_adapter),
   ...resetAction(e.host, index.get(e.from).node, e.node.parent_adapter),
-  ...(e.other ? resetAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter) : []),
+  ...(e.other ? [...laneActions(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter),
+                 ...resetAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter)] : []),
 ];
 function selectLink(e) {
   select(e, "Link", [
     ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)],
+    ["Lanes", laneText(index.get(e.from).node.ports.find(p => p.adapter === e.node.parent_adapter))],
     ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
   ], null, linkActions(e));
   registersOf(e.host, index.get(e.from).node, e.node.parent_adapter);
@@ -890,6 +931,7 @@ for (const [key, p] of index) {
     const x = port.upstream ? p.x : p.x + W;
     const cy = port.upstream ? p.y + H / 2 : portY(p, port.adapter);
     add(g, "rect", { class: `port${used ? " used" : ""}`, x: x - 4, y: cy - 4, width: 8, height: 8, rx: 2 });
+    if (port.lanes === 0) add(g, "path", { class: "off", d: `M${x - 6} ${cy - 6}L${x + 6} ${cy + 6}M${x + 6} ${cy - 6}L${x - 6} ${cy + 6}` });
     if (!port.upstream) add(g, "text", { class: "minor", x: x - 9, y: cy + 4, "text-anchor": "end" }, port.adapter);
   }
   mark(key, g);
@@ -897,7 +939,8 @@ for (const [key, p] of index) {
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
-      ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null]],
+      ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null],
+      ...n.ports.filter(laneText).map(p => [`Port ${p.adapter}`, laneText(p)])],
       null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], adapters);
     openedNode = key; registersOf(p.host, n); logOf([p.host.name]); });
   interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`], openNode.get(key));
