@@ -90,6 +90,18 @@ svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px;
 .node:hover .box, .node:focus-visible .box, .node.selected .box { stroke: var(--focus); stroke-width: 2; }
 .edge:hover .link, .edge:focus-visible .link, .edge.selected .link { stroke: var(--ink-2); }
 .retimer:focus-visible .dot, .retimer:hover .dot, .retimer.selected .dot { stroke: var(--focus); stroke-width: 3; }
+/* What has just changed. The end is how it is without these. */
+@keyframes glow { from, 40% { stroke: #f2a600; stroke-width: var(--glow); } }
+@keyframes shine { from, 40% { filter: drop-shadow(0 0 5px #f2a600); } }
+@keyframes fade { from, 20% { opacity: .8; } to { opacity: 0; } }
+.changed-now { animation: shine 6s ease-out var(--since) backwards; }
+.changed-now:is(.tunnel), .changed-now :is(.box, .link, .shape) { --glow: 3px; animation: glow 6s ease-out var(--since) backwards; }
+.changed-now .link { --glow: 8px; }
+.changed-now:is(.tunnel) { --glow: 4px; }
+.gone { fill: none; stroke: var(--bad); stroke-width: 2; stroke-dasharray: 5 4; opacity: 0; pointer-events: none;
+        animation: fade 6s ease-in var(--since) backwards; }
+.gone text { fill: var(--bad); stroke: none; }
+@media (prefers-reduced-motion: reduce) { .changed-now, .changed-now *, .gone { animation-timing-function: step-end; } }
 .tracing .tunnel:not(.traced), .tracing .node:not(.traced) { opacity: .2; }
 .tracing .tunnel.traced { stroke-width: 4; }
 table { border-collapse: collapse; width: 100%; }
@@ -1906,6 +1918,79 @@ function drawDp(place) {
   });
 }
 for (const p of index.values()) drawDp(p);
+
+// Shows what is different from what was on the page before it was loaded again.
+const SHOWN_TIME = 6000;
+function showChanges() {
+  const items = {}, now = Date.now(), place = past === null ? "shown" : "shown-past";
+  const complete = Object.fromEntries(hosts.map(h => [h.name, h.complete])), tops = Object.fromEntries(hosts.map(h => [h.name, h.box.y]));
+  const item = (key, what, names, is, shape) => { items[key] = { names, is: JSON.stringify(is), shape, what }; };
+  for (const [key, { node: n, host, x, y }] of index) {
+    item(key, key, [host.name], [n.uuid, n.authorized], { x, y, name: clip(title(n), 20) });
+    for (const a of n.adapters.filter(a => isDp(a) && knowsPlug(a))) item(`${key}:${a.adapter}`, a, [host.name], a.plugged);
+  }
+  for (const e of edges) {
+    item(`${e.from}:${e.node.parent_adapter} ${e.to}`, e, [e.host.name, index.get(e.to).host.name], speed(e.node.link), { points: e.points });
+  }
+  // These are not known before everything has been read.
+  for (const t of tunnels) if (t.host.complete) item(`${t.host.name} ${t.kind} ${t.src} ${t.dst}`, t, [t.host.name], 0);
+  let before = null;
+  try {
+    before = JSON.parse(sessionStorage.getItem(place));
+    if (past === null) sessionStorage.removeItem("shown-past");
+  } catch { }
+  // Another change can come before the earlier ones have been shown long enough.
+  const recent = list => (list || []).filter(c => now - c.time < SHOWN_TIME);
+  const changed = new Map(recent(before && before.changed).map(c => [c.key, c.time]));
+  let gone = recent(before && before.gone);
+  if (before) {
+    const known = names => names.every(n => n in before.complete && n in complete);
+    for (const [key, { names, is, what }] of Object.entries(items)) {
+      if (!known(names) || (tunnels.includes(what) && !before.complete[names[0]])) continue;
+      if (before.items[key]?.is !== is) changed.set(key, now);
+    }
+    for (const [key, { names, shape }] of Object.entries(before.items)) {
+      if (!items[key] && shape && known(names)) gone.push({ key, time: now, host: names[0], top: before.tops[names[0]], shape });
+    }
+  }
+  gone = gone.filter(g => !items[g.key] && g.host in tops);
+  for (const [key, time] of changed) {
+    if (!items[key]) { changed.delete(key); continue; }
+    for (const element of parts.get(items[key].what) || []) {
+      element.classList.add("changed-now");
+      element.style.setProperty("--since", `${time - now}ms`);
+      setTimeout(() => element.classList.remove("changed-now"), SHOWN_TIME - (now - time));
+    }
+  }
+  const [w, h] = ["width", "height"].map(k => +svg.getAttribute(k));
+  const resize = (w, h) => { svg.setAttribute("width", w); svg.setAttribute("height", h); svg.setAttribute("viewBox", `0 0 ${w} ${h}`); };
+  let right = w, bottom = h;
+  for (const { time, host, top, shape } of gone) {
+    const dy = tops[host] - top;
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    g.setAttribute("class", "gone");
+    g.style.setProperty("--since", `${time - now}ms`);
+    if (shape.points) add(g, "path", { d: "M" + shape.points.map(([x, y]) => `${x} ${y + dy}`).join("L") });
+    else {
+      add(g, "rect", { x: shape.x, y: shape.y + dy, width: W, height: H, rx: 6 });
+      add(g, "text", { class: "name", x: shape.x + 12, y: shape.y + dy + 22 }, shape.name);
+      right = Math.max(right, shape.x + W + 10);
+      bottom = Math.max(bottom, shape.y + dy + H + 10);
+    }
+    // Something else can be in the same place now.
+    svg.insertBefore(g, svg.querySelector(".edge, .node"));
+    setTimeout(() => g.remove(), SHOWN_TIME - (now - time));
+  }
+  if (right > w || bottom > h) {
+    resize(right, bottom);
+    setTimeout(() => resize(w, h), SHOWN_TIME - (now - Math.max(...gone.map(g => g.time))));
+  }
+  for (const i of Object.values(items)) delete i.what;
+  try {
+    sessionStorage.setItem(place, JSON.stringify({ items, complete, tops, gone, changed: [...changed].map(([key, time]) => ({ key, time })) }));
+  } catch { }
+}
+if (live) showChanges();
 
 function detailRows(t) {
   if (typeof t.details === "string") return [["Details", t.details]];
