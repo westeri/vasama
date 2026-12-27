@@ -383,7 +383,10 @@ const kindOf = t => KINDS.find(k => t.kind.startsWith(k.match)) || OTHER;
 const color = k => k === OTHER ? "var(--ink-2)" : `var(--${k.id})`;
 
 const hex = (n, w = 1) => n.toString(16).padStart(w, "0");
-const title = n => n.name || `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`;
+// The host sees itself through a loopback dongle.
+const loopbacks = new Set(lab.hosts.flatMap(h => h.nodes.filter(n => n.kind === "xdomain" && n.uuid &&
+  h.nodes.some(r => r.kind === "router" && r.uuid === n.uuid))));
+const title = n => loopbacks.has(n) ? "Loopback" : n.name || `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`;
 const side = (speed, lanes) => `${speed} Gb/s ×${lanes}`;
 function speed(l) {
   if (!l) return "unknown speed";
@@ -391,7 +394,7 @@ function speed(l) {
   return `RX ${side(l.rx_speed, l.rx_lanes)}, TX ${side(l.tx_speed, l.tx_lanes)}`;
 }
 const mode = l => !l || !l.mode ? "" : l.mode === "usb4" ? "USB4" : "Thunderbolt";
-const usb4 = n => n.kind === "xdomain" ? "other host"
+const usb4 = n => loopbacks.has(n) ? "same host" : n.kind === "xdomain" ? "other host"
   : n.usb4_version ? `USB4 v${n.usb4_version}` : `Thunderbolt ${n.generation}`;
 const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
 
@@ -400,6 +403,7 @@ const isDp = a => /^DisplayPort (IN|OUT)/.test(a.kind || "");
 const hasDp = lab.hosts.some(h => h.nodes.some(n => n.adapters.some(isDp)));  // These need one more row
 const W = 190, H = hasDp ? 92 : 72, COL = 375, ROW = H + 36, PAD = 14, HEAD = 50;
 const SIDE = 34;  // Room for the retimers of a device next to the router
+const LANE = 26;  // Height of a loop below the routers
 const index = new Map(), edges = [], tunnels = [];
 let width = 0, y = 16;
 const between = lab.connections.filter(c => c.length === 2).map(ends => ends.map(e => {
@@ -407,7 +411,8 @@ const between = lab.connections.filter(c => c.length === 2).map(ends => ends.map
   return { host, node: host.nodes.find(n => n.id === e.node), key: `${e.host}/${e.node}` };
 }));
 const connected = new Set(between.flat().map(e => e.key));
-const GAP = between.length ? 48 : 20;  // Links between the hosts need room for the text
+const isLoop = ([a, b]) => a.host === b.host;  // A cable from the host back to itself
+const GAP = between.some(ends => !isLoop(ends)) ? 48 : 20;  // Links between the hosts need room for the text
 
 // Always in the same order so that the hosts stay in place when the links between them change.
 const hosts = [...lab.hosts].sort((a, b) => a.name < b.name ? -1 : 1);
@@ -429,6 +434,15 @@ for (const host of hosts) {
   // Show the ones whose parent is missing too.
   shown.filter(n => !shown.some(p => p.id === n.parent)).forEach(n => place(n, 0));
   host.box = { x: 16, y: top, w: PAD * 2 + depth * COL + W + SIDE, h: HEAD + row * ROW - (ROW - H) + PAD };
+  // A loop between two columns goes below the routers. In the same column it needs room at the right.
+  host.lanes = 0;
+  for (const [a, b] of between.filter(ends => isLoop(ends) && ends[0].host === host)) {
+    const from = index.get(key(a.node.parent)), to = index.get(key(b.node.parent));
+    if (from.x === to.x) host.box.w = Math.max(host.box.w, from.x + W + 170 - host.box.x);
+    else host.lanes++;
+  }
+  const lanes = host.lanes ? host.lanes * LANE + 8 : 0;
+  host.box.h += lanes;
   width = Math.max(width, host.box.x + host.box.w);
   y = top + host.box.h + GAP;
 
@@ -438,11 +452,14 @@ for (const host of hosts) {
 }
 
 for (const [a, b] of between) {
-  // Draw from top to bottom.
-  const [from, to] = hosts.indexOf(a.host) <= hosts.indexOf(b.host) ? [a, b] : [b, a];
+  // Draw from top to bottom, and inside a host from left to right.
+  const at = e => index.get(`${e.host.name}/${e.node.parent}`);
+  const order = hosts.indexOf(a.host) - hosts.indexOf(b.host) || at(a).x - at(b).x || at(a).y - at(b).y ||
+                a.node.parent_adapter - b.node.parent_adapter;
+  const [from, to] = order <= 0 ? [a, b] : [b, a];
   edges.push({ host: from.host, from: `${from.host.name}/${from.node.parent}`,
                to: `${to.host.name}/${to.node.parent}`, node: from.node, other: to.node,
-               aliases: [a.key, b.key], tunnels: [] });
+               aliases: [a.key, b.key], loop: isLoop([a, b]), tunnels: [] });
 }
 
 for (const t of tunnels) {
@@ -487,7 +504,20 @@ function turn(column, first, last) {
   return x;
 }
 // Links between the hosts go between the columns, so they never go behind a router.
-edges.filter(e => e.other).forEach((e, i) => {
+const lanesUsed = new Map();
+edges.filter(e => e.loop).forEach(e => {
+  const from = index.get(e.from), to = index.get(e.to), at = hosts.indexOf(e.host);
+  if (from.x === to.x) {
+    e.mid = e.mid2 = turn(from.x, at, at);
+    e.gap = (e.y1 + e.y2) / 2;
+    return;
+  }
+  [e.mid, e.mid2] = [turn(from.x, at, at), turn(to.x, at, at)];
+  const lane = lanesUsed.get(e.host) || 0;
+  lanesUsed.set(e.host, lane + 1);
+  e.gap = e.host.box.y + e.host.box.h - 16 - lane * LANE;
+});
+edges.filter(e => e.other && !e.loop).forEach((e, i) => {
   const from = index.get(e.from), to = index.get(e.to);
   const first = hosts.indexOf(from.host), last = hosts.indexOf(to.host);
   if (from.x === to.x) e.mid = e.mid2 = turn(from.x, first, last);
@@ -1210,7 +1240,8 @@ for (const p of index.values()) {
 }
 
 const portName = (id, adapter) => `${id} port ${adapter}`;
-const linkName = e => `${e.other ? `${e.host.name} ` : ""}${portName(e.from.split("/")[1], e.node.parent_adapter)} – ` +
+const linkName = e => e.loop ? `${portName(e.node.parent, e.node.parent_adapter)} – ${portName(e.other.parent, e.other.parent_adapter)}`
+  : `${e.other ? `${e.host.name} ` : ""}${portName(e.from.split("/")[1], e.node.parent_adapter)} – ` +
   (e.other ? `${e.to.split("/")[0]} ${portName(e.other.parent, e.other.parent_adapter)}` : e.node.id);
 const upstream = n => (n.ports.find(p => p.upstream) || {}).adapter;
 const linkActions = e => [
@@ -1229,7 +1260,7 @@ function selectLink(e) {
     ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
   ], null, linkActions(e));
   registersOf(e.host, index.get(e.from).node, e.node.parent_adapter);
-  logOf(e.other ? [e.host.name, index.get(e.to).host.name] : [e.host.name]);
+  logOf(e.other && !e.loop ? [e.host.name, index.get(e.to).host.name] : [e.host.name]);
 }
 
 for (const e of edges) {
@@ -1250,7 +1281,8 @@ for (const e of edges) {
   // The last straight part before the other end has room for the text. If the link goes only a bit
   // down, the text must be above the first part too.
   const step = e.y2 - e.y1;
-  const at = e.other ? { x: Math.max(e.mid, e.mid2) + 12, y: e.gap + 4, anchor: "start" }
+  const at = e.loop && e.mid !== e.mid2 ? { x: e.mid + 12, y: e.gap - 9, anchor: "start" }
+           : e.other ? { x: Math.max(e.mid, e.mid2) + 12, y: e.gap + 4, anchor: "start" }
                      : { x: e.x2 - 6 - index.get(e.to).left, y: (step > 0 && step < 26 ? e.y1 : e.y2) - 9, anchor: "end" };
   add(svg, "text", { class: "label", x: at.x, y: at.y, "text-anchor": at.anchor }, speed(e.node.link));
 }
