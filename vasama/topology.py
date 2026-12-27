@@ -1,0 +1,174 @@
+"""Converts devices and tunnels to plain data that can be sent as JSON.
+
+Everything that is included is listed here explicitly. Do not add all the
+attributes of a device, one of them is the challenge key.
+"""
+
+import pathlib
+
+import tbtools
+
+GZIP_MAGIC = b"\x1f\x8b"
+
+
+def read_state(path):
+    """Reads saved state. It can be compressed too."""
+    contents = pathlib.Path(path).read_bytes()
+    if contents.startswith(GZIP_MAGIC):
+        # Small systems such as the ones booted from an image may not have this.
+        import gzip
+
+        contents = gzip.decompress(contents)
+    return tbtools.State.parse(contents.decode())
+
+
+def link(device):
+    if device.rx_speed is None:
+        return None
+    return {
+        "mode": device.link_mode,
+        "rx_speed": device.rx_speed,
+        "rx_lanes": device.rx_lanes,
+        "tx_speed": device.tx_speed,
+        "tx_lanes": device.tx_lanes,
+    }
+
+
+def ports(router):
+    """Returns the ports of the router, these are the lane 0 adapters."""
+    return [
+        {
+            "adapter": adapter.number,
+            "state": adapter.state,
+            "upstream": adapter.is_upstream,
+            "route": adapter.downstream_route,
+        }
+        for adapter in router.adapters
+        if adapter.is_lane0
+    ]
+
+
+def node(device, errors):
+    data = {
+        "id": device.kernel_name,
+        "kind": device.kind,
+        "domain": device.domain,
+        "route": device.route,
+        "uuid": device.unique_id,
+        "vendor_id": device.vendor,
+        "device_id": device.device,
+        "vendor": device.vendor_name,
+        "name": device.device_name,
+        "generation": device.generation,
+        "usb4_version": device.usb4_version,
+        "nvm_version": device.nvm_version,
+        "authorized": device.authorized,
+        "link": link(device),
+        "ports": [],
+        "parent": None,
+        "parent_adapter": parent_adapter(device),
+        "retimers": [],
+    }
+    if device.parent_route is not None:
+        data["parent"] = f"{device.domain}-{device.parent_route:x}"
+    if device.is_router:
+        try:
+            data["ports"] = ports(device)
+        except OSError as err:
+            # The rest does not need the registers.
+            errors.append(f"{device.kernel_name}: {err}")
+    return data
+
+
+def parent_adapter(device):
+    """Returns the adapter of the parent that leads to the device.
+
+    Each byte of the route is an adapter, the last one is in the topmost byte.
+    """
+    adapter = None
+    route = device.route
+    while route:
+        adapter = route & 0x3F
+        route >>= 8
+    return adapter
+
+
+def retimer(device):
+    return {
+        "id": device.kernel_name,
+        "adapter": device.adapter_number,
+        "index": device.index,
+        "vendor_id": device.vendor,
+        "device_id": device.device,
+        "vendor": tbtools.vendor_name(device.vendor),
+        "nvm_version": device.nvm_version,
+    }
+
+
+def tunnel(tun, nodes):
+    # All the paths go through the same routers.
+    hops = tun.paths[0].hops if tun.paths else []
+    route = [hop.device.kernel_name for hop in hops]
+
+    # DMA tunnels end to the port where the other host is connected to.
+    ends = ((tun.src_device, tun.src_adapter), (tun.dst_device, tun.dst_adapter))
+    for i, (device, adapter) in enumerate(ends):
+        for peer in nodes:
+            if (
+                peer["kind"] == "xdomain"
+                and peer["parent"] == device.kernel_name
+                and peer["parent_adapter"] == adapter.number
+            ):
+                route.insert(len(route) if i else 0, peer["id"])
+
+    return {
+        "kind": tun.kind,
+        "src": f"{tun.src_device.kernel_name}:{tun.src_adapter.number}",
+        "dst": f"{tun.dst_device.kernel_name}:{tun.dst_adapter.number}",
+        "route": route,
+        "details": tun.details(),
+        "paths": [
+            {
+                "name": path.name,
+                "hops": [
+                    {
+                        "router": hop.device.kernel_name,
+                        "in_adapter": hop.in_adapter.number,
+                        "in_hop": hop.in_hop,
+                        "out_adapter": hop.out_adapter.number,
+                        "out_hop": hop.out_hop,
+                    }
+                    for hop in path.hops
+                ],
+            }
+            for path in tun.paths
+        ],
+    }
+
+
+def host(name, state):
+    """Returns topology of a single host."""
+    errors = list(state.errors)
+    devices = state.find_devices()
+    nodes = [node(d, errors) for d in devices if d.is_router or d.is_xdomain]
+    try:
+        tunnels = [tunnel(t, nodes) for t in state.find_tunnels()]
+    except OSError as err:
+        errors.append(f"tunnels: {err}")
+        tunnels = []
+
+    by_route = {(n["domain"], n["route"]): n for n in nodes}
+    for device in devices:
+        if device.kind == "retimer":
+            parent = by_route.get((device.domain, device.route))
+            if parent:
+                parent["retimers"].append(retimer(device))
+
+    return {
+        "name": name,
+        "kernel": state.kernel,
+        "time": state.time,
+        "errors": errors,
+        "nodes": nodes,
+        "tunnels": tunnels,
+    }

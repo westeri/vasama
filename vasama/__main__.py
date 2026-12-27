@@ -1,0 +1,115 @@
+"""Command line of vasama."""
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+
+from . import lab, page
+
+
+def parse_state(arg):
+    name, separator, path = arg.partition("=")
+    if separator:
+        return name, path
+    return pathlib.Path(arg).name.split(".")[0], arg
+
+
+def data_directory():
+    base = os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share"
+    return pathlib.Path(base) / "vasama"
+
+
+def view(args):
+    from . import topology
+
+    states = {}
+    for arg in args.state:
+        name, path = parse_state(arg)
+        if name in states:
+            sys.exit(f"Error: more than one host called {name}, use NAME=FILE")
+        try:
+            states[name] = topology.read_state(path)
+        except (OSError, EOFError, UnicodeDecodeError) as err:
+            sys.exit(f"Error: failed to read {path}: {err}")
+
+    combined = lab.combine([topology.host(name, state) for name, state in states.items()])
+    output = json.dumps(combined, indent=2) + "\n" if args.json else page.render(combined)
+    if args.output == "-":
+        sys.stdout.write(output)
+    else:
+        pathlib.Path(args.output).write_text(output, encoding="utf-8")
+
+
+def agent(args):
+    # The rest work without tbtools.
+    from . import agent as module
+
+    module.run(args)
+
+
+def add_collector(commands):
+    from . import collector
+
+    parser = commands.add_parser("collector", help="collect topologies of the hosts and show them")
+    parser.add_argument("-d", "--directory", default=data_directory(),
+                        help="where the certificate and the approved agents are kept")
+    commands = parser.add_subparsers(required=True)
+
+    command = commands.add_parser("init", help="create certificate and password")
+    command.add_argument("name", nargs="+", metavar="ADDRESS",
+                         help="name or IP address of this system that the agents and browsers use")
+    command.set_defaults(run=collector.create)
+
+    command = commands.add_parser("run", help="run the collector")
+    command.add_argument("-a", "--address", default="", help="address to listen, all by default")
+    command.add_argument("-p", "--port", type=int, default=8443)
+    command.set_defaults(run=collector.run)
+
+    command = commands.add_parser("agents", help="list approved and waiting agents")
+    command.set_defaults(run=collector.agents)
+
+    command = commands.add_parser("approve", help="approve an agent")
+    command.add_argument("id", help="ID that the agent shows")
+    command.add_argument("name", help="what to call the host")
+    command.set_defaults(run=collector.approve)
+
+    command = commands.add_parser("remove", help="remove an approved agent")
+    command.add_argument("id")
+    command.set_defaults(run=collector.remove)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="vasama", description=__doc__)
+    commands = parser.add_subparsers(required=True)
+
+    command = commands.add_parser("view", help="show topology of saved states")
+    command.add_argument("state", nargs="+", metavar="[NAME=]FILE",
+                         help="output of tbdump --export, can be compressed with gzip")
+    command.add_argument("-o", "--output", default="-", metavar="FILE",
+                         help="where to write the page, standard output by default")
+    command.add_argument("--json", action="store_true",
+                         help="write the topology as JSON instead of a page")
+    command.set_defaults(run=view)
+
+    command = commands.add_parser("agent", help="send topology of this host to the collector")
+    command.add_argument("-c", "--collector", required=True, metavar="URL",
+                         help="address of the collector, https://HOST[:PORT]")
+    command.add_argument("--ca", required=True, metavar="FILE",
+                         help="certificate of the collector")
+    command.add_argument("--key", default="/var/lib/vasama/agent.key", metavar="FILE",
+                         help="key that identifies this host, created if there is none")
+    command.add_argument("--user", default="nobody", help="user that the network process runs as")
+    command.add_argument("--input", metavar="FILE",
+                         help="send saved state instead, output of tbdump --export")
+    command.set_defaults(run=agent)
+
+    add_collector(commands)
+
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

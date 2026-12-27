@@ -1,0 +1,366 @@
+"""Collects topologies from the agents and shows them.
+
+Agents identify themselves with a key they have created. Only hash of it is
+kept here, and nothing is accepted from an agent before it is approved.
+"""
+
+import base64
+import binascii
+import datetime
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import pathlib
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+from . import lab, page
+
+MAX_STATE = 4 << 20
+MAX_PENDING = 100
+PENDING_TIMEOUT = 600
+OFFLINE = 75  # Agents send something at least every 30 s
+LONG_POLL = 25
+
+
+class Store:
+    """Files of the collector."""
+
+    def __init__(self, directory):
+        self.directory = pathlib.Path(directory)
+        self.certificate = self.directory / "collector.pem"
+        self.private_key = self.directory / "collector.key"
+        self.password = self.directory / "password"
+        self.agents = self.directory / "agents.json"
+        self.pending = self.directory / "pending.json"
+
+    def read(self, path):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    def write(self, path, data):
+        # The other process must never see a partial file.
+        fd, name = tempfile.mkstemp(dir=self.directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(data if isinstance(data, str) else json.dumps(data, indent=2) + "\n")
+            os.replace(name, path)
+        except BaseException:
+            os.unlink(name)
+            raise
+
+    def create(self, names):
+        """Creates certificate for the given names and IP addresses."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.certificate.exists():
+            raise FileExistsError(f"{self.certificate} exists already")
+        alternatives = []
+        for name in names:
+            if not re.fullmatch(r"[\w.:-]+", name, flags=re.ASCII):
+                raise ValueError(f"invalid name: {name}")
+            is_address = ":" in name or re.fullmatch(r"[\d.]+", name)
+            alternatives.append(f"{'IP' if is_address else 'DNS'}:{name}")
+        # Clocks of the hosts can be behind.
+        start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
+        end = start + datetime.timedelta(days=3650)
+        subprocess.run(
+            [
+                "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                "-noenc", "-not_before", f"{start:%Y%m%d%H%M%SZ}",
+                "-not_after", f"{end:%Y%m%d%H%M%SZ}", "-subj", "/CN=vasama collector",
+                "-addext", f"subjectAltName={','.join(alternatives)}",
+                "-addext", "extendedKeyUsage=serverAuth",
+                "-keyout", self.private_key, "-out", self.certificate,
+            ],
+            check=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, umask=0o077,
+        )
+        self.write(self.password, secrets.token_urlsafe(16) + "\n")
+
+
+class Collector:
+    """State of all the hosts. This is used from many threads."""
+
+    def __init__(self, store):
+        self.store = store
+        self.changed = threading.Condition()
+        self.hosts = {}
+        self.seen = {}
+        self.pending = {}
+        self.agents = {}
+        self.online = {}
+        self.modified = None
+        # Not to be confused with the one before restart.
+        self.instance = secrets.token_hex(4)
+        self.version = 0
+        store.write(store.pending, {})
+
+    def refresh(self):
+        """Updates what depends on time and on the other commands. Needs the lock."""
+        try:
+            modified = self.store.agents.stat().st_mtime_ns
+        except FileNotFoundError:
+            modified = None
+        if modified != self.modified:
+            self.agents = self.store.read(self.store.agents)
+            self.modified = modified
+            self.version += 1
+
+        now = time.time()
+        online = {i: now - self.seen.get(i, 0) < OFFLINE for i in self.agents if i in self.hosts}
+        if online != self.online:
+            self.online = online
+            self.version += 1
+
+        pending = {
+            i: p for i, p in self.pending.items()
+            if i not in self.agents and now - p["last_seen"] < PENDING_TIMEOUT
+        }
+        if pending.keys() != self.pending.keys():
+            self.pending = pending
+            self.store.write(self.store.pending, pending)
+
+    def is_approved(self, agent, name, address):
+        with self.changed:
+            self.refresh()
+            if agent in self.agents:
+                self.seen[agent] = time.time()
+                return True
+            if agent in self.pending or len(self.pending) < MAX_PENDING:
+                new = agent not in self.pending
+                self.pending[agent] = {
+                    "host": name, "address": address, "last_seen": int(time.time())
+                }
+                if new:
+                    self.store.write(self.store.pending, self.pending)
+            return False
+
+    def has_state(self, agent):
+        with self.changed:
+            return agent in self.hosts
+
+    def update(self, agent, host):
+        lab.check_host(host)
+        with self.changed:
+            self.hosts[agent] = host
+            self.version += 1
+            self.refresh()
+            self.changed.notify_all()
+
+    def sequence(self):
+        return f"{self.instance}-{self.version}"
+
+    def lab(self):
+        with self.changed:
+            self.refresh()
+            hosts = [
+                {
+                    # This is shared by the threads and combine() adds to these.
+                    **json.loads(json.dumps(self.hosts[i])),
+                    "name": self.agents[i]["name"],
+                    "online": online,
+                    "last_seen": int(self.seen.get(i, 0)),
+                }
+                for i, online in self.online.items()
+            ]
+            sequence = self.sequence()
+        hosts.sort(key=lambda h: h["name"])
+        return {**lab.combine(hosts), "sequence": sequence}
+
+    def wait(self, sequence):
+        """Returns True if there is something newer."""
+        end = time.monotonic() + LONG_POLL
+        with self.changed:
+            while True:
+                self.refresh()
+                if self.sequence() != sequence:
+                    return True
+                left = end - time.monotonic()
+                if left <= 0:
+                    return False
+                # The rest of the changes are not notified.
+                self.changed.wait(min(left, 1))
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "vasama"
+    sys_version = ""
+    timeout = 40
+
+    def setup(self):
+        # Not done when accepting the connection because that would block the others.
+        self.request.settimeout(self.timeout)
+        self.request.do_handshake()
+        super().setup()
+
+    def log_message(self, format, *args):
+        pass
+
+    def reply(self, status, body=b"", content_type="text/plain; charset=utf-8", headers=()):
+        self.send_response(status)
+        if status != http.HTTPStatus.NO_CONTENT:
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def refuse(self, status, headers=()):
+        # What was sent has not been read so the connection cannot be used after this.
+        self.close_connection = True
+        self.reply(status, headers=[("Connection", "close"), *headers])
+
+    def is_viewer(self):
+        scheme, _, value = self.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "basic":
+            return False
+        try:
+            password = base64.b64decode(value, validate=True).partition(b":")[2]
+        except binascii.Error:
+            return False
+        return hmac.compare_digest(password, self.server.password)
+
+    def do_GET(self):
+        if not self.is_viewer():
+            self.refuse(http.HTTPStatus.UNAUTHORIZED,
+                        [("WWW-Authenticate", 'Basic realm="vasama", charset="UTF-8"')])
+            return
+        url = urllib.parse.urlsplit(self.path)
+        collector = self.server.collector
+        if url.path == "/":
+            self.reply(http.HTTPStatus.OK, page.render(collector.lab()).encode(),
+                       "text/html; charset=utf-8")
+        elif url.path == "/api/lab":
+            self.reply(http.HTTPStatus.OK, json.dumps(collector.lab()).encode(), "application/json")
+        elif url.path == "/api/changes":
+            after = urllib.parse.parse_qs(url.query).get("after", [""])[0]
+            changed = collector.wait(after)
+            self.reply(http.HTTPStatus.OK if changed else http.HTTPStatus.NO_CONTENT)
+        else:
+            self.reply(http.HTTPStatus.NOT_FOUND)
+
+    def do_POST(self):
+        scheme, _, key = self.headers.get("Authorization", "").partition(" ")
+        if scheme != "Bearer" or not re.fullmatch("[0-9a-f]{64}", key):
+            self.refuse(http.HTTPStatus.UNAUTHORIZED)
+            return
+        agent = hashlib.sha256(key.encode()).hexdigest()
+        name = re.sub(r"[^\w.-]", "_", self.headers.get("X-Host-Name", ""), flags=re.ASCII)[:64]
+        collector = self.server.collector
+        if not collector.is_approved(agent, name, self.client_address[0]):
+            self.refuse(http.HTTPStatus.FORBIDDEN)
+            return
+
+        length = self.headers.get("Content-Length", "")
+        if not re.fullmatch("[0-9]{1,10}", length) or int(length) > MAX_STATE:
+            self.refuse(http.HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return
+        body = self.rfile.read(int(length))
+
+        if self.path == "/agent/ping":
+            has_state = collector.has_state(agent)
+            self.reply(http.HTTPStatus.NO_CONTENT if has_state else http.HTTPStatus.CONFLICT)
+        elif self.path == "/agent/state":
+            try:
+                collector.update(agent, json.loads(body))
+            except (ValueError, RecursionError) as err:
+                print(f"Invalid state from {agent[:16]}: {err}", file=sys.stderr)
+                self.reply(http.HTTPStatus.BAD_REQUEST)
+                return
+            self.reply(http.HTTPStatus.NO_CONTENT)
+        else:
+            self.reply(http.HTTPStatus.NOT_FOUND)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def __init__(self, address, store):
+        self.collector = Collector(store)
+        self.password = store.password.read_bytes().strip()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.load_cert_chain(store.certificate, store.private_key)
+        super().__init__(address, Handler)
+        self.socket = context.wrap_socket(
+            self.socket, server_side=True, do_handshake_on_connect=False
+        )
+
+    def handle_error(self, request, client_address):
+        err = sys.exc_info()[1]
+        # Scanners, browsers that do not like the certificate, and so on.
+        if not isinstance(err, OSError):
+            super().handle_error(request, client_address)
+
+
+def create(args):
+    store = Store(args.directory)
+    try:
+        store.create(args.name)
+    except subprocess.CalledProcessError as err:
+        sys.exit(f"Error: {err.stderr.decode(errors='replace')}")
+    except (OSError, ValueError) as err:
+        sys.exit(f"Error: {err}")
+    print(f"Copy {store.certificate} to the agents")
+
+
+def run(args):
+    store = Store(args.directory)
+    try:
+        server = Server((args.address, args.port), store)
+    except FileNotFoundError:
+        sys.exit("Error: use 'vasama collector init' first")
+    except (OSError, ValueError) as err:
+        sys.exit(f"Error: {err}")
+    print(f"Listening on port {args.port}, password for the page is in {store.password}",
+          file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def agents(args):
+    store = Store(args.directory)
+    for agent, data in store.read(store.agents).items():
+        print(f"{agent[:16]}  approved  {data['name']}")
+    for agent, data in store.read(store.pending).items():
+        print(f"{agent[:16]}  waiting   {data['host']} from {data['address']}")
+
+
+def find(agents, prefix):
+    found = [a for a in agents if a.startswith(prefix)]
+    if len(prefix) < 16 or len(found) != 1:
+        sys.exit(f"Error: no such agent: {prefix}")
+    return found[0]
+
+
+def approve(args):
+    store = Store(args.directory)
+    approved = store.read(store.agents)
+    agent = find(store.read(store.pending), args.id)
+    if any(a["name"] == args.name for a in approved.values()):
+        sys.exit(f"Error: there is already a host called {args.name}, remove it first")
+    approved[agent] = {"name": args.name}
+    store.write(store.agents, approved)
+
+
+def remove(args):
+    store = Store(args.directory)
+    approved = store.read(store.agents)
+    del approved[find(approved, args.id)]
+    store.write(store.agents, approved)

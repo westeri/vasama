@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'">
+<title>vasama</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --line: #e7e7e7; --link: #b4b4b4; --focus: #191919;
+  --dp: #257de0; --pcie: #f47230; --usb3: #00b894; --dma: #191919;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --line: #303030; --link: #5c5c5c; --focus: #efefef;
+    --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #efefef;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+  --line: #303030; --link: #5c5c5c; --focus: #efefef;
+  --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #efefef;
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 20px 24px; background: var(--page); color: var(--ink);
+       font: 14px/1.45 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin-bottom: 14px; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 14px; margin: 0 0 8px; }
+.summary { color: var(--ink-2); }
+.kinds { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-left: auto; align-items: center; }
+.kinds label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line);
+         border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+@media (max-width: 1000px) { main { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+.map { overflow-x: auto; padding: 0; }
+.stack { display: grid; gap: 16px; }
+svg text { fill: var(--ink); font: 12px system-ui, sans-serif; }
+svg text.name { font-weight: 600; font-size: 13px; }
+svg text.minor { fill: var(--ink-2); font-size: 11px; }
+svg text.host { font-weight: 600; font-size: 15px; }
+svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; font-size: 11px; }
+.box { fill: var(--surface); stroke: var(--link); stroke-width: 1; }
+.xdomain .box { stroke-dasharray: 4 3; }
+.group { fill: var(--page); stroke: var(--line); }
+.link { fill: none; stroke: var(--link); stroke-width: 6; stroke-linejoin: round; }
+.hit { fill: none; stroke: transparent; stroke-width: 24; }
+.port { fill: var(--surface); stroke: var(--link); }
+.port.used { fill: var(--link); }
+.retimer circle.dot { fill: var(--surface); stroke: var(--ink-2); stroke-width: 2; }
+.tunnel { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.node, .edge, .retimer, tr[tabindex] { cursor: pointer; outline: none; }
+.node:hover .box, .node:focus-visible .box, .node.selected .box { stroke: var(--focus); stroke-width: 2; }
+.edge:hover .link, .edge:focus-visible .link, .edge.selected .link { stroke: var(--ink-2); }
+.retimer:focus-visible .dot, .retimer:hover .dot, .retimer.selected .dot { stroke: var(--focus); stroke-width: 3; }
+.tracing .tunnel:not(.traced), .tracing .node:not(.traced) { opacity: .2; }
+.tracing .tunnel.traced { stroke-width: 4; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--ink-2); font-weight: 500; }
+td.num, th.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr[tabindex]:hover td, tr[tabindex]:focus-visible td, tr.selected td { background: var(--page); }
+dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; margin: 0; }
+dt { color: var(--ink-2); }
+dd { margin: 0; overflow-wrap: anywhere; }
+.scroll { overflow-x: auto; }
+.key { flex: none; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
+       border-radius: 6px; padding: 6px 10px; box-shadow: 0 2px 10px #0003; max-width: 320px; font-size: 12px; }
+#tip b { display: block; }
+#tip span { display: block; color: var(--ink-2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>vasama</h1><span class="summary" id="summary"></span>
+  <div class="kinds" id="kinds"></div>
+  <button id="theme" type="button">Theme</button>
+</header>
+<main>
+  <div class="stack">
+    <div class="card map" id="map"></div>
+    <div class="card"><h2>Tunnels</h2><div class="scroll" id="tunnels"></div></div>
+    <div class="card"><h2>Links</h2><div class="scroll" id="links"></div></div>
+  </div>
+  <div class="card" id="details" aria-live="polite"></div>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script type="application/json" id="lab">@LAB@</script>
+<script>
+"use strict";
+const lab = JSON.parse(document.getElementById("lab").textContent);
+const $ = id => document.getElementById(id);
+
+// Everything that comes from the data goes through these so it is always text.
+function add(parent, name, attrs = {}, text) {
+  const svg = parent.namespaceURI === "http://www.w3.org/2000/svg" || name === "svg";
+  const e = svg ? document.createElementNS("http://www.w3.org/2000/svg", name)
+                : document.createElement(name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined && text !== null) e.textContent = text;
+  parent.append(e);
+  return e;
+}
+
+const KINDS = [
+  { id: "dp", label: "DisplayPort", match: "Display", dash: "" },
+  { id: "pcie", label: "PCIe", match: "PCI", dash: "8 3" },
+  { id: "usb3", label: "USB 3", match: "USB", dash: "2 3" },
+  { id: "dma", label: "DMA (host to host)", match: "DMA", dash: "10 3 2 3" },
+];
+const OTHER = { id: "other", label: "Other", dash: "1 4" };
+const kindOf = t => KINDS.find(k => t.kind.startsWith(k.match)) || OTHER;
+const color = k => k === OTHER ? "var(--ink-2)" : `var(--${k.id})`;
+
+const hex = (n, w = 1) => n.toString(16).padStart(w, "0");
+const title = n => n.name || `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`;
+const side = (speed, lanes) => `${speed} Gb/s ×${lanes}`;
+function speed(l) {
+  if (!l) return "unknown speed";
+  if (l.rx_speed === l.tx_speed && l.rx_lanes === l.tx_lanes) return side(l.rx_speed, l.rx_lanes);
+  return `RX ${side(l.rx_speed, l.rx_lanes)}, TX ${side(l.tx_speed, l.tx_lanes)}`;
+}
+const mode = l => !l || !l.mode ? "" : l.mode === "usb4" ? "USB4" : "Thunderbolt";
+const usb4 = n => n.kind === "xdomain" ? "other host"
+  : n.usb4_version ? `USB4 v${n.usb4_version}` : `Thunderbolt ${n.generation}`;
+const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
+
+// Layout: one column for each level, one row for each leaf.
+const W = 190, H = 72, COL = 320, ROW = 104, PAD = 14, HEAD = 44;
+const index = new Map(), edges = [], tunnels = [];
+let width = 0, y = 16;
+const connected = new Set(lab.connections.filter(c => c.length === 2)
+                             .flatMap(c => c.map(e => `${e.host}/${e.node}`)));
+
+for (const host of lab.hosts) {
+  const key = id => `${host.name}/${id}`;
+  const shown = host.nodes.filter(n => !connected.has(key(n.id)));
+  const top = y;
+  let row = 0, depth = 0;
+  const place = (n, level) => {
+    const children = shown.filter(c => c.parent === n.id)
+                          .sort((a, b) => a.parent_adapter - b.parent_adapter);
+    const rows = children.map(c => place(c, level + 1));
+    const at = rows.length ? (rows[0] + rows[rows.length - 1]) / 2 : row++;
+    depth = Math.max(depth, level);
+    index.set(key(n.id), { node: n, host, x: 16 + PAD + level * COL, y: top + HEAD + at * ROW });
+    return at;
+  };
+  // Show the ones whose parent is missing too.
+  shown.filter(n => !shown.some(p => p.id === n.parent)).forEach(n => place(n, 0));
+  host.box = { x: 16, y: top, w: PAD * 2 + depth * COL + W, h: HEAD + row * ROW - (ROW - H) + PAD };
+  width = Math.max(width, host.box.x + host.box.w);
+  y = top + host.box.h + 20;
+
+  shown.filter(n => index.has(key(n.parent))).forEach(n =>
+    edges.push({ host, from: key(n.parent), to: key(n.id), node: n, tunnels: [] }));
+  host.tunnels.forEach(t => tunnels.push({ ...t, host, kind_: kindOf(t), keys: t.route.map(key) }));
+}
+
+// Links between the hosts go around the right side.
+for (const ends of lab.connections.filter(c => c.length === 2)) {
+  const [a, b] = ends.map(e => {
+    const host = lab.hosts.find(h => h.name === e.host);
+    return { host, node: host.nodes.find(n => n.id === e.node), key: `${e.host}/${e.node}` };
+  });
+  edges.push({ host: a.host, from: `${a.host.name}/${a.node.parent}`, to: `${b.host.name}/${b.node.parent}`,
+               node: a.node, other: b.node, aliases: [a.key, b.key], tunnels: [] });
+}
+const between = edges.filter(e => e.other);
+between.forEach((e, i) => { e.margin = width + 40 + i * 40; });
+if (between.length) width += 40 + between.length * 40 + 110;
+
+for (const t of tunnels) {
+  t.edges = edges.filter(e => {
+    const at = k => t.keys.indexOf(k);
+    if (e.aliases) return e.aliases.some(k => at(k) >= 0);
+    return at(e.from) >= 0 && at(e.to) >= 0 && Math.abs(at(e.from) - at(e.to)) === 1;
+  });
+  t.edges.forEach(e => e.tunnels.push(t));
+}
+
+function portY(place, adapter) {
+  const ports = place.node.ports.filter(p => !p.upstream);
+  if (!ports.length) return place.y + H / 2;  // Could not be read
+  const i = ports.findIndex(p => p.adapter === adapter);
+  return place.y + H * (Math.max(i, 0) + 1) / (ports.length + 1);
+}
+for (const e of edges) {
+  const a = index.get(e.from), b = index.get(e.to);
+  e.y1 = portY(a, e.node.parent_adapter);
+  e.x1 = a.x + W;
+  if (e.other) {
+    e.x2 = b.x + W; e.y2 = portY(b, e.other.parent_adapter);
+  } else {
+    e.x2 = b.x; e.y2 = b.y + H / 2;
+  }
+}
+// Turn at different places so that links of the same router do not overlap.
+for (const from of new Set(edges.map(e => e.from))) {
+  const group = edges.filter(e => e.from === from && !e.other).sort((a, b) => a.y1 - b.y1);
+  group.forEach((e, i) => {
+    const slot = e.y2 < e.y1 ? i : group.length - 1 - i;
+    e.mid = e.x1 + 52 + slot * 12;  // Room for 3 retimers
+  });
+}
+// Moves the line sideways by d. The corners move too so that the lines stay parallel.
+function line(e, d = 0) {
+  if (e.other) {
+    const s = e.y2 > e.y1 ? 1 : -1;
+    return `M${e.x1} ${e.y1 + d}H${e.margin - d * s}V${e.y2 - d}H${e.x2}`;
+  }
+  const s = Math.sign(e.y2 - e.y1);
+  if (!s) return `M${e.x1} ${e.y1 + d}H${e.x2}`;
+  return `M${e.x1} ${e.y1 + d}H${e.mid - d * s}V${e.y2 + d}H${e.x2}`;
+}
+
+const svg = add($("map"), "svg", { width: width + 10, height: y, viewBox: `0 0 ${width + 10} ${y}`,
+                                   role: "group", "aria-label": "Topology" });
+
+function interactive(e, name, tip, select) {
+  e.setAttribute("tabindex", 0);
+  e.setAttribute("role", "button");
+  e.setAttribute("aria-label", name);
+  const show = (x, top) => {
+    const box = $("tip");
+    box.replaceChildren();
+    tip().forEach((text, i) => add(box, i ? "span" : "b", {}, text));
+    box.hidden = false;
+    box.style.left = Math.max(8, Math.min(x + 14, innerWidth - box.offsetWidth - 8)) + "px";
+    box.style.top = Math.max(8, Math.min(top + 14, innerHeight - box.offsetHeight - 8)) + "px";
+  };
+  e.addEventListener("pointermove", ev => show(ev.clientX, ev.clientY));
+  e.addEventListener("focus", () => {
+    if (!e.matches(":focus-visible")) return;
+    const r = e.getBoundingClientRect();
+    show(r.left, r.bottom);
+  });
+  for (const ev of ["pointerleave", "blur"]) e.addEventListener(ev, () => { $("tip").hidden = true; });
+  e.addEventListener("click", select);
+  e.addEventListener("keydown", ev => {
+    if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(); }
+  });
+}
+
+const parts = new Map();  // What to mark when something is selected
+function mark(what, element) {
+  if (!parts.has(what)) parts.set(what, []);
+  parts.get(what).push(element);
+}
+function select(what, heading, rows, trace) {
+  document.querySelectorAll(".selected, .traced").forEach(e => e.classList.remove("selected", "traced"));
+  (parts.get(what) || []).forEach(e => e.classList.add("selected"));
+  svg.classList.toggle("tracing", !!trace);
+  (trace || []).forEach(k => (parts.get(k) || []).forEach(e => e.classList.add("traced")));
+  if (trace) (parts.get(what) || []).forEach(e => e.classList.add("traced"));
+  const box = $("details");
+  box.replaceChildren();
+  add(box, "h2", {}, heading);
+  const list = add(box, "dl");
+  for (const [k, v] of rows) {
+    if (v === null || v === undefined || v === "") continue;
+    add(list, "dt", {}, k);
+    add(list, "dd", {}, v);
+  }
+}
+
+for (const h of lab.hosts) {
+  add(svg, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
+  add(svg, "text", { class: "host", x: h.box.x + PAD, y: h.box.y + 27 }, h.name);
+  const offset = PAD + 12 + h.name.length * 9;
+  const problems = h.errors.length ? ` · ⚠ could not read everything (${h.errors.length})` : "";
+  const offline = h.online === false
+    ? ` · ⚠ offline since ${new Date(h.last_seen * 1000).toLocaleString()}` : "";
+  const text = add(svg, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
+                   `kernel ${h.kernel}${offline}${problems}`);
+  if (problems) add(text, "title", {}, h.errors.join("\n"));
+}
+
+const portName = (id, adapter) => `${id} port ${adapter}`;
+const linkName = e => `${portName(e.from.split("/")[1], e.node.parent_adapter)} – ` +
+  (e.other ? `${e.to.split("/")[0]} ${portName(e.other.parent, e.other.parent_adapter)}` : e.node.id);
+const selectLink = e => select(e, "Link", [
+  ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)],
+  ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
+]);
+
+for (const e of edges) {
+  const g = add(svg, "g", { class: "edge" });
+  add(g, "path", { class: "link", d: line(e) });
+  add(g, "path", { class: "hit", d: line(e) });
+  mark(e, g);
+  interactive(g, `Link ${linkName(e)}`, () => [speed(e.node.link), linkName(e), mode(e.node.link)],
+              () => selectLink(e));
+}
+for (const e of edges) {
+  e.tunnels.forEach((t, i) => {
+    const d = 7 + i * 5;
+    const p = add(svg, "path", { class: `tunnel kind-${t.kind_.id}`, d: line(e, d), stroke: color(t.kind_),
+                                 "stroke-dasharray": t.kind_.dash, "pointer-events": "none" });
+    mark(t, p);
+  });
+  // The last straight part before the other end has room for the text. If the link goes only a bit
+  // down, the text must be above the first part too.
+  const step = e.y2 - e.y1;
+  const at = e.other ? { x: e.margin + 10, y: (e.y1 + e.y2) / 2, anchor: "start" }
+                     : { x: e.x2 - 6, y: (step > 0 && step < 26 ? e.y1 : e.y2) - 9, anchor: "end" };
+  add(svg, "text", { class: "label", x: at.x, y: at.y, "text-anchor": at.anchor }, speed(e.node.link));
+}
+
+function drawRetimers(place) {
+  for (const r of place.node.retimers) {
+    const port = place.node.ports.find(p => p.adapter === r.adapter);
+    // If the ports could not be read, it is the upstream one if nothing is connected behind it.
+    const up = port ? port.upstream : place.node.parent !== null &&
+      !place.host.nodes.some(n => n.parent === place.node.id && n.parent_adapter === r.adapter);
+    const x = up ? place.x - 14 * r.index : place.x + W + 14 * r.index;
+    const cy = up ? place.y + H / 2 : portY(place, r.adapter);
+    const g = add(svg, "g", { class: "retimer" });
+    add(g, "circle", { cx: x, cy, r: 12, fill: "transparent" });
+    add(g, "circle", { class: "dot", cx: x, cy, r: 5 });
+    mark(r, g);
+    const id = `${hex(r.vendor_id, 4)}:${hex(r.device_id, 4)}`;
+    interactive(g, `Retimer ${r.id}`, () => [`Retimer ${r.index}`, r.vendor || id, r.nvm_version ? `NVM ${r.nvm_version}` : ""],
+      () => select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
+        ["Port", portName(place.node.id, r.adapter)], ["Index", r.index], ["NVM", r.nvm_version]]));
+  }
+}
+
+for (const [key, p] of index) {
+  const n = p.node;
+  const g = add(svg, "g", { class: `node ${n.kind}` });
+  add(g, "rect", { class: "box", x: p.x, y: p.y, width: W, height: H, rx: 6 });
+  add(g, "text", { class: "name", x: p.x + 12, y: p.y + 22 }, clip(title(n), 20));
+  add(g, "text", { class: "minor", x: p.x + 12, y: p.y + 40 }, clip(n.vendor || "", 26));
+  add(g, "text", { class: "minor", x: p.x + 12, y: p.y + 58 }, `${n.id} · ${usb4(n)}`);
+  for (const port of n.ports) {
+    const used = port.upstream ? !!n.parent : edges.some(e =>
+      (e.from === key && e.node.parent_adapter === port.adapter) ||
+      (e.other && e.to === key && e.other.parent_adapter === port.adapter));
+    if (port.upstream && n.route === 0) continue;
+    const x = port.upstream ? p.x : p.x + W;
+    const cy = port.upstream ? p.y + H / 2 : portY(p, port.adapter);
+    add(g, "rect", { class: `port${used ? " used" : ""}`, x: x - 4, y: cy - 4, width: 8, height: 8, rx: 2 });
+    if (!port.upstream) add(g, "text", { class: "minor", x: x - 9, y: cy + 4, "text-anchor": "end" }, port.adapter);
+  }
+  mark(key, g);
+  const ports = n.ports.map(q => `${q.adapter}${q.upstream ? " (upstream)" : ""}: ${q.state}`).join(", ");
+  interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`],
+    () => select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
+      ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
+      ["Route", hex(n.route)], ["NVM", n.nvm_version],
+      ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
+      ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null], ["Ports", ports]]));
+}
+for (const p of index.values()) drawRetimers(p);
+
+function detailRows(t) {
+  if (typeof t.details === "string") return [["Details", t.details]];
+  return Object.entries(t.details || {}).map(([k, v]) =>
+    [k[0].toUpperCase() + k.slice(1).replaceAll("_", " "), k === "group" ? v : `${v} Mb/s`]);
+}
+function selectTunnel(t) {
+  select(t, `${t.kind} tunnel`, [["Host", t.host.name], ["From", t.src], ["To", t.dst], ...detailRows(t),
+    ...t.paths.map(p => [p.name, p.hops.map(h =>
+      `${h.router} ${h.in_adapter}:${h.in_hop} → ${h.out_adapter}:${h.out_hop}`).join(", ")])], t.keys);
+}
+
+function table(where, columns, rows, empty) {
+  if (!rows.length) { add($(where), "span", { class: "summary" }, empty); return; }
+  const t = add($(where), "table");
+  const head = add(add(t, "thead"), "tr");
+  columns.forEach(c => add(head, "th", { scope: "col" }, c));
+  const body = add(t, "tbody");
+  for (const { what, cells, run, kind } of rows) {
+    const tr = add(body, "tr", { tabindex: 0, class: kind ? `kind-${kind.id}` : "" });
+    cells.forEach((c, i) => {
+      const td = add(tr, "td", { class: i ? "num" : "" });
+      if (!i && kind) { sample(td, kind); td.append(" "); }
+      td.append(c);
+    });
+    mark(what, tr);
+    tr.addEventListener("click", run);
+    tr.addEventListener("keydown", ev => { if (ev.key === "Enter") run(); });
+  }
+}
+function sample(where, kind) {
+  const s = add(where, "svg", { width: 26, height: 8, class: "key", "aria-hidden": "true" });
+  add(s, "path", { d: "M0 4H26", stroke: color(kind), "stroke-width": 3, "stroke-dasharray": kind.dash });
+}
+
+table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
+  const d = t.details && typeof t.details === "object" ? t.details : {};
+  const mbps = d.allocated !== undefined ? `${d.allocated} Mb/s`
+    : d.allocated_up !== undefined ? `↑ ${d.allocated_up} ↓ ${d.allocated_down} Mb/s` : "–";
+  return { what: t, kind: t.kind_, cells: [t.kind, t.host.name, t.src, t.dst, mbps], run: () => selectTunnel(t) };
+}), "No tunnels");
+table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
+  what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: () => selectLink(e),
+})), "Nothing is connected");
+
+for (const kind of [...KINDS, OTHER].filter(k => tunnels.some(t => t.kind_ === k))) {
+  const label = add($("kinds"), "label");
+  const box = add(label, "input", { type: "checkbox" });
+  box.checked = true;
+  sample(label, kind);
+  label.append(kind.label);
+  box.addEventListener("change", () => document.querySelectorAll(`.kind-${kind.id}`).forEach(e => {
+    e.style.display = box.checked ? "" : "none";
+  }));
+}
+
+const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+const all = lab.hosts.flatMap(h => h.nodes);
+$("summary").textContent = [count(lab.hosts.length, "host"),
+  count(all.filter(n => n.kind === "router" && n.route !== 0).length, "device router"),
+  count(tunnels.length, "tunnel")].join(" · ");
+function intro() {
+  select(null, "Details", []);
+  add($("details"), "span", { class: "summary" }, "Select a router, link, retimer or tunnel.");
+}
+intro();
+document.addEventListener("keydown", ev => { if (ev.key === "Escape") intro(); });
+function setTheme(theme) { document.documentElement.dataset.theme = theme; }
+$("theme").addEventListener("click", () => {
+  const dark = getComputedStyle(document.documentElement).colorScheme === "dark";
+  setTheme(dark ? "light" : "dark");
+  try { sessionStorage.setItem("theme", document.documentElement.dataset.theme); } catch { }
+});
+try { if (sessionStorage.getItem("theme")) setTheme(sessionStorage.getItem("theme")); } catch { }
+
+// The collector answers when there is something new.
+async function watch() {
+  const status = add($("summary"), "span");
+  for (;;) {
+    try {
+      const response = await fetch(`/api/changes?after=${encodeURIComponent(lab.sequence)}`);
+      if (response.status === 200) { location.reload(); return; }
+      if (response.status !== 204) throw new Error(response.status);
+      status.textContent = "";
+    } catch {
+      status.textContent = " · ⚠ no connection to the collector";
+      await new Promise(done => setTimeout(done, 5000));
+    }
+  }
+}
+if (lab.sequence !== undefined) watch();
+</script>
+</body>
+</html>

@@ -1,0 +1,104 @@
+"""Combines topologies of the hosts.
+
+This does not need tbtools so it can be used on a system without it.
+"""
+
+VERSION = 1
+
+# What a host sends. The page depends on these so check them before use. None as a type means that
+# anything goes, and a tuple is a list of alternatives.
+OPTIONAL_STR = (str, type(None))
+OPTIONAL_INT = (int, type(None))
+LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": None, "tx_lanes": None}
+PORT = {"adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT}
+RETIMER = {
+    "id": str, "adapter": int, "index": int, "vendor_id": int, "device_id": int,
+    "vendor": OPTIONAL_STR, "nvm_version": OPTIONAL_STR,
+}
+NODE = {
+    "id": str, "kind": str, "domain": int, "route": int, "uuid": OPTIONAL_STR,
+    "vendor_id": int, "device_id": int, "vendor": OPTIONAL_STR, "name": OPTIONAL_STR,
+    "generation": None, "usb4_version": None, "nvm_version": OPTIONAL_STR, "authorized": None,
+    "link": (LINK, type(None)), "ports": [PORT], "parent": OPTIONAL_STR,
+    "parent_adapter": OPTIONAL_INT, "retimers": [RETIMER],
+}
+HOP = {"router": str, "in_adapter": int, "in_hop": int, "out_adapter": int, "out_hop": int}
+TUNNEL = {
+    "kind": str, "src": str, "dst": str, "route": [str], "details": None,
+    "paths": [{"name": str, "hops": [HOP]}],
+}
+HOST = {
+    "name": str, "kernel": OPTIONAL_STR, "time": None, "errors": [str], "nodes": [NODE],
+    "tunnels": [TUNNEL],
+}
+
+
+def matches(data, schema):
+    if schema is None:
+        return True
+    if isinstance(schema, tuple):
+        return any(matches(data, s) for s in schema)
+    if isinstance(schema, list):
+        return isinstance(data, list) and all(matches(d, schema[0]) for d in data)
+    if isinstance(schema, dict):
+        return (
+            isinstance(data, dict)
+            and data.keys() == schema.keys()
+            and all(matches(data[k], s) for k, s in schema.items())
+        )
+    # True and False are integers too.
+    return isinstance(data, schema) and (schema is bool or not isinstance(data, bool))
+
+
+def check_host(host):
+    """Raises ValueError if the data from a host is not what is expected."""
+    if not matches(host, HOST):
+        raise ValueError("unexpected data")
+    ids = [n["id"] for n in host["nodes"]]
+    if len(ids) != len(set(ids)):
+        raise ValueError("the same device is there more than once")
+    for n in host["nodes"]:
+        # The route gets shorter towards the host router so there cannot be loops.
+        parent = next((p for p in host["nodes"] if p["id"] == n["parent"]), None)
+        if parent and parent["route"] >= n["route"]:
+            raise ValueError("invalid parent")
+
+
+def connections(hosts):
+    """Finds the hosts that are connected to each other.
+
+    The other host is seen as an XDomain that has the UUID of its host router.
+    """
+    owners = {}
+    for h in hosts:
+        for n in h["nodes"]:
+            if n["kind"] == "router" and n["route"] == 0 and n["uuid"]:
+                owners[n["uuid"]] = (h, n)
+
+    found = {}
+    for h in hosts:
+        for n in h["nodes"]:
+            if n["kind"] != "xdomain" or n["uuid"] not in owners:
+                continue
+            peer_host, peer_router = owners[n["uuid"]]
+            # Our domain is identified by its host router too.
+            local = next(
+                (
+                    r
+                    for r in h["nodes"]
+                    if r["kind"] == "router" and r["route"] == 0 and r["domain"] == n["domain"]
+                ),
+                None,
+            )
+            if local is None:
+                continue
+            key = frozenset((n["uuid"], local["uuid"]))
+            end = {"host": h["name"], "node": n["id"]}
+            found.setdefault(key, []).append(end)
+            n["peer"] = {"host": peer_host["name"], "node": peer_router["id"]}
+    return [ends for ends in found.values()]
+
+
+def combine(hosts):
+    """Returns topology of all the hosts."""
+    return {"version": VERSION, "connections": connections(hosts), "hosts": hosts}
