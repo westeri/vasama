@@ -5,7 +5,7 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, changes
+from vasama import agent, changes, lab
 
 UUID = "a1b2c3d4-0000-4000-8000-000000000001"
 RESET = {"operation": "reset-port", "device": "0-1", "uuid": UUID, "adapter": 3}
@@ -57,6 +57,41 @@ class Margining:
                                   exceeds=False)
             for lane in (0, 1)
         ])
+
+
+class SoftwareMargining:
+    """Counts errors if the offset is over the limit of the lane and side."""
+
+    def __init__(self, limits, glitches=0, sides=True, error=None):
+        self.caps = {
+            "hardware": False, "all_lanes": True, "extended_error_counter": False,
+            "voltage_steps": 100, "max_voltage_offset": 200,
+            "time": {"destructive": False, "steps": 10, "max_offset": 0.5},
+        }
+        self.limits = limits
+        self.glitches = glitches
+        self.margin = "low" if sides else None
+        self.eye = None
+        self.error_counter = None
+        self.error = error
+        self.runs = 0
+        self.stopped = False
+
+    def run(self):
+        self.runs += 1
+        if self.error_counter:
+            self.stopped = self.error_counter == "stop"
+            return None
+        if self.error and self.runs > 5:
+            raise self.error
+        lane = int(self.lanes)
+        failed = self.voltage_time_offset > self.limits[lane, self.margin]
+        if not failed and self.glitches:
+            self.glitches -= 1
+            failed = True
+        errors = [None, None, None]
+        errors[lane] = 15 if failed else 0
+        return types.SimpleNamespace(margins=[], errors=errors)
 
 
 def margining_device(margining, states=("CL0", "CL0")):
@@ -144,10 +179,53 @@ class Changes(unittest.TestCase):
             self.assertEqual(margining.runs, [("hardware", "voltage", lane) for lane in lanes])
             self.assertEqual([m["lane"] for m in self.result], [0] if lanes == ["0"] else [0, 1])
 
+    def test_software_margining(self):
+        limits = {(0, "low"): 0, (0, "high"): 37, (1, "low"): 99, (1, "high"): 100}
+        for glitches in (0, 2):
+            margining = SoftwareMargining(limits, glitches)
+            self.run_change(MARGINING, margining_device(margining))
+            self.assertEqual(
+                [(m["lane"], m["margin"], m["value"], m["unit"], m["exceeds"]) for m in self.result],
+                [(0, "low", 0, "mV", False), (0, "high", 74, "mV", False),
+                 (1, "low", 198, "mV", False), (1, "high", 200, "mV", True)])
+            self.assertTrue(lab.matches(self.result, [changes.MARGIN]))
+            self.assertLess(margining.runs, 80)
+
+        margining = SoftwareMargining({(0, None): 4}, sides=False)
+        self.run_change(MARGINING, margining_device(margining, ("CL0", "CLd")))
+        self.assertEqual([(m["margin"], m["value"]) for m in self.result], [("minimum", 8)])
+
+        margining = SoftwareMargining({(0, "left"): 4, (0, "right"): 6})
+        self.run_change({**MARGINING, "test": "time"}, margining_device(margining, ("CL0", "CLd")))
+        self.assertEqual([(m["margin"], m["value"], m["unit"]) for m in self.result],
+                         [("left", 0.2, "UI"), ("right", 0.3, "UI")])
+
+    def test_software_margining_fails(self):
+        limits = {(0, "low"): 50, (0, "high"): 50}
+        for margining, error in (
+            (SoftwareMargining({(0, "low"): -1}), ValueError),
+            (SoftwareMargining(limits, error=OSError("timeout")), OSError),
+        ):
+            with self.assertRaises(error):
+                self.run_change(MARGINING, margining_device(margining, ("CL0", "CLd")))
+            self.assertTrue(margining.stopped)
+
+        margining = SoftwareMargining(limits)
+        margining.caps["extended_error_counter"] = True
+        with self.assertRaisesRegex(ValueError, "extended"):
+            self.run_change(MARGINING, margining_device(margining, ("CL0", "CLd")))
+        self.assertEqual(margining.runs, 0)
+
+        margining = SoftwareMargining(limits)
+        with (unittest.mock.patch.object(changes, "SOFTWARE_TIME", -1),
+              self.assertRaisesRegex(ValueError, "too long")):
+            self.run_change(MARGINING, margining_device(margining, ("CL0", "CLd")))
+        self.assertTrue(margining.stopped)
+
     def test_margining_refused(self):
         time = {**MARGINING, "test": "time"}
         for command, margining, state in (
-            (MARGINING, Margining(hardware=False), "CL0"), (MARGINING, Margining(), "CLd"),
+            (MARGINING, Margining(), "CLd"),
             (time, Margining(), "CL0"), (time, Margining(time={"destructive": True}), "CL0"),
             ({**MARGINING, "test": "other"}, Margining(), "CL0"),
             ({**MARGINING, "retimer": 0}, Margining(), "CL0"),

@@ -3,6 +3,7 @@
 The collector and the agent both check these. Only what is here can be done.
 """
 
+import contextlib
 import re
 import time
 
@@ -24,6 +25,10 @@ RESULT = {"id": str, "done": bool, "message": str, "margins": [MARGIN]}
 MAX_MARGINS = 64
 
 RESET_TIME = 1
+
+# Software margining is slower. The agent does not wait for the result forever.
+SOFTWARE_TIME = 25
+SOFTWARE_TRIES = 3
 
 
 def check(command):
@@ -66,11 +71,81 @@ def describe_margins(margins):
     )
 
 
-def run_margining(device, command):
-    """Runs hardware margining of all the lanes that are in use.
+def find_offset(margining, lane, steps, deadline):
+    """Returns the largest offset that does not cause errors, None if there are always some."""
+    def works(offset):
+        margining.voltage_time_offset = offset
+        # Some hosts have errors now and then even without any offset.
+        for _ in range(SOFTWARE_TRIES):
+            if time.monotonic() > deadline:
+                raise ValueError("margining takes too long")
+            if not margining.run().errors[lane]:
+                return True
+        return False
 
-    Software margining is not supported.
-    """
+    if not works(0):
+        return None
+    if works(steps):
+        return steps
+    good, bad = 0, steps
+    while bad - good > 1:
+        middle = (good + bad) // 2
+        if works(middle):
+            good = middle
+        else:
+            bad = middle
+    return good
+
+
+def run_software(margining, test, lanes):
+    """Finds the margins by moving the offset, software margining only counts the errors."""
+    if margining.caps["extended_error_counter"]:
+        # The counters that the kernel returns for these cannot be trusted.
+        raise ValueError("extended error counters of software margining are not supported")
+    if test == "time":
+        steps, limit = margining.caps["time"]["steps"], margining.caps["time"]["max_offset"]
+        sides, unit = ("left", "right"), "UI"
+    else:
+        steps, limit = margining.caps["voltage_steps"], margining.caps["max_voltage_offset"]
+        sides, unit = ("low", "high"), "mV"
+    if not steps:
+        raise ValueError("margining is not supported")
+
+    margining.mode = "software"
+    margining.test = test
+    # These are not there if they cannot be selected.
+    if margining.margin is None:
+        sides = (None,)
+    eyes = (None,) if margining.eye is None else ("lower", "upper")
+    deadline = time.monotonic() + SOFTWARE_TIME
+    margins = []
+    try:
+        for lane in lanes:
+            margining.lanes = lane
+            for eye in eyes:
+                if eye:
+                    margining.eye = eye
+                for side in sides:
+                    if side:
+                        margining.margin = side
+                    offset = find_offset(margining, int(lane), steps, deadline)
+                    if offset is None:
+                        raise ValueError(f"lane {lane} has errors without any offset")
+                    margins.append({
+                        "lane": int(lane), "margin": side or "minimum", "eye": eye,
+                        "value": offset * limit / steps, "unit": unit, "exceeds": offset == steps,
+                    })
+    except BaseException:
+        # Do not leave the counters running.
+        with contextlib.suppress(OSError):
+            margining.error_counter = "stop"
+            margining.run()
+        raise
+    return margins
+
+
+def run_margining(device, command):
+    """Runs margining of all the lanes that are in use, in hardware if it is supported."""
     adapter = device.adapter(command["adapter"])
     if not adapter.is_lane0:
         raise ValueError("this adapter is not a USB4 port")
@@ -80,21 +155,20 @@ def run_margining(device, command):
         margining = adapter.margining(retimer=command["retimer"])
     except FileNotFoundError:
         raise ValueError("no margining, the kernel may not have it enabled") from None
-    if not margining.caps["hardware"]:
-        raise ValueError("this one supports only software margining")
     if command["test"] == "time":
         if not margining.caps["time"]:
             raise ValueError("time margining is not supported")
         if margining.caps["time"]["destructive"]:
             raise ValueError("time margining would cause errors on the link")
 
+    lanes = ["0"]
+    other = device.adapter(command["adapter"] + 1)
+    if other.is_lane1 and other.state.startswith("CL") and other.state != "CLd":
+        lanes.append("1")
+    if not margining.caps["hardware"]:
+        return run_software(margining, command["test"], lanes)
     if margining.caps["all_lanes"]:
         lanes = ["all"]
-    else:
-        lanes = ["0"]
-        other = device.adapter(command["adapter"] + 1)
-        if other.is_lane1 and other.state.startswith("CL") and other.state != "CLd":
-            lanes.append("1")
     margining.mode = "hardware"
     margining.test = command["test"]
     margins = []
