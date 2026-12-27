@@ -166,25 +166,8 @@ const between = lab.connections.filter(c => c.length === 2).map(ends => ends.map
 const connected = new Set(between.flat().map(e => e.key));
 const GAP = between.length ? 48 : 20;  // Links between the hosts need room for the text
 
-// Connected hosts are next to each other. The other host is above if there is something else connected
-// below its port, so that the links do not cross.
-const hosts = [];
-function order(host) {
-  if (hosts.includes(host)) return;
-  hosts.push(host);
-  for (const ends of between) {
-    const end = ends.find(e => e.host === host), peer = ends.find(e => e.host !== host);
-    if (!end || !peer || hosts.includes(peer.host)) continue;
-    const others = host.nodes.filter(n => n.parent === end.node.parent && n !== end.node);
-    const below = others.some(n => n.parent_adapter > end.node.parent_adapter);
-    const above = others.some(n => n.parent_adapter < end.node.parent_adapter);
-    const count = hosts.length, at = hosts.indexOf(host);
-    order(peer.host);
-    if (below && !above) hosts.splice(at, 0, ...hosts.splice(count));
-  }
-}
-// Start from the ones that have most devices as their links are the hardest to follow.
-[...lab.hosts].sort((a, b) => b.nodes.length - a.nodes.length).forEach(order);
+// Always in the same order so that the hosts stay in place when the links between them change.
+const hosts = [...lab.hosts].sort((a, b) => a.name < b.name ? -1 : 1);
 
 for (const host of hosts) {
   const key = id => `${host.name}/${id}`;
@@ -252,16 +235,20 @@ for (const [key, place] of index) {
                                                  .map(r => r.index));
   turns.set(key, place.x + W + Math.max(52, 14 * last + 10));  // Room for the retimers
 }
-function turn(...keys) {
+// Next free place in the column for a line that goes through the hosts from first to last.
+function turn(column, first, last) {
+  const keys = [...index].filter(([, p]) => p.x === column && hosts.indexOf(p.host) >= first &&
+                                            hosts.indexOf(p.host) <= last).map(([key]) => key);
   const x = Math.max(...keys.map(k => turns.get(k)));
   keys.forEach(k => turns.set(k, x + 12));
   return x;
 }
-// Links between the hosts go between the columns, so they never go behind a router. They turn first
-// so that they do not cross the other links of the router.
+// Links between the hosts go between the columns, so they never go behind a router.
 edges.filter(e => e.other).forEach((e, i) => {
-  if (index.get(e.from).x === index.get(e.to).x) e.mid = e.mid2 = turn(e.from, e.to);
-  else [e.mid, e.mid2] = [turn(e.from), turn(e.to)];
+  const from = index.get(e.from), to = index.get(e.to);
+  const first = hosts.indexOf(from.host), last = hosts.indexOf(to.host);
+  if (from.x === to.x) e.mid = e.mid2 = turn(from.x, first, last);
+  else [e.mid, e.mid2] = [turn(from.x, first, first), turn(to.x, first + 1, last)];
   const box = index.get(e.from).host.box;
   e.gap = box.y + box.h + GAP / 2 + (between.length > 1 ? (i % 3 - 1) * 12 : 0);
 });
@@ -395,10 +382,12 @@ function atOtherEnd(place, r) {
   const here = e.from === key && e.node.parent_adapter === r.adapter;
   const peer = index.get(here ? e.to : e.from).node;
   const adapter = (here ? e.other : e.node).parent_adapter;
-  const theirs = peer.retimers.filter(q => q.adapter === adapter).map(q => q.index);
-  const ours = place.node.retimers.filter(q => q.adapter === r.adapter).map(q => q.index);
-  const total = Math.max(...ours), same = total + 1 - r.index;
-  return total === Math.max(...theirs) && theirs.includes(same) && same < r.index;
+  const theirs = peer.retimers.filter(q => q.adapter === adapter);
+  const ours = place.node.retimers.filter(q => q.adapter === r.adapter);
+  // One of the hosts may not see all of them.
+  const same = Math.max(...[...ours, ...theirs].map(q => q.index)) + 1 - r.index;
+  return same < r.index && theirs.some(q => q.index === same && q.vendor_id === r.vendor_id &&
+                                            q.device_id === r.device_id);
 }
 function drawRetimers(place) {
   for (const r of place.node.retimers) {
