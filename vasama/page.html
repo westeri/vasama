@@ -116,12 +116,15 @@ dialog .bad { color: var(--bad); }
 button:disabled { opacity: .5; cursor: default; }
 button.main { background: var(--focus); border-color: var(--focus); color: var(--surface); }
 .key { flex: none; }
+.hostbox { cursor: pointer; outline: none; }
+.hostbox.selected .group, .hostbox:focus-visible .group { stroke: var(--focus); stroke-width: 2; }
 .log-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .log-head h2 { margin: 0 auto 0 0; }
 .log-head input, .log-head select { font: inherit; color: var(--ink); background: var(--page);
                                     border: 1px solid var(--link); border-radius: 6px; padding: 4px 8px; }
-.log { max-height: 420px; overflow: auto; font: 12px/1.5 ui-monospace, monospace; }
+.log { height: 420px; overflow: auto; overflow-anchor: none; font: 12px/1.5 ui-monospace, monospace; }
 .log div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log .near { background: var(--hover); outline: 1px solid var(--link); }
 .log .when { color: var(--ink-2); }
 .log .warning { color: var(--busy); }
 .log .error { color: var(--bad); }
@@ -143,19 +146,18 @@ button.main { background: var(--focus); border-color: var(--focus); color: var(-
 <main>
   <div class="stack">
     <div class="card map" id="map"><div class="kinds" id="kinds"></div></div>
-    <div class="card"><h2>Tunnels</h2><div class="scroll" id="tunnels"></div></div>
-    <div class="card"><h2>Links</h2><div class="scroll" id="links"></div></div>
-    <div class="card" id="history-card" hidden><h2>History</h2><div class="scroll history" id="history" tabindex="0"></div></div>
     <div class="card" id="log-card" hidden>
       <div class="log-head">
-        <h2>Kernel log</h2>
-        <button type="button" id="log-latest" hidden>Show the latest</button>
-        <select id="log-host" aria-label="Host"><option value="">All hosts</option></select>
+        <h2 id="log-title"></h2>
+        <button type="button" id="log-latest" hidden>Go to the latest</button>
         <select id="log-level" aria-label="Level"><option value="">All levels</option><option value="4">Warnings</option><option value="3">Errors</option></select>
         <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
       </div>
       <div class="log" id="log" tabindex="0"></div>
     </div>
+    <div class="card"><h2>Tunnels</h2><div class="scroll" id="tunnels"></div></div>
+    <div class="card"><h2>Links</h2><div class="scroll" id="links"></div></div>
+    <div class="card" id="history-card" hidden><h2>History</h2><div class="scroll history" id="history" tabindex="0"></div></div>
   </div>
   <div class="card" id="details" aria-live="polite"></div>
 </main>
@@ -379,6 +381,17 @@ function interactive(e, name, tip, select) {
   });
 }
 
+const live = lab.sequence !== undefined;
+const hasLog = live || (lab.log && lab.log.length > 0);
+let logHosts = [];
+function logOf(names, time = null) {
+  if (!hasLog) return;
+  // Selecting something else in the same host does not move the log.
+  if (time === null && names.join() === logHosts.join()) return;
+  logHosts = names;
+  showLog(time);
+}
+
 const parts = new Map();  // What to mark when something is selected
 function mark(what, element) {
   if (!parts.has(what)) parts.set(what, []);
@@ -533,14 +546,31 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   }
 });
 
+function selectHost(name, time = null) {
+  const h = hosts.find(h => h.name === name);
+  if (h) {
+    select(`host ${name}`, name, [
+      ["Kernel", h.kernel], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
+      ["Changes", h.changeable === undefined ? null : h.changeable ? "allowed" : "not allowed"],
+      ["Read", h.time ? new Date(h.time * 1000).toLocaleString() : null],
+      ["Domains", h.nodes.filter(n => n.kind === "router" && n.route === 0).length],
+      ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
+      ["Problems", h.errors.join("; ")],
+    ]);
+  }
+  logOf([name], time);
+}
 for (const h of hosts) {
-  add(svg, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
-  add(svg, "text", { class: "host", x: h.box.x + PAD, y: h.box.y + 27 }, h.name);
+  const group = add(svg, "g", { class: "hostbox" });
+  mark(`host ${h.name}`, group);
+  interactive(group, `Host ${h.name}`, () => [h.name, `kernel ${h.kernel}`], () => selectHost(h.name));
+  add(group, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
+  add(group, "text", { class: "host", x: h.box.x + PAD, y: h.box.y + 27 }, h.name);
   const offset = PAD + 12 + h.name.length * 9;
   const problems = h.errors.length ? ` · ⚠ could not read everything (${h.errors.length})` : "";
   const offline = h.online === false
     ? ` · ⚠ offline since ${new Date(h.last_seen * 1000).toLocaleString()}` : "";
-  const text = add(svg, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
+  const text = add(group, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
                    `kernel ${h.kernel}${h.complete ? "" : " · reading ports and tunnels…"}`);
   if (offline || problems) add(text, "tspan", { class: "bad" }, `${offline}${problems}`);
   if (problems) add(text, "title", {}, h.errors.join("\n"));
@@ -565,10 +595,13 @@ const linkActions = e => [
   ...resetAction(e.host, index.get(e.from).node, e.node.parent_adapter),
   ...(e.other ? resetAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter) : []),
 ];
-const selectLink = e => select(e, "Link", [
-  ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)],
-  ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
-], null, linkActions(e));
+function selectLink(e) {
+  select(e, "Link", [
+    ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)],
+    ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
+  ], null, linkActions(e));
+  logOf(e.other ? [e.host.name, index.get(e.to).host.name] : [e.host.name]);
+}
 
 for (const e of edges) {
   const g = add(svg, "g", { class: "edge" });
@@ -621,10 +654,10 @@ function drawRetimers(place) {
     mark(r, g);
     const id = `${hex(r.vendor_id, 4)}:${hex(r.device_id, 4)}`;
     interactive(g, `Retimer ${r.id}`, () => [`Retimer ${r.index}`, r.vendor || id, r.nvm_version ? `NVM ${r.nvm_version}` : ""],
-      () => select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
+      () => { select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
         ["Port", portName(place.node.id, r.adapter)],
         ["Index", isOurs(r) ? r.index : `${r.index}, in the cable or at the other end`], ["NVM", r.nvm_version]],
-        null, marginAction(place.host, place.node, r.adapter, r.index)));
+        null, marginAction(place.host, place.node, r.adapter, r.index)); logOf([place.host.name]); });
   }
 }
 
@@ -647,12 +680,12 @@ for (const [key, p] of index) {
   }
   mark(key, g);
   interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`],
-    () => select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
+    () => { select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
       ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null]],
-      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], n.adapters));
+      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], n.adapters); logOf([p.host.name]); });
 }
 for (const p of index.values()) drawRetimers(p);
 
@@ -665,6 +698,7 @@ function selectTunnel(t) {
   select(t, `${t.kind} tunnel`, [["Host", t.host.name], ["From", t.src], ["To", t.dst], ...detailRows(t),
     ...t.paths.map(p => [p.name, p.hops.map(h =>
       `${h.router} ${h.in_adapter}:${h.in_hop} → ${h.out_adapter}:${h.out_hop}`).join(", ")])], t.keys);
+  logOf([t.host.name]);
 }
 
 function table(where, columns, rows, empty) {
@@ -701,6 +735,11 @@ table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: () => selectLink(e),
 })), "Nothing is connected");
 
+function showEvent(e) {
+  $("log-text").value = $("log-level").value = "";
+  selectHost(e.host, e.time);
+  $("log-card").scrollIntoView({ block: "nearest" });
+}
 if (lab.history) {
   $("history-card").hidden = false;
   if (!lab.history.length) add($("history"), "span", { class: "summary" }, "Nothing has changed yet");
@@ -711,8 +750,8 @@ if (lab.history) {
     const body = add(t, "tbody");
     for (const e of lab.history) {
       const tr = add(body, "tr", { tabindex: 0, title: "Show the kernel log around this" });
-      tr.addEventListener("click", () => logAround(e.host, e.time));
-      tr.addEventListener("keydown", ev => { if (ev.key === "Enter") logAround(e.host, e.time); });
+      tr.addEventListener("click", () => showEvent(e));
+      tr.addEventListener("keydown", ev => { if (ev.key === "Enter") showEvent(e); });
       add(tr, "td", { class: "num" }, new Date(e.time * 1000).toLocaleString());
       add(tr, "td", {}, e.host);
       add(tr, "td", { class: e.action }, e.action);
@@ -739,8 +778,9 @@ $("summary").textContent = [count(lab.hosts.length, "host"),
   count(all.filter(n => n.kind === "router" && n.route !== 0).length, "device router"),
   count(tunnels.length, "tunnel")].join(" · ");
 function intro() {
+  logOf([]);
   select(null, "Details", []);
-  add($("details"), "span", { class: "summary" }, "Select a router, link, retimer or tunnel.");
+  add($("details"), "span", { class: "summary" }, "Select a host, router, link, retimer or tunnel.");
 }
 intro();
 document.addEventListener("keydown", ev => { if (ev.key === "Escape") intro(); });
@@ -752,125 +792,142 @@ $("theme").addEventListener("click", () => {
 });
 try { if (sessionStorage.getItem("theme")) setTheme(sessionStorage.getItem("theme")); } catch { }
 
-// Kernel log. It is either in the page, or the collector is asked for it.
-const LOG_COUNT = 1000, LOG_AROUND = 15, LOG_SHOWN = 5000;
-const live = lab.sequence !== undefined;
-let around = null, lastId = 0, first = null, asked = 0;
+// Kernel log of what is selected. It is either in the page, or the collector is asked for it.
+const LOG_COUNT = 500, LOG_SHOWN = 5000, LOG_NEAR = 300;
+let asked = 0, lastId = 0;
+let hasOlder = false, hasNewer = false, loading = false;
+const logBox = $("log");
 async function findLog(extra = {}) {
-  const query = { host: $("log-host").value, text: $("log-text").value, level: $("log-level").value,
-                  ...(around !== null && { since: around - LOG_AROUND, until: around + LOG_AROUND }), ...extra };
+  const text = $("log-text").value, level = $("log-level").value;
   if (live) {
-    const used = Object.entries(query).filter(([, v]) => v !== "");
-    const response = await fetch(`/api/log?${new URLSearchParams(used)}`);
+    const query = new URLSearchParams(logHosts.map(h => ["host", h]));
+    for (const [k, v] of Object.entries({ text, level, count: LOG_COUNT, ...extra })) if (v !== "") query.append(k, v);
+    const response = await fetch(`/api/log?${query}`);
     if (response.status !== 200) throw new Error(response.status);
     return response.json();
   }
-  const text = query.text.toLowerCase();
-  const end = query.before_id === undefined ? lab.log.length : query.before_id;
+  const end = extra.before_id === undefined ? lab.log.length : extra.before_id;
   const messages = lab.log.map((m, id) => ({ ...m, id })).slice(0, end).filter(m =>
-    (!query.host || m.host === query.host) && (!text || m.text.toLowerCase().includes(text)) &&
-    (query.level === "" || (m.level !== null && m.level <= query.level)));
+    logHosts.includes(m.host) && m.text.toLowerCase().includes(text.toLowerCase()) &&
+    (level === "" || (m.level !== null && m.level <= level)));
   return { messages: messages.slice(-LOG_COUNT), last: 0 };
 }
 function logLines(messages) {
-  const box = document.createElement("div");
-  for (const m of messages) {
-    const row = add(box, "div", { class: m.level === null || m.level > 4 ? "" : m.level === 4 ? "warning" : "error" });
+  return messages.map(m => {
+    const row = document.createElement("div");
+    row.className = m.level === null || m.level > 4 ? "" : m.level === 4 ? "warning" : "error";
+    row.message = m;
     const time = new Date(m.time * 1000);
     const clock = `${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")}`;
-    add(row, "span", { class: "when", title: time.toLocaleString() }, `${clock} ${m.host} [${m.timestamp.toFixed(6)}] `);
+    add(row, "span", { class: "when", title: time.toLocaleString() },
+        `${clock} ${logHosts.length > 1 ? `${m.host} ` : ""}[${m.timestamp.toFixed(6)}] `);
     row.append(m.text);
-  }
-  return [...box.children];
-}
-async function showLog() {
-  const mine = ++asked, box = $("log");
-  try {
-    sessionStorage.setItem("log", JSON.stringify([$("log-host").value, $("log-level").value, $("log-text").value, around]));
-  } catch { }
-  $("log-latest").hidden = around === null;
-  try {
-    const found = await findLog();
-    if (mine !== asked) return;  // Something else was selected already
-    lastId = found.last;
-    first = found.messages[0];
-    box.replaceChildren(...logLines(found.messages));
-    if (!first) add(box, "span", { class: "summary" }, "No messages");
-    if (found.messages.length >= LOG_COUNT) addOlder();
-    const near = around === null ? -1 : found.messages.findIndex(m => m.time >= around);
-    if (near >= 0) box.scrollTop = box.children[near].offsetTop - box.offsetTop - box.clientHeight / 2;
-    else box.scrollTop = box.scrollHeight;
-  } catch {
-    if (mine === asked) box.replaceChildren("Failed to get the kernel log");
-  }
-}
-function addOlder() {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Older";
-  button.addEventListener("click", async () => {
-    const mine = asked;
-    button.disabled = true;
-    try {
-      const found = await findLog({ before: first.time, before_id: first.id });
-      if (mine !== asked) return;
-      const height = $("log").scrollHeight;
-      button.remove();
-      $("log").prepend(...logLines(found.messages));
-      first = found.messages[0] || first;
-      if (found.messages.length >= LOG_COUNT) addOlder();
-      $("log").scrollTop += $("log").scrollHeight - height;
-    } catch { button.disabled = false; }
+    return row;
   });
-  $("log").prepend(button);
+}
+const atEnd = () => !hasNewer && logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 30;
+const older = m => ({ before: m.time, before_id: m.id }), newer = m => ({ newer: m.time, newer_id: m.id });
+// Shows the end of the log, or what happened around the given time.
+async function showLog(time = null) {
+  const mine = ++asked;
+  $("log-card").hidden = !logHosts.length;
+  if (!logHosts.length) return;
+  $("log-title").textContent = `Kernel log of ${logHosts.join(" and ")}`;
+  try {
+    const [before, after] = time === null ? [await findLog(), null]
+      : await Promise.all([findLog({ before: time, before_id: 0 }), findLog({ newer: time, newer_id: 0 })]);
+    if (mine !== asked) return;  // Something else was selected already
+    loading = false;
+    lastId = (after || before).last;
+    hasOlder = before.messages.length >= LOG_COUNT;
+    hasNewer = !!after && after.messages.length >= LOG_COUNT;
+    logBox.replaceChildren(...logLines(before.messages), ...logLines(after ? after.messages : []));
+    if (!logBox.firstChild) add(logBox, "span", { class: "summary" }, "No messages");
+    const near = after && logBox.children[before.messages.length];
+    if (near) {
+      near.classList.add("near");
+      logBox.scrollTop = near.offsetTop - logBox.offsetTop - logBox.clientHeight / 2;
+    } else logBox.scrollTop = logBox.scrollHeight;
+    $("log-latest").hidden = atEnd();
+  } catch {
+    if (mine === asked) logBox.replaceChildren("Failed to get the kernel log");
+  }
+}
+// Gets more when either end is close.
+async function extendLog() {
+  $("log-latest").hidden = atEnd();
+  if (loading) return;
+  const up = hasOlder && logBox.scrollTop < LOG_NEAR;
+  const down = hasNewer && logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < LOG_NEAR;
+  if (!up && !down) return;
+  loading = true;
+  const mine = asked;
+  try {
+    const found = await findLog(up ? older(logBox.firstChild.message) : newer(logBox.lastChild.message));
+    if (mine !== asked) return;
+    if (up) {
+      const height = logBox.scrollHeight;
+      logBox.prepend(...logLines(found.messages));
+      logBox.scrollTop += logBox.scrollHeight - height;
+      hasOlder = found.messages.length >= LOG_COUNT;
+    } else {
+      logBox.append(...logLines(found.messages));
+      hasNewer = found.messages.length >= LOG_COUNT;
+      lastId = found.last;
+    }
+  } catch { }  // Tried again when it is scrolled the next time
+  finally { if (mine === asked) loading = false; }
 }
 async function followLog() {
   for (;;) {
     await new Promise(done => setTimeout(done, 2000));
-    if (around !== null || document.hidden) continue;
-    const mine = asked, box = $("log");
+    if (!logHosts.length || hasNewer || loading || document.hidden) continue;
+    const mine = asked;
     try {
       const found = await findLog({ after: lastId });
       if (mine !== asked) continue;
       lastId = found.last;
       if (!found.messages.length) continue;
-      const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
-      if (!first) { box.replaceChildren(); first = found.messages[0]; }
-      box.append(...logLines(found.messages));
-      // Do not remove what is being looked at.
-      if (atEnd) {
-        while (box.children.length > LOG_SHOWN) box.firstChild.remove();
-        box.scrollTop = box.scrollHeight;
-      }
+      const end = atEnd();
+      if (!logBox.firstChild || !logBox.firstChild.message) logBox.replaceChildren();
+      logBox.append(...logLines(found.messages));
+      // Do not move or remove what is being looked at.
+      if (!end) continue;
+      while (logBox.children.length > LOG_SHOWN) { logBox.firstChild.remove(); hasOlder = true; }
+      logBox.scrollTop = logBox.scrollHeight;
     } catch { }  // The summary tells if there is no connection
   }
 }
-function logAround(host, time) {
-  around = time;
-  $("log-host").value = host;
-  $("log-text").value = "";
-  $("log-level").value = "";
-  showLog();
-  $("log-card").scrollIntoView({ block: "nearest" });
-}
-if (live || (lab.log && lab.log.length)) {
-  $("log-card").hidden = false;
-  for (const h of hosts) add($("log-host"), "option", { value: h.name }, h.name);
-  try {
-    const [host, level, text, time] = JSON.parse(sessionStorage.getItem("log")) || ["", "", "", null];
-    if (live) {
-      $("log-host").value = hosts.some(h => h.name === host) ? host : "";
-      $("log-level").value = level;
-      $("log-text").value = text;
-      around = time;
-    }
-  } catch { }
+if (hasLog) {
   let typing;
-  $("log-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(showLog, 250); });
-  for (const id of ["log-host", "log-level"]) $(id).addEventListener("change", showLog);
-  $("log-latest").addEventListener("click", () => { around = null; showLog(); });
-  showLog();
-  if (live) followLog();
+  // Keep the place if it is not at the end.
+  const place = () => {
+    if (atEnd()) return null;
+    const row = [...logBox.children].find(r => r.offsetTop - logBox.offsetTop >= logBox.scrollTop + logBox.clientHeight / 2);
+    return row && row.message ? row.message.time : null;
+  };
+  $("log-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => showLog(), 250); });
+  $("log-level").addEventListener("change", () => showLog(live ? place() : null));
+  $("log-latest").addEventListener("click", () => showLog());
+  logBox.addEventListener("scroll", extendLog);
+  if (live) {
+    // The page is loaded again when something changes.
+    addEventListener("pagehide", () => {
+      try {
+        sessionStorage.setItem("log", JSON.stringify({ hosts: logHosts, level: $("log-level").value, text: $("log-text").value, time: place() }));
+      } catch { }
+    });
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("log"));
+      if (saved && saved.hosts.length) {
+        $("log-level").value = saved.level;
+        $("log-text").value = saved.text;
+        if (saved.hosts.length === 1 && lab.hosts.some(h => h.name === saved.hosts[0])) selectHost(saved.hosts[0], saved.time);
+        else logOf(saved.hosts, saved.time);
+      }
+    } catch { }
+    followLog();
+  }
 }
 
 // The collector answers when there is something new.
@@ -892,7 +949,7 @@ async function watch() {
     }
   }
 }
-if (lab.sequence !== undefined) watch();
+if (live) watch();
 </script>
 </body>
 </html>

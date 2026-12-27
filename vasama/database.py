@@ -137,12 +137,13 @@ class Database:
             last = db.execute("SELECT MAX(seq) FROM log WHERE boot = ?", (number,)).fetchone()[0]
         return 0 if last is None else last + 1
 
-    def find_log(self, host=None, text=None, level=None, since=None, until=None, before=None,
-                 after=None, count=MAX_FOUND):
+    def find_log(self, hosts=(), text=None, level=None, before=None, newer=None, after=None,
+                 count=MAX_FOUND):
         """Returns messages from the oldest to the newest, and ID of the last one there is.
 
-        Before is time and ID of a message. After is ID that was returned earlier, only the ones
-        that have been added after it are returned. The rest are the newest ones.
+        Before and newer are time and ID of a message, and the ones closest to it are returned.
+        After is ID that was returned earlier, only the ones that have been added after it are
+        returned. If there are none of these, the newest messages are returned.
         """
         where, values = ["1"], []
 
@@ -150,21 +151,20 @@ class Database:
             where.append(condition)
             values.extend(args)
 
-        if host:
-            add("boots.host = ?", host)
+        if hosts:
+            add(f"boots.host IN ({', '.join('?' * len(hosts))})", *hosts)
         if text:
             escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             add("log.text LIKE ? ESCAPE '\\'", f"%{escaped}%")
         if level is not None:
             add("log.level <= ?", level)
-        if since is not None:
-            add("log.time >= ?", since)
-        if until is not None:
-            add("log.time <= ?", until)
         if before is not None:
             add("(log.time, log.id) < (?, ?)", *before)
+        if newer is not None:
+            add("(log.time, log.id) > (?, ?)", *newer)
         if after is not None:
             add("log.id > ?", after)
+        order = "ASC" if newer is not None else "DESC"
         # This can take a while so do not block the others.
         with contextlib.closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN")
@@ -172,7 +172,9 @@ class Database:
             rows = db.execute(
                 "SELECT log.id, boots.host, log.time, log.timestamp, log.level, log.text "
                 "FROM log JOIN boots ON boots.id = log.boot "
-                f"WHERE {' AND '.join(where)} ORDER BY log.time DESC, log.id DESC LIMIT ?",
-                (*values, count)).fetchall()
+                f"WHERE {' AND '.join(where)} ORDER BY log.time {order}, log.id {order} LIMIT ?",
+                (*values, min(count, MAX_FOUND))).fetchall()
         names = ("id", "host", "time", "timestamp", "level", "text")
-        return [dict(zip(names, row)) for row in reversed(rows)], last
+        if newer is None:
+            rows.reverse()
+        return [dict(zip(names, row)) for row in rows], last

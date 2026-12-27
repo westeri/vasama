@@ -58,7 +58,8 @@ Then open `https://192.168.1.10:8443` with a browser. The password is in
 `~/.local/share/vasama/password`, user name can be anything.
 
 The page also shows what has been connected, removed or changed, and the kernel
-logs of the hosts. Select something in the history to see the log around it.
+logs of the hosts. Select a host or anything in it to see its log, or something in
+the history to see the log around it.
 These are kept in `~/.local/share/vasama/vasama.db`, that is a SQLite database.
 
 Only messages about USB4, and warnings and worse are sent from the kernel log.

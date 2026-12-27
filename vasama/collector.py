@@ -41,6 +41,7 @@ START_TIMEOUT = 5  # Never do these late, something else can be connected then
 RESULT_TIMEOUT = 45
 
 MAX_MESSAGES = 500
+MAX_HOSTS = 100
 # Time of the agent when it was sent, None if the messages are not new.
 LOG = {"boot": str, "now": (int, float, type(None)), "messages": [kernellog.MESSAGE]}
 
@@ -428,13 +429,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return int(text)
 
         try:
-            before = None
-            if "before" in query:
-                before = (value("before", number), value("before_id", identifier) or 0)
+            def message(name):
+                return ((value(name, number), value(f"{name}_id", identifier) or 0)
+                        if name in query else None)
+
             messages, last = self.server.collector.database.find_log(
-                host=value("host", str), text=value("text", str), level=value("level", identifier),
-                since=value("since", number), until=value("until", number), before=before,
-                after=value("after", identifier))
+                hosts=query.get("host", [])[:MAX_HOSTS], text=value("text", str),
+                level=value("level", identifier), before=message("before"), newer=message("newer"),
+                after=value("after", identifier), count=value("count", identifier) or 1000)
         except ValueError as err:
             self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode(errors="replace"))
             return

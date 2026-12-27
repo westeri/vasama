@@ -268,13 +268,13 @@ class Network(unittest.TestCase):
         self.assertEqual(self.get("/api/log", b"wrong")[0], 401)
         for query, texts in (
             ("", ["<b>3", "<b>4", "<b>5"]), ("?host=lab2&level=4", ["<b>3", "<b>4"]),
-            ("?host=lab1", []), ("?text=B%3E5", ["<b>5"]), ("?since=104&until=104.5", ["<b>4"]),
+            ("?host=lab1", []), ("?text=B%3E5", ["<b>5"]), ("?host=lab2&host=lab1&count=1", ["<b>5"]), ("?newer=104&newer_id=0&count=1", ["<b>4"]),
             ("?before=105&before_id=0", ["<b>3", "<b>4"]), ("?after=2", ["<b>5"]),
         ):
             status, data = self.get(f"/api/log{query}")
             self.assertEqual((status, [m["text"] for m in json.loads(data)["messages"]]), (200, texts))
             self.assertEqual(json.loads(data)["last"], 3)
-        for query in ("?since=nan", "?after=x", "?level=-1", "?before=1&before_id=99999999999999999999"):
+        for query in ("?newer=nan", "?after=x", "?level=-1", "?before=1&before_id=99999999999999999999"):
             self.assertEqual(self.get(f"/api/log{query}")[0], 400)
 
     def change(self, command, host="lab2", password=None, viewer=None, headers=None):
