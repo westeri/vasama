@@ -5,6 +5,8 @@ single web page, and helps to find out what happened when something does not wor
 It is meant for labs and testing where the hosts are connected to many different
 devices, or to each other.
 
+![Topology of two hosts, details of a link and the history](docs/topology.png)
+
 - Topology of all the hosts with links, retimers, tunnels, adapters and credits,
   updated when something is connected or changed
 - History of everything that has changed. Any earlier moment can be opened again with
@@ -221,6 +223,8 @@ By default nothing can be changed from the page. Start the agent with
   data is checked. The CPU or the host controller can limit the speed. Latency is
   measured first, that is the round trip of a 4 kB message. It depends mostly on the
   hosts, so compare it to the earlier ones
+
+![Margins of all the receivers of a link](docs/link-test.png)
 
 Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it
