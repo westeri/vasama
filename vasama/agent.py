@@ -19,6 +19,7 @@ import os
 import pathlib
 import platform
 import pwd
+import queue
 import re
 import secrets
 import select
@@ -31,7 +32,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, kernellog, lab, registers, streams, topology, traces
+from . import changes, kernellog, lab, registers, states, streams, topology, traces
 
 # Reading the topology wakes up the hardware and takes seconds, so do not do it all the time.
 MIN_INTERVAL = 10
@@ -42,6 +43,8 @@ HEARTBEAT = 30
 PENDING_RETRY = 5
 MAX_RETRY = 60
 MAX_QUEUED = 50
+MAX_STATES = 3  # These are around 1 MB each
+STATE = b"+"  # Lines that have the full state start with this
 
 MAX_LOG = 50000
 LOG_BATCH = 500
@@ -153,7 +156,8 @@ class Reader:
         self.contents = b""
         self.activated = []
 
-    def send(self, host):
+    def send(self, host, state=None):
+        """State is everything that was read at the same time."""
         host = {k: v for k, v in host.items() if k != "tracing"}
         if self.tracing:
             host["tracing"] = True
@@ -162,6 +166,8 @@ class Reader:
             return
         self.host = host
         self.output.write(json.dumps(host).encode() + b"\n")
+        if state:
+            self.output.write(STATE + state + b"\n")
         self.output.flush()
 
     def send_quick(self, events=()):
@@ -195,9 +201,10 @@ class Reader:
             try:
                 signal.alarm(READ_LIMIT)
                 os.close(read_end)
-                host = topology.host(self.name, tbtools.State.capture())
+                state = tbtools.State.capture()
+                contents = json.dumps(topology.host(self.name, state)) + "\n" + states.to_line(state)
                 with os.fdopen(write_end, "wb") as f:
-                    f.write(json.dumps(host).encode())
+                    f.write(contents.encode())
             except BaseException as err:  # Must not continue as the parent
                 log(f"Failed to read the topology: {err}")
             finally:
@@ -228,7 +235,9 @@ class Reader:
         if self.asked:
             self.asked = False
             self.host = None
-        self.send(json.loads(self.contents))
+        host, _, state = self.contents.partition(b"\n")
+        self.contents = b""
+        self.send(json.loads(host), state)
         self.handle(self.activated)
 
     def handle(self, events):
@@ -393,12 +402,14 @@ def parse_request(data):
 
 
 def is_read(command):
-    return registers.is_read(command) or traces.is_read(command)
+    return registers.is_read(command) or traces.is_read(command) or states.is_read(command)
 
 
 def answer(request, allow_changes, allow_writes=False):
     if traces.is_read(request["command"]):
         return read_trace(request)
+    if states.is_read(request["command"]):
+        return read_state(request)
     if registers.is_read(request["command"]):
         return read_registers(request)
     return make_change(request, allow_changes, allow_writes)
@@ -434,7 +445,8 @@ def encode_answer(result):
     data = json.dumps(result, separators=(",", ":")).encode()
     if len(data) > MAX_ANSWER:
         result = {**result, "done": False, "message": "there is too much data",
-                  **({"trace": None} if "trace" in result else {"registers": []})}
+                  **({"trace": None} if "trace" in result else {"state": None} if "state" in result
+                     else {"registers": []})}
         data = json.dumps(result).encode()
     return data
 
@@ -453,6 +465,16 @@ def read_trace(request):
     result = {"id": request["id"], "done": False, "message": "", "trace": None}
     try:
         result["trace"] = traces.read()
+        result["done"] = True
+    except (OSError, LookupError, TypeError, ValueError) as err:
+        result["message"] = str(err)[:200] or type(err).__name__
+    return result
+
+
+def read_state(request):
+    result = {"id": request["id"], "done": False, "message": "", "state": None}
+    try:
+        result["state"] = states.read(request["command"])
         result["done"] = True
     except (OSError, LookupError, TypeError, ValueError) as err:
         result["message"] = str(err)[:200] or type(err).__name__
@@ -518,14 +540,24 @@ class Client:
             connection.close()
 
 
+def is_state(line):
+    return line.startswith(STATE)
+
+
 def send_all(client, queue):
     """Sends everything in the queue. Returns the last status."""
     while queue:
         added, state = queue[0]
-        status = client.post("/agent/state", state, time.monotonic() - added)
+        age = time.monotonic() - added
+        if is_state(state):
+            status = client.post("/agent/full-state", state[len(STATE):], age)
+            if status == http.HTTPStatus.NOT_FOUND:
+                status = http.HTTPStatus.NO_CONTENT  # Earlier collectors do not need these
+        else:
+            status = client.post("/agent/state", state, age)
         if status == http.HTTPStatus.FORBIDDEN:
             # Only what is there when we are approved matters.
-            while len(queue) > 1:
+            while any(not is_state(line) for _, line in itertools.islice(queue, 1, None)):
                 queue.popleft()
             break
         if status not in (http.HTTPStatus.NO_CONTENT, http.HTTPStatus.BAD_REQUEST,
@@ -545,6 +577,7 @@ def forward_change(commands, data):
         return receive_answer(commands, request)
     except TimeoutError:
         contents = ({"trace": None} if traces.is_read(request["command"])
+                    else {"state": None} if states.is_read(request["command"])
                     else {"registers": []} if registers.is_read(request["command"])
                     else {"margins": []})
         return json.dumps(
@@ -554,7 +587,7 @@ def forward_change(commands, data):
 
 def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
-    allowed = ["registers", "refresh"] + ["changes", "trace", "data"] * allow_changes + ["writes"] * allow_writes
+    allowed = ["registers", "refresh", "state"] + ["changes", "trace", "data"] * allow_changes + ["writes"] * allow_writes
     headers = {"X-Allow": ", ".join(allowed)}
     retry = 1
     while True:
@@ -663,39 +696,56 @@ def log_loop(client, pipe, live=True):
         time.sleep(wait)
 
 
+def read_lines(pipe, lines):
+    """Puts lines from the pipe to a queue, None is the last one."""
+    with os.fdopen(pipe, "rb") as f:
+        for line in f:
+            lines.put((time.monotonic(), line.rstrip(b"\n")))
+    lines.put(None)
+
+
+def add_lines(waiting, lines):
+    waiting.extend(lines)
+    for old in [e for e in waiting if is_state(e[1])][:-MAX_STATES]:
+        waiting.remove(old)
+
+
 def send_loop(client, pipe):
     """Sends what comes from the pipe."""
-    queue = collections.deque(maxlen=MAX_QUEUED)
+    # Same as with the log, the other end must not wait for the network.
+    lines = queue.SimpleQueue()
+    threading.Thread(target=read_lines, args=(pipe, lines), daemon=True).start()
+    waiting = collections.deque(maxlen=MAX_QUEUED)
     last = None
     status = None
     retry = 1
     wait = None
-    pending = b""
 
     while True:
-        if select.select([pipe], [], [], wait)[0]:
-            data = os.read(pipe, 1 << 20)
-            if not data:
-                return
-            *lines, pending = (pending + data).split(b"\n")
-            if not lines:
-                continue
-            queue.extend((time.monotonic(), line) for line in lines)
-            last = lines[-1]
+        try:
+            new = [lines.get(timeout=wait)]
+            while not lines.empty():
+                new.append(lines.get())
+        except queue.Empty:
+            new = []
+        if None in new:
+            return
+        add_lines(waiting, new)
+        last = next((line for _, line in reversed(new) if not is_state(line)), last)
 
         previous, wait = status, HEARTBEAT
         try:
-            if not queue:
+            if not waiting:
                 status = client.post("/agent/ping")
                 if status in (http.HTTPStatus.CONFLICT, http.HTTPStatus.FORBIDDEN):
                     # The collector was restarted and does not have it any more.
-                    queue.append((time.monotonic(), last))
-            if queue:
-                status = send_all(client, queue)
+                    waiting.append((time.monotonic(), last))
+            if waiting:
+                status = send_all(client, waiting)
             retry = 1
             if status == http.HTTPStatus.FORBIDDEN:
                 wait = PENDING_RETRY
-            elif queue:
+            elif waiting:
                 wait = MAX_RETRY
         except (OSError, http.client.HTTPException) as err:
             status = str(err)

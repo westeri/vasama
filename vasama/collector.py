@@ -27,7 +27,7 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, database, history, image, kernellog, lab, page, registers,
-               streams, traces)
+               states, streams, traces)
 
 MAX_STATE = 4 << 20
 MAX_RESULT = 16 << 20
@@ -248,6 +248,18 @@ class Collector:
                 replace = number
         self.saved[key] = self.database.save_topology(now, name, host, replace), host
 
+    def add_state(self, agent, contents, age=0):
+        """Saves the full state that belongs to the topology that was sent right before this."""
+        states.check_state(contents)
+        with self.changed:
+            if agent not in self.agents or agent not in self.hosts:
+                return
+            name = self.agents[agent]["name"]
+            topology = self.topology_of(agent, name)
+        # One is enough for each.
+        if topology is not None and not self.database.has_state(topology):
+            self.database.add_state(time.time() - age, name, topology, "change", contents)
+
     def set_version(self, agent, version):
         with self.changed:
             if self.version_of.get(agent) != version:
@@ -282,6 +294,8 @@ class Collector:
         def matches(command):
             if traces.is_read(command):
                 return "trace" in result
+            if states.is_read(command):
+                return "state" in result
             return ("registers" if registers.is_read(command) else "margins") in result
 
         if isinstance(result, dict):
@@ -290,7 +304,8 @@ class Collector:
                 if isinstance(d, dict):
                     d.setdefault("latency", None)  # The first agents did not have it
         if not any(lab.matches(result, r) for r in (
-                changes.RESULT, changes.DATA_RESULT, registers.RESULT, traces.RESULT)):
+                changes.RESULT, changes.DATA_RESULT, registers.RESULT, traces.RESULT,
+                states.RESULT)):
             raise ValueError("unexpected data")
         if len(result.get("margins", [])) > changes.MAX_MARGINS:
             raise ValueError("too many margins")
@@ -298,6 +313,8 @@ class Collector:
             raise ValueError("too many results")
         if len(result.get("registers", [])) > MAX_REGISTERS:
             raise ValueError("too many registers")
+        if result.get("state") is not None:
+            states.check_state(result["state"])
         if result.get("trace"):
             traces.check(result["trace"])
             for e in result["trace"]["entries"]:
@@ -310,19 +327,20 @@ class Collector:
                 self.changed.notify_all()
 
     def log_change(self, name, action, command, who, message="", margins=(), data=()):
-        """Needs the lock."""
+        """Returns time of the event. Needs the lock."""
         now = time.time()
         what = changes.describe(command)
         self.database.add_change(now, name, who, action, command, message, margins, data)
         if streams.is_test(command) and (
                 action == "requested" or action == "done" and not streams.describe_data(data)
                 or message == streams.IN_USE):
-            return  # There are many of these in one test
+            return now  # There are many of these in one test
         details = (message or changes.describe_margins(margins) or streams.describe_data(data)
                    or f"by {who}")
         self.database.add_events(now, name, [(action, what, details)])
         self.version += 1
         self.changed.notify_all()
+        return now
 
     def change(self, name, command, who):
         """Makes a change on a host and waits for the result."""
@@ -354,13 +372,29 @@ class Collector:
                     self.read_trace(agent, name, requested)
                 except Refused as err:
                     result = {**result, "message": f"could not read the trace: {err}"}
-            self.log_change(name, "done" if result["done"] else "failed", command, who,
-                            result["message"][:200], result["margins"], result.get("data", []))
+            now = self.log_change(name, "done" if result["done"] else "failed", command, who,
+                                  result["message"][:200], result["margins"], result.get("data", []))
+            if request["result"] and self.is_failure(command, result) and "state" in self.allowed[agent]:
+                # Before the next step of the test changes anything.
+                try:
+                    contents = self.read_state(agent, states.PLAIN)
+                    self.database.add_state(now, name, self.topology_of(agent, name), "failed", contents)
+                except Refused as err:
+                    print(f"Could not save state of {name}: {err}", file=sys.stderr)
         return {k: result[k] for k in ("done", "message", "margins", "data") if k in result}
 
     @staticmethod
     def is_read(command):
-        return registers.is_read(command) or traces.is_read(command) or command == lab.REFRESH
+        return (registers.is_read(command) or traces.is_read(command) or states.is_read(command)
+                or command == lab.REFRESH)
+
+    @staticmethod
+    def is_failure(command, result):
+        """Is this something that needs to be investigated."""
+        if changes.is_trace(command) or registers.is_write(command) or result["message"] == streams.IN_USE:
+            return False
+        return not result["done"] or any(
+            d["errors"] or d["lost"] or d["wrong"] or d["problem"] for d in result.get("data", []))
 
     # These need the lock.
     def find_agent(self, name):
@@ -408,6 +442,47 @@ class Collector:
         if not result["done"]:
             raise Refused(result["message"][:200])
         self.database.add_trace(stopped, name, result["trace"])
+
+    def topology_of(self, agent, name):
+        """Returns ID of the current one in the database. Needs the lock."""
+        return self.saved.get((agent, name), (None,))[0]
+
+    def read_state(self, agent, command):
+        """Returns contents of the state. Needs the lock."""
+        self.wait_previous(agent)
+        request = self.add_request(agent, command)
+        self.wait_result(agent, request)
+        result = request["result"] or {"done": False, "message": "the host did not answer"}
+        if not result["done"]:
+            raise Refused(result["message"][:200])
+        return result["state"].encode()
+
+    def save_state(self, name, who, **contents):
+        """Reads everything from the host and saves it. Returns ID of it."""
+        with self.changed:
+            self.refresh()
+            agent = self.find_agent(name)
+            if agent not in self.readable or "state" not in self.allowed[agent]:
+                raise Refused("state of this host cannot be saved now")
+            state = self.read_state(agent, {"operation": "state", **contents})
+            now = time.time()
+            number = self.database.add_state(now, name, self.topology_of(agent, name), "saved", state)
+            self.database.add_events(now, name, [("saved", "State", f"by {who}")])
+            self.version += 1
+            self.changed.notify_all()
+        return {"id": number}
+
+    def saved_registers(self, number, place):
+        """Returns registers from a saved state, None if it is not there any more."""
+        found = self.database.find_state(number)
+        if found is None:
+            return None
+        name, created, contents = found
+        try:
+            read = registers.from_contents(contents, {"operation": "registers", **place})
+        except (OSError, LookupError) as err:
+            raise ValueError(f"not in the saved state: {err}") from None
+        return {"host": name, "time": created, **place, "registers": read}
 
     def read_registers(self, name, command):
         """Reads registers of a host. Returns the same as Database.find_read()."""
@@ -483,6 +558,7 @@ class Collector:
                     "testable": i in self.changeable and "data" in self.allowed[i],
                     "refreshable": i in self.readable and "refresh" in self.allowed[i],
                     "changeable": i in self.changeable,
+                    "saveable": i in self.readable and "state" in self.allowed[i],
                     "traceable": i in self.changeable and "trace" in self.allowed[i],
                     "writable": i in self.writable,
                     "last_seen": int(self.seen.get(i, 0)),
@@ -503,7 +579,8 @@ class Collector:
         for name, host in self.database.find_topologies(when).items():
             offline = self.database.offline_since(name, when)
             hosts.append({**host, "name": name, "online": offline is None,
-                          "last_seen": int(offline or 0)})
+                          "last_seen": int(offline or 0),
+                          "state": self.database.state_at(name, when)})
         return {**lab.combine(hosts), "sequence": self.sequence(), "past": when,
                 "history": self.database.events_around(when, SHOWN_EVENTS),
                 "saved_since": self.database.first_topology()}
@@ -569,6 +646,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.user = re.sub(r"[^\w.@-]", "_", user.decode(errors="replace"))[:32]
         return hmac.compare_digest(password, self.server.password)
 
+    def who(self):
+        return f"{self.user or 'unknown'} ({self.client_address[0]})"
+
     def read_body(self, limit):
         length = self.headers.get("Content-Length", "")
         if not re.fullmatch("[0-9]{1,10}", length) or int(length) > limit:
@@ -590,7 +670,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.read_body(MAX_CHANGE)
         if body is None:
             return
-        who = f"{self.user or 'unknown'} ({self.client_address[0]})"
+        who = self.who()
         try:
             request = json.loads(body)
             if not lab.matches(request, {"host": str, "command": None}):
@@ -638,7 +718,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return int(text) if text else None
 
         try:
-            if "id" in query:
+            if "state" in query:
+                place = {k: query.get(k, [""])[0] for k in ("device", "uuid", "space")}
+                found = self.server.collector.saved_registers(number("state") or 0, {
+                    **place, "adapter": number("adapter"), "retimer": number("retimer")})
+            elif "id" in query:
                 found = reads.find_read(number("id"))
             else:
                 place = {k: query.get(k, [""])[0] for k in ("host", "device", "uuid", "space")}
@@ -672,6 +756,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                        int(retimer) if retimer else None)
         self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
 
+    def download(self, contents, host, created, suffix, content_type):
+        name = f"{host}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(created))}.{suffix}"
+        self.reply(http.HTTPStatus.OK, contents, content_type,
+                   [("Content-Disposition", f'attachment; filename="{ascii(name)[1:-1]}"')])
+
+    def find_state(self, query):
+        """Gives a saved state as a file, tbdump --input and others can read it."""
+        number = query.get("id", [""])[0]
+        if not re.fullmatch("[0-9]{1,18}", number):
+            self.reply(http.HTTPStatus.BAD_REQUEST)
+            return
+        found = self.server.collector.database.find_state(int(number))
+        if found is None:
+            self.reply(http.HTTPStatus.NOT_FOUND)
+            return
+        host, created, contents = found
+        self.download(contents, host, created, "json", "application/json")
+
     def find_traces(self, query):
         """Finds the traces of a host, or contents of one of them."""
         number = query.get("id", [""])[0]
@@ -685,9 +787,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             found = database.find_raw_trace(int(number))
             if found:
                 host, created, raw = found
-                name = f"{host}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(created))}.trace"
-                self.reply(http.HTTPStatus.OK, raw,
-                           headers=[("Content-Disposition", f'attachment; filename="{ascii(name)[1:-1]}"')])
+                self.download(raw, host, created, "trace", "text/plain; charset=utf-8")
                 return
         else:
             found = database.find_trace(int(number))
@@ -763,6 +863,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_log(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/registers":
             self.find_reads(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/state":
+            self.find_state(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/latency":
             self.find_latency(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/margins":
@@ -778,6 +880,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/api/registers":
             self.read_host({"host": str, "command": None}, self.server.collector.read_registers)
+            return
+        if self.path == "/api/state":
+            self.read_host({"host": str, "sideband": bool, "trace": bool, "log": bool},
+                           lambda **values: self.server.collector.save_state(who=self.who(), **values))
             return
         if self.path == "/api/refresh":
             self.read_host({"host": str}, self.server.collector.read_topology)
@@ -799,7 +905,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             offset = time.time() - float(self.headers.get("X-Time", "nan"))
         except ValueError:
             offset = math.nan
-        body = self.read_body(MAX_RESULT if self.path == "/agent/result" else MAX_STATE)
+        body = self.read_body(MAX_RESULT if self.path in ("/agent/result", "/agent/full-state")
+                              else MAX_STATE)
         if body is None:
             return
 
@@ -814,6 +921,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 collector.update(agent, json.loads(body), age, offset if math.isfinite(offset) else 0)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid state from {agent[:16]}: {err}", file=sys.stderr)
+                self.reply(http.HTTPStatus.BAD_REQUEST)
+                return
+            self.reply(http.HTTPStatus.NO_CONTENT)
+        elif self.path == "/agent/full-state":
+            try:
+                age = float(self.headers.get("X-Age", 0))
+                if not 0 <= age <= 7 * 24 * 3600:
+                    raise ValueError("invalid age")
+                collector.add_state(agent, body, age)
+            except (ValueError, RecursionError) as err:
+                print(f"Invalid full state from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
                 return
             self.reply(http.HTTPStatus.NO_CONTENT)

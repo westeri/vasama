@@ -11,9 +11,14 @@ import sqlite3
 import threading
 import zlib
 
+try:
+    import lzma
+except ImportError:
+    lzma = None  # Some builds of Python do not have it, the states are bigger then
+
 from . import changes
 
-VERSION = 5
+VERSION = 6
 SCHEMA = """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, action TEXT NOT NULL,
@@ -60,7 +65,18 @@ CREATE INDEX topologies_host ON topologies (host, time, id);
 """
 # Added in version 5. Results of the data test.
 DATA = "ALTER TABLE changes ADD COLUMN data TEXT NOT NULL DEFAULT '[]';"
-ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES, 5: DATA}
+# Added in version 6. Everything from a host when it had the given topology, compressed. Reason is
+# "change", "failed" or "saved".
+STATES = """
+CREATE TABLE states (
+    id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, topology INTEGER,
+    reason TEXT NOT NULL, state BLOB NOT NULL
+);
+CREATE INDEX states_topology ON states (topology);
+CREATE INDEX states_host ON states (host, time);
+CREATE INDEX states_reason ON states (reason, id);
+"""
+ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES, 5: DATA, 6: STATES}
 PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
@@ -72,6 +88,8 @@ SHOWN_READS = 100
 MAX_TRACES = 500
 SHOWN_TRACES = 50
 MAX_TOPOLOGIES = 20000  # Around 60 MB
+MAX_STATES = 5000  # Around 150 MB, only the ones that were saved because of a change
+NEAR_STATE = 15  # Seconds, it is read after everything has settled
 
 
 def read_lines(path):
@@ -83,6 +101,18 @@ def read_lines(path):
             with contextlib.suppress(ValueError):
                 lines.append(json.loads(line))
     return lines
+
+
+def compress_state(contents):
+    return lzma.compress(contents) if lzma else zlib.compress(contents)
+
+
+def decompress_state(data):
+    if data.startswith(b"\xfd7zXZ"):
+        if not lzma:
+            raise ValueError("Python of the collector does not support LZMA")
+        return lzma.decompress(data)
+    return zlib.decompress(data)
 
 
 def remove(path):
@@ -212,6 +242,47 @@ class Database:
         """Returns when the oldest one was saved."""
         with self.lock:
             return self.connection.execute("SELECT MIN(time) FROM topologies").fetchone()[0]
+
+    def has_state(self, topology):
+        with self.lock:
+            return self.connection.execute("SELECT 1 FROM states WHERE topology = ? LIMIT 1",
+                                           (topology,)).fetchone() is not None
+
+    def add_state(self, time, host, topology, reason, contents):
+        """Adds a saved state. Returns ID of it."""
+        data = compress_state(contents)
+        with self.lock, self.connection as db:
+            number = db.execute(
+                "INSERT INTO states (time, host, topology, reason, state) VALUES (?, ?, ?, ?, ?)",
+                (round(time, 1), host, topology, reason, data)).lastrowid
+            db.execute("DELETE FROM states WHERE reason = 'change' AND id <= (SELECT id FROM states "
+                       "WHERE reason = 'change' ORDER BY id DESC LIMIT 1 OFFSET ?)", (MAX_STATES,))
+        return number
+
+    def state_at(self, host, time):
+        """Returns ID, time and reason of the state that tells how the host was at the given time.
+
+        None if there is nothing that was saved with the same topology, or right after.
+        """
+        with self.lock:
+            row = self.connection.execute(
+                "SELECT id FROM topologies WHERE host = ? AND time <= ? "
+                "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
+            found = row and self.connection.execute(
+                "SELECT id, time, reason FROM states WHERE topology = ? AND host = ? "
+                "ORDER BY time > ?, abs(time - ?), id DESC LIMIT 1", (*row, host, time, time)).fetchone()
+            if not found:
+                found = self.connection.execute(
+                    "SELECT id, time, reason FROM states WHERE host = ? AND time BETWEEN ? AND ? "
+                    "ORDER BY time, id LIMIT 1", (host, time, time + NEAR_STATE)).fetchone()
+        return dict(zip(("id", "time", "reason"), found)) if found else None
+
+    def find_state(self, number):
+        """Returns name of the host, time and the contents. None if it is not there any more."""
+        with self.lock:
+            row = self.connection.execute(
+                "SELECT host, time, state FROM states WHERE id = ?", (number,)).fetchone()
+        return row and (row[0], row[1], decompress_state(row[2]))
 
     @staticmethod
     def insert_change(db, time, host, who, action, command, message, margins,

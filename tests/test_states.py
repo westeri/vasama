@@ -1,0 +1,213 @@
+"""Saves full states and finds them again."""
+
+import base64
+import collections
+import contextlib
+import http.client
+import io
+import json
+import os
+import ssl
+import sys
+import threading
+import time
+import types
+import unittest
+import unittest.mock
+
+from vasama import agent, database, registers, states, traces
+
+from . import test_network
+from .test_network import READ, REGISTER, RESET, host
+
+CONTENTS = json.dumps({"format": 1, "devices": [], "text": "x"})
+
+
+class States(test_network.Network):
+    def database_rows(self):
+        return self.server.collector.database.connection.execute(
+            "SELECT host, reason, topology FROM states ORDER BY id").fetchall()
+
+    def save(self, **values):
+        return self.post("/api/state", {
+            "host": "lab2", "sideband": False, "trace": False, "log": True, **values})
+
+    def post(self, path, body):
+        context = ssl.create_default_context(cafile=self.store.certificate)
+        connection = http.client.HTTPSConnection("127.0.0.1", self.port, context=context)
+        with contextlib.closing(connection):
+            auth = base64.b64encode(b"mika:" + self.server.password).decode()
+            connection.request("POST", path, json.dumps(body), {
+                "Authorization": f"Basic {auth}", "Content-Type": "application/json"})
+            response = connection.getresponse()
+            return response.status, response.read()
+
+    def test_automatic(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        line = agent.STATE + CONTENTS.encode()
+        now = time.monotonic()
+        other = host(nodes=[])
+        queue = collections.deque([
+            (now - 100, line),  # There is no topology yet
+            (now - 90, json.dumps(host()).encode()), (now - 90, line), (now - 80, line),
+            (now - 50, json.dumps(other).encode()), (now - 45, line)])
+        self.assertEqual(agent.send_all(self.client, queue), 204)
+        rows = self.database_rows()
+        self.assertEqual([r[:2] for r in rows], [("lab2", "change")] * 2)
+        self.assertNotEqual(rows[0][2], rows[1][2])
+
+        def state(age):
+            found = json.loads(self.get(f"/api/lab?time={time.time() - age:.1f}")[1])["hosts"]
+            return found and found[0]["state"]
+
+        self.assertEqual(state(95), [])
+        self.assertEqual(state(60)["id"], 1)
+        # It is read a bit later than the topology.
+        self.assertEqual(state(48)["id"], 2)
+        self.assertEqual(state(1)["id"], 2)
+
+        for wrong in (b"", b"{}", b"[]", b'{"format": 1}', b"[" * 100000):
+            self.assertEqual(self.client.post("/agent/full-state", wrong), 400)
+
+    def test_forbidden(self):
+        line = agent.STATE + CONTENTS.encode()
+        queue = collections.deque((0, d) for d in (b"{}", line, b'{"a":1}', line))
+        self.assertEqual(agent.send_all(self.client, queue), 403)
+        self.assertEqual([d for _, d in queue], [b'{"a":1}', line])
+        for _ in range(5):
+            agent.add_lines(queue, [(0, line), (0, b"{}")])
+        self.assertEqual(sum(agent.is_state(d) for _, d in queue), agent.MAX_STATES)
+        self.assertEqual(sum(not agent.is_state(d) for _, d in queue), 6)
+
+    def test_save(self):
+        commands = []
+
+        def read(command):
+            commands.append(command)
+            return CONTENTS
+
+        with unittest.mock.patch.object(states, "read", read):
+            self.start_agent()
+            status, data = self.save()
+        self.assertEqual(status, 200)
+        self.assertEqual(commands, [{"operation": "state", "sideband": False, "trace": False, "log": True}])
+        self.assertEqual([r[1] for r in self.database_rows()], ["saved"])
+        event = json.loads(self.get("/api/lab")[1])["history"][0]
+        self.assertEqual((event["action"], event["what"]), ("saved", "State"))
+        past = json.loads(self.get(f"/api/lab?time={event['time']}")[1])["hosts"][0]["state"]
+        self.assertEqual(past["id"], json.loads(data)["id"])
+        self.assertEqual(self.get(f"/api/state?id={past['id']}"), (200, CONTENTS.encode()))
+        self.assertEqual(self.get("/api/state?id=99")[0], 404)
+        self.assertEqual(self.get("/api/state?id=x")[0], 400)
+        self.assertEqual(self.get("/api/state?id=1", b"wrong")[0], 401)
+        self.assertEqual(self.save(log=1)[0], 400)
+        self.assertEqual(self.save(host="other")[0], 409)
+
+    def test_tracing(self):
+        with unittest.mock.patch.object(traces, "is_enabled", lambda: True), \
+                unittest.mock.patch.dict(sys.modules, tbtools=types.SimpleNamespace()):
+            self.start_agent()
+            self.assertEqual(self.save(), (409, b"not possible when tracing"))
+        self.assertEqual(self.database_rows(), [])
+
+    def test_failure(self):
+        def fail(command):
+            raise OSError("no link")
+
+        with unittest.mock.patch.object(states, "read", lambda command: CONTENTS), \
+                unittest.mock.patch("vasama.changes.run", fail):
+            self.start_agent()
+            result = json.loads(self.change(RESET)[1])
+        self.assertEqual((result["done"], result["message"]), (False, "no link"))
+        self.assertEqual([r[1] for r in self.database_rows()], ["failed"])
+        event = json.loads(self.get("/api/lab")[1])["history"][0]
+        self.assertEqual(event["action"], "failed")
+        self.assertEqual(self.server.collector.database.state_at("lab2", event["time"])["reason"], "failed")
+
+    def test_registers(self):
+        found = self.server.collector.database
+        number = found.add_state(5, "lab2", None, "saved", CONTENTS.encode())
+        place = f"device=0-0&uuid={READ['uuid']}&adapter=3&space=config&retimer="
+        router = types.SimpleNamespace(is_router=True, unique_id=READ["uuid"])
+        state = types.SimpleNamespace(find_device=lambda route, domain: router)
+        module = types.SimpleNamespace(State=types.SimpleNamespace(parse=lambda contents: state))
+        with unittest.mock.patch.dict(sys.modules, tbtools=module), \
+                unittest.mock.patch.object(registers, "read", lambda *args: [REGISTER]):
+            status, data = self.get(f"/api/registers?state={number}&{place}")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(data)["registers"], [REGISTER])
+            self.assertEqual(json.loads(data)["time"], 5)
+            self.assertEqual(self.get(f"/api/registers?state=99&{place}")[0], 404)
+            self.assertEqual(self.get(f"/api/registers?state={number}")[0], 400)
+        with unittest.mock.patch.dict(sys.modules, tbtools=None):
+            status, data = self.get(f"/api/registers?state={number}&{place}")
+            self.assertEqual(status, 400)
+            self.assertIn(b"tbtools", data)
+
+    def test_limit(self):
+        found = self.server.collector.database
+        with unittest.mock.patch.object(database, "MAX_STATES", 2):
+            for reason in ("change", "saved", "failed", "change", "change", "change"):
+                found.add_state(1, "a", None, reason, b"{}")
+        self.assertEqual([r[1] for r in self.database_rows()], ["saved", "failed", "change", "change"])
+
+    def test_without_lzma(self):
+        with unittest.mock.patch.object(database, "lzma", None):
+            data = database.compress_state(b"text")
+            self.assertEqual(database.decompress_state(data), b"text")
+        self.assertEqual(database.decompress_state(database.compress_state(b"text")), b"text")
+
+    def test_reader(self):
+        """The full state comes from the same read as the topology."""
+        output = io.BytesIO()
+        reader = agent.Reader(output, "")
+        reader.handle = lambda events: None
+        state = types.SimpleNamespace(to_json=lambda: CONTENTS.replace(",", ",\n"))
+        module = types.SimpleNamespace(State=types.SimpleNamespace(capture=lambda: state))
+        for _ in range(2):
+            with unittest.mock.patch.dict(sys.modules, tbtools=module), \
+                    unittest.mock.patch("vasama.topology.host", lambda name, state: host()):
+                reader.start_full()
+            while reader.pipe is not None:
+                reader.continue_full()
+        # Nothing is sent if it is still the same.
+        self.assertEqual(output.getvalue().split(b"\n"),
+                         [json.dumps(host()).encode(), agent.STATE + CONTENTS.encode(), b""])
+
+    def test_send_loop(self):
+        """The one that reads the hardware must not wait even if the network does."""
+        read_end, write_end = os.pipe()
+        blocked, sent = threading.Event(), []
+
+        def post(path, body=b"", age=0):
+            blocked.wait(20)
+            sent.append(path)
+            return 204
+
+        thread = threading.Thread(target=agent.send_loop, daemon=True,
+                                  args=(types.SimpleNamespace(post=post), read_end))
+        thread.start()
+        with os.fdopen(write_end, "wb") as f:
+            reader = agent.Reader(f, "")
+            writer = threading.Thread(target=lambda: [
+                reader.send({"n": i}, b"x" * (1 << 20)) for i in range(6)])
+            writer.start()
+            writer.join(10)
+            self.assertFalse(writer.is_alive())
+            blocked.set()
+            for _ in range(50):
+                if sent.count("/agent/state") == 6:
+                    break
+                time.sleep(0.1)
+            time.sleep(0.3)
+        thread.join(5)
+        self.assertEqual(sent.count("/agent/state"), 6)
+        self.assertLessEqual(sent.count("/agent/full-state"), 1 + agent.MAX_STATES)
+        self.assertEqual(sent[-1], "/agent/full-state")
+
+
+# Only the tests above, not the ones it inherits.
+for _name in dir(test_network.Network):
+    if _name.startswith("test_") and _name not in vars(States):
+        setattr(States, _name, None)

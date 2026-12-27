@@ -64,6 +64,14 @@ The topology is saved each time it changes. Select a line in the history to see 
 everything was after it, or give any other time. The kernel log starts from the same
 time then, and Log on the line opens it directly.
 
+Everything `tbdump --export` reads is saved at the same time, and also when a test or
+any other change fails. Registers of that moment can be seen in the page, and state of
+the host downloaded for `tbdump --input` and `tbman --input`. It can be saved at any
+other time too, with the sideband registers, trace and kernel log if needed. Last 5000
+of the automatic ones are kept, that is around 150 MB, and all the others. To show the
+registers the collector needs the Python module of tbtools, `make run` finds it from
+`~/devel/tbtools/target/release`, use `TBTOOLS` if it is somewhere else.
+
 These are kept in `~/.local/share/vasama/vasama.db`, that is a SQLite database.
 To start from scratch stop the collector and run `make reset`. The certificate,
 passwords and approved agents are kept.

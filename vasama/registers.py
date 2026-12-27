@@ -158,12 +158,32 @@ def run(command):
     import tbtools
 
     check(command)
+    return find(tbtools, command)
+
+
+def find(source, command):
+    """Source is either tbtools or a saved state."""
     domain, route = command["device"].split("-")
-    router = tbtools.find_device(int(route, 16), int(domain))
+    router = source.find_device(int(route, 16), int(domain))
     # Something else can be connected there now.
     if router is None or not router.is_router or router.unique_id != command["uuid"]:
         raise ValueError("the device is not there any more")
     return read(router, command["adapter"], command["space"], command["retimer"])
+
+
+def from_contents(contents, command):
+    """Returns registers from contents of a saved state."""
+    check(command)
+    try:
+        import tbtools
+    except ImportError:
+        raise ValueError("the collector needs the Python module of tbtools for this") from None
+    try:
+        return find(tbtools.State.parse(contents.decode()), command)
+    except ValueError as err:
+        if command["space"] == "sideband":
+            raise ValueError("sideband registers were not saved") from err
+        raise
 
 
 def from_state(name, state):

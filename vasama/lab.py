@@ -65,7 +65,8 @@ def matches(data, schema):
 
 
 # What the agent consists of. The rest is only for the collector.
-AGENT = ("agent", "changes", "kernellog", "lab", "registers", "streams", "topology", "traces")
+AGENT = ("agent", "changes", "kernellog", "lab", "registers", "states", "streams", "topology",
+         "traces")
 
 
 def agent_version():

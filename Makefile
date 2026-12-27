@@ -11,8 +11,12 @@ CHANGES ?= 1
 # Set this if registers can be written on the hosts
 WRITES ?=
 
+# Where the Python module of tbtools is if it is not installed. The collector shows registers of
+# the saved states with it, everything else works without.
+TBTOOLS ?= $(HOME)/devel/tbtools/target/release
+
 run:
-	@$(PYTHON) -B -m vasama collector run
+	@PYTHONPATH="$(TBTOOLS)$(if $(PYTHONPATH),:$(PYTHONPATH))" $(PYTHON) -B -m vasama collector run
 
 reset:
 	@$(PYTHON) -B -m vasama collector reset

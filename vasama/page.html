@@ -762,9 +762,54 @@ function showActions(box, actions) {
     const buttons = add(row, "div", { class: "group" });
     for (const a of group) {
       add(buttons, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.button || a.ok)
-        .addEventListener("click", () => change(a));
+        .addEventListener("click", () => a.go ? a.go() : change(a));
     }
   }
+}
+
+// Everything tbtools can read, tbdump and tbman can open the file.
+function download(url) {
+  const link = add(document.body, "a", { href: url, download: "" });
+  link.click();
+  link.remove();
+}
+const STATE_REASONS = { change: "", failed: " because of the failure", saved: " by user" };
+function stateActions(h) {
+  if (past !== null) {
+    return !h.state ? [] : [{ where: `State saved ${regClock(h.state.time)}${STATE_REASONS[h.state.reason] || ""}`, title: `Download state of ${h.name}`, button: "Download",
+                              go: () => download(`/api/state?id=${h.state.id}`) }];
+  }
+  if (!h.saveable) return [];
+  return [{
+    where: "State", title: `Save state of ${h.name}`, ok: "Save", button: "Save", noLogin: true,
+    text: "Saves all the registers with the topology, select it in the history to see them again. " +
+          "The file is for tbdump --input and tbman --input. It has UUIDs and DROMs of the devices, and the kernel log can tell even more.",
+    form: box => {
+      for (const [id, text, checked] of [["sideband", "Sideband registers"], ["trace", "Contents of the trace buffer"],
+                                         ["log", "Kernel log"], ["download", "Download the file too", true]]) {
+        const label = add(box, "label", { class: "check" });
+        add(label, "input", { type: "checkbox", id: `state-${id}` }).checked = !!checked;
+        label.append(text);
+      }
+    },
+    run: async () => {
+      const [sideband, trace, log, file] = ["sideband", "trace", "log", "download"].map(id => $(`state-${id}`).checked);
+      try {
+        const response = await fetch("/api/state", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ host: h.name, sideband, trace, log }),
+        });
+        if (response.status !== 200) throw new Error(await response.text() || `error ${response.status}`);
+        const { id } = await response.json();
+        if (file) {
+          download(`/api/state?id=${id}`);
+          // The page is loaded again after this.
+          await new Promise(done => setTimeout(done, 1000));
+        }
+      } catch (err) { return { done: false, message: `Not saved: ${err.message}`, margins: [] }; }
+      return { done: true, message: "", margins: [] };
+    },
+  }];
 }
 
 // The same colors as in tbman.
@@ -931,7 +976,7 @@ function change(action) {
   $("change-ok").hidden = false;
   $("change-ok").disabled = false;
   $("change-cancel").textContent = "Cancel";
-  $("change-login").hidden = false;
+  $("change-login").hidden = $("change-password").disabled = !!action.noLogin;
   $("change-choice").hidden = !action.choice;
   // It is required, and the form cannot be sent if that is empty even when it is hidden.
   $("change-value").disabled = !action.choice;
@@ -1581,7 +1626,8 @@ function selectHost(name, time = null) {
       ["Domains", h.nodes.filter(n => n.kind === "router" && n.route === 0).length],
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
       ["Problems", h.errors.join("; ")],
-    ]);
+      ["State", past !== null && !h.state ? "not saved" : null],
+    ], null, stateActions(h));
   }
   registersOf(null);
   logOf([name], time);
@@ -2064,11 +2110,21 @@ async function regRequest(query, options) {
 async function regTimes(p) {
   if (!live) return lab.registers.map((r, id) => ({ ...r, id })).filter(r => placeKey(r) === placeKey(p));
   const { host, device, uuid, adapter, space, retimer } = p;
-  return regRequest(`?${new URLSearchParams({ host, device, uuid, adapter, space, retimer: retimer || "" })}`);
+  const place = { device, uuid, adapter, space, retimer: retimer || "" };
+  const times = await regRequest(`?${new URLSearchParams({ host, ...place })}`);
+  // How they were at the time that is shown.
+  const { state } = past !== null && lab.hosts.find(h => h.name === host) || {};
+  regProblem = "";
+  if (!state) return times;
+  const id = `${new URLSearchParams({ state: state.id, ...place })}`;
+  try { await regFind(id); } catch (err) { regProblem = err.message; return times; }
+  return [...times, { id, time: state.time, saved: true }].sort((a, b) => b.time - a.time);
 }
+let regProblem = "";
 async function regFind(id) {
   if (!live) return { ...lab.registers[id], id };
-  if (!regCache.has(id)) regCache.set(id, await regRequest(`?id=${id}`));
+  // The ones in the saved states have the place in the ID.
+  if (!regCache.has(id)) regCache.set(id, { ...await regRequest(typeof id === "string" ? `?${id}` : `?id=${id}`), id });
   return regCache.get(id);
 }
 function regReadNow({ host, device, uuid, adapter, space, retimer }) {
@@ -2132,10 +2188,10 @@ async function showRegisters({ id = null, read = null } = {}) {
   try {
     const times = await regTimes(p);
     if (mine !== regAsked) return;
-    const at = Math.max(0, times.findIndex(t => t.id === id));
+    const at = Math.max(0, times.findIndex(t => id === null ? t.saved : t.id === id));
     if (!times.length) {
       regRead = null;
-      regStatus(error || (!live ? "These are not in the saved state." : canRead(p) ? "Not read yet." : past !== null ? "These have not been read."
+      regStatus(error || (!live ? "These are not in the saved state." : canRead(p) ? "Not read yet." : past !== null ? regProblem ? `Not in the state of that time: ${regProblem}.` : "These were not saved."
         : "These have not been read, and the host cannot do it now. It may be offline, or have an older agent."));
       return;
     }
@@ -2150,7 +2206,7 @@ async function showRegisters({ id = null, read = null } = {}) {
     if (mine !== regAsked) return;
     regRead = now;
     regBefore = before;
-    options("reg-time", times.map(t => [t.id, `Read ${regClock(t.time)}`]), now.id);
+    options("reg-time", times.map(t => [t.id, `${t.saved ? "Saved" : "Read"} ${regClock(t.time)}`]), now.id);
     options("reg-compare", choices, how);
     $("reg-time").hidden = $("reg-keep").hidden = false;
     $("reg-compare").hidden = choices.length < 2;
@@ -2292,7 +2348,7 @@ function drawRegisters(error = "") {
 if (hasRegisters) {
   $("tab-registers").hidden = false;
   $("reg-space").addEventListener("change", () => { regPlace.space = $("reg-space").value; showRegisters(); });
-  $("reg-time").addEventListener("change", () => showRegisters({ id: +$("reg-time").value, read: false }));
+  $("reg-time").addEventListener("change", () => showRegisters({ id: +$("reg-time").value || $("reg-time").value, read: false }));
   $("reg-compare").addEventListener("change", () => { regCompare = $("reg-compare").value; showRegisters({ id: regRead.id, read: false }); });
   $("reg-show").addEventListener("change", () => drawRegisters());
   const write = ev => {
@@ -2317,7 +2373,7 @@ if (hasRegisters) {
         sessionStorage.setItem("registers", JSON.stringify({
           node: openedNode, place: regPlace, kept: regKept, compare: regCompare, show: $("reg-show").value,
           text: $("reg-text").value, id: regRead && regRead.id,
-          latest: $("reg-time").selectedIndex === 0, top: $("registers").scrollTop }));
+          latest: past !== null || $("reg-time").selectedIndex === 0, top: $("registers").scrollTop }));
       } catch { }
     });
   }
@@ -2568,11 +2624,7 @@ if (hasTrace) {
   $("trace-run").addEventListener("click", runTrace);
   // There is one file for each host.
   $("trace-save").addEventListener("click", () => {
-    for (const { id } of traceGroup) {
-      const link = add(document.body, "a", { href: `/api/trace?id=${id}&raw=1`, download: "" });
-      link.click();
-      link.remove();
-    }
+    for (const { id } of traceGroup) download(`/api/trace?id=${id}&raw=1`);
   });
   traceBox.addEventListener("scroll", () => {
     if (traceRows < traceShown.length && traceBox.scrollHeight - traceBox.scrollTop - traceBox.clientHeight < TRACE_NEAR) extendTrace();
