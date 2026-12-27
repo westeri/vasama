@@ -1,0 +1,25 @@
+PYTHON = python3
+RM = rm
+
+# For buildroot, override $DESTDIR if using something else
+BR_HOME ?= $(HOME)/devel/buildroot
+DESTDIR ?= $(BR_HOME)/output/target
+# Address of the collector, taken from its certificate if not set
+COLLECTOR ?=
+# Clear this if changes are not allowed on the hosts
+CHANGES ?= 1
+
+install:
+	@test -d "$(DESTDIR)/etc/init.d" || \
+		{ echo "Error: no $(DESTDIR)/etc/init.d, set DESTDIR" 1>&2; exit 1; }
+	$(PYTHON) -B -m vasama collector install $(if $(COLLECTOR),--url "$(COLLECTOR)") \
+		$(if $(CHANGES),--allow-changes) "$(DESTDIR)"
+
+uninstall:
+	$(RM) -rf "$(DESTDIR)/usr/share/vasama" "$(DESTDIR)/etc/vasama"
+	$(RM) -f "$(DESTDIR)/etc/default/vasama" "$(DESTDIR)/etc/init.d/S70vasama"
+
+test:
+	$(PYTHON) -B -m unittest discover -s tests -t .
+
+.PHONY: install uninstall test

@@ -39,7 +39,26 @@ The page also shows what has been connected, removed or changed. This is kept in
 
 The agent only reads unless changes are allowed, see below. It does not listen on any port, and the process that uses
 the network does not run as root. If `/var/lib/vasama/agent.key` is not kept over
-reboot, such as when booting from an image, the host needs to be approved again.
+reboot the host needs to be approved again. For images see below.
+
+## Images
+
+This installs the agent to Buildroot in `~/devel/buildroot/output/target` so that
+it starts when a host boots from the image:
+
+```
+$ make install
+```
+
+Use `BR_HOME` if Buildroot is somewhere else, or `DESTDIR` for any other image.
+Address of the collector is the first one given to `collector init`, set
+`COLLECTOR=https://HOST:PORT` to use another. Changes are allowed on these hosts,
+use `make install CHANGES=` if they should not be. The image needs Python with
+SSL support and the Python module of tbtools.
+
+The same image can be used on many hosts. The ID comes from a secret in the image
+and UUID of the system, so each host needs to be approved only once. Anyone who
+has the image can pretend to be one of the hosts, so do not publish it.
 
 ## Changes
 

@@ -10,6 +10,7 @@ as root checks everything that comes from it.
 
 import collections
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -39,6 +40,8 @@ PENDING_RETRY = 5
 MAX_RETRY = 60
 MAX_QUEUED = 50
 
+PRODUCT_UUID = "/sys/class/dmi/id/product_uuid"
+
 MAX_COMMAND = 16384
 CHANGE_TIMEOUT = 30
 
@@ -63,6 +66,23 @@ def read_key(path):
     with os.fdopen(fd, "w", encoding="ascii") as f:
         f.write(key + "\n")
     return key
+
+
+def derive_key(secret, product_uuid=PRODUCT_UUID):
+    """Returns key that is the same after each boot, even if nothing can be stored.
+
+    The secret can be shared by many hosts, UUID of the system makes the key different.
+    """
+    secret = pathlib.Path(secret).read_text(encoding="ascii").strip()
+    if not re.fullmatch("[0-9a-f]{64}", secret):
+        raise ValueError("the secret is not valid")
+    uuid = pathlib.Path(product_uuid).read_text(encoding="ascii").strip().lower()
+    digits = uuid.replace("-", "")
+    # Some systems do not have a real one.
+    if (not re.fullmatch("[0-9a-f]{32}", digits) or len(set(digits)) == 1
+            or uuid == "03000200-0400-0500-0006-000700080009"):
+        raise ValueError(f"this system does not have a unique UUID: {uuid}")
+    return hmac.new(bytes.fromhex(secret), uuid.encode(), hashlib.sha256).hexdigest()
 
 
 def agent_id(key):
@@ -449,7 +469,7 @@ def drop_privileges(user):
 
 def run(args):
     try:
-        key = read_key(args.key)
+        key = derive_key(args.secret) if args.secret else read_key(args.key)
         client = Client(args.collector, args.ca, key)
         saved = topology.host("", topology.read_state(args.input)) if args.input else None
     except (OSError, ValueError) as err:

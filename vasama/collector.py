@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, history, lab, page
+from . import changes, history, image, lab, page
 
 MAX_STATE = 4 << 20
 MAX_PENDING = 100
@@ -52,6 +52,7 @@ class Store:
         self.password = self.directory / "password"
         self.change_password = self.directory / "change-password"
         self.change_log = self.directory / "changes.jsonl"
+        self.image_secret = self.directory / "image-secret"
         self.agents = self.directory / "agents.json"
         self.pending = self.directory / "pending.json"
         self.history = self.directory / "history.jsonl"
@@ -103,6 +104,11 @@ class Store:
     def create_change_password(self):
         if not self.change_password.exists():
             self.write(self.change_password, secrets.token_urlsafe(16) + "\n")
+
+    def create_image_secret(self):
+        # The hosts need to be approved again if this changes.
+        if not self.image_secret.exists():
+            self.write(self.image_secret, secrets.token_hex(32) + "\n")
 
 
 class Collector:
@@ -544,3 +550,29 @@ def remove(args):
     approved = store.read(store.agents)
     del approved[find(approved, args.id)]
     store.write(store.agents, approved)
+
+
+def certificate_url(certificate):
+    """Returns address of the collector, the first one that was given when it was created."""
+    output = subprocess.run(
+        ["openssl", "x509", "-in", certificate, "-noout", "-ext", "subjectAltName"],
+        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    ).stdout
+    kind, name = re.search(r"(DNS|IP Address):([^,\s]+)", output).groups()
+    return f"https://[{name}]:8443" if kind != "DNS" and ":" in name else f"https://{name}:8443"
+
+
+def install(args):
+    store = Store(args.directory)
+    if not store.certificate.exists():
+        sys.exit("Error: use 'vasama collector init' first")
+    try:
+        url = args.url or certificate_url(store.certificate)
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/"):
+            sys.exit("Error: address of the collector must be https://HOST[:PORT]")
+        store.create_image_secret()
+        image.create(args.output, url, store.certificate, store.image_secret, args.allow_changes)
+    except (OSError, subprocess.CalledProcessError) as err:
+        sys.exit(f"Error: {err}")
+    print(f"Installed to {args.output}, using collector {url}")

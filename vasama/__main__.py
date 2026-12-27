@@ -79,6 +79,14 @@ def add_collector(commands):
     command.add_argument("id")
     command.set_defaults(run=collector.remove)
 
+    command = commands.add_parser("install", help="install the agent to an image")
+    command.add_argument("output", metavar="DIRECTORY", help="root directory of the image")
+    command.add_argument("--url", help="address of the collector, https://HOST[:PORT], "
+                                       "the first one in the certificate by default")
+    command.add_argument("--allow-changes", action="store_true",
+                         help="allow changes on the hosts that use the image")
+    command.set_defaults(run=collector.install)
+
 
 def main():
     parser = argparse.ArgumentParser(prog="vasama", description=__doc__)
@@ -98,8 +106,11 @@ def main():
                          help="address of the collector, https://HOST[:PORT]")
     command.add_argument("--ca", required=True, metavar="FILE",
                          help="certificate of the collector")
-    command.add_argument("--key", default="/var/lib/vasama/agent.key", metavar="FILE",
-                         help="key that identifies this host, created if there is none")
+    group = command.add_mutually_exclusive_group()
+    group.add_argument("--key", default="/var/lib/vasama/agent.key", metavar="FILE",
+                       help="key that identifies this host, created if there is none")
+    group.add_argument("--secret", metavar="FILE",
+                       help="create the key from this and UUID of the system instead")
     command.add_argument("--user", default="nobody", help="user that the network process runs as")
     command.add_argument("--allow-changes", action="store_true",
                          help="allow port reset, PCIe authorization and margining from the page")

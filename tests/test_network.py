@@ -4,10 +4,13 @@ import base64
 import collections
 import contextlib
 import http.client
+import io
 import json
 import pathlib
 import socket
 import ssl
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -88,6 +91,47 @@ class Network(unittest.TestCase):
             directory=self.store.directory, id=agent.agent_id(self.key)[:16]))
         self.assertEqual(self.client.post("/agent/ping"), 403)
         self.assertEqual(self.names(), [])
+
+    def test_derived_key(self):
+        self.store.create_image_secret()
+        secret = self.store.image_secret.read_text()
+        self.store.create_image_secret()
+        self.assertEqual(self.store.image_secret.read_text(), secret)
+
+        uuid = self.directory / "product_uuid"
+        keys = []
+        for value in ("12345678-1234-4321-8765-0123456789AB", "12345678-1234-4321-8765-0123456789ab",
+                      "12345678-1234-4321-8765-0123456789cd"):
+            uuid.write_text(value + "\n")
+            keys.append(agent.derive_key(self.store.image_secret, uuid))
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[0], keys[2])
+        self.assertRegex(keys[0], "^[0-9a-f]{64}$")
+
+        for value in ("", "Not Settable", "00000000-0000-0000-0000-000000000000",
+                      "ffffffff-ffff-ffff-ffff-ffffffffffff",
+                      "03000200-0400-0500-0006-000700080009"):
+            uuid.write_text(value + "\n")
+            with self.assertRaises(ValueError):
+                agent.derive_key(self.store.image_secret, uuid)
+
+    def test_install(self):
+        output = self.directory / "image"
+        args = types.SimpleNamespace(
+            directory=self.store.directory, url=None, output=output, allow_changes=True)
+        for _ in range(2):
+            with contextlib.redirect_stdout(io.StringIO()):
+                collector.install(args)
+        self.assertEqual((output / "etc/vasama/secret").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((output / "etc/init.d/S70vasama").stat().st_mode & 0o777, 0o755)
+        config = (output / "etc/default/vasama").read_text()
+        self.assertIn("--allow-changes", config)
+        self.assertIn("COLLECTOR=https://127.0.0.1:8443\n", config)
+        subprocess.run(["sh", "-n", output / "etc/init.d/S70vasama"], check=True)
+        # Everything that is needed must be there.
+        subprocess.run(
+            [sys.executable, "-B", "-m", "vasama", "agent", "--help"], check=True,
+            cwd=output / "usr/share/vasama", stdout=subprocess.DEVNULL)
 
     def test_same_name(self):
         other = self.connect("0" * 64)
