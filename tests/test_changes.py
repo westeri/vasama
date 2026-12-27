@@ -96,7 +96,7 @@ class Margining:
 
     def __init__(self, hardware=True, all_lanes=False, time=None):
         self.caps = {"hardware": hardware, "all_lanes": all_lanes, "time": time,
-                     "max_voltage_offset": 100.0, "ber_level_contour": [11, 12]}
+                     "voltage_steps": 50, "max_voltage_offset": 100.0, "ber_level_contour": [11, 12]}
         self.ber_level_contour = None
         self.runs = []
 
@@ -292,6 +292,28 @@ class Changes(unittest.TestCase):
             self.assertTrue(lab.matches(self.result, [changes.MARGIN]))
             self.assertEqual([(m["limit"], m["speed"], m["ber"]) for m in self.result],
                              [(100, 3, None)] * len(self.result))
+
+    def test_margining_returns_request(self):
+        # These are from a real retimer.
+        def result(right, left, limit, steps, sides):
+            return types.SimpleNamespace(margins=[
+                types.SimpleNamespace(lane=1, margin=side, eye=None, value=value * limit / steps,
+                                      unit="mV", exceeds=False)
+                for side, value in zip(sides, (right, left))])
+
+        for test, bad, good, limit, steps, sides in (
+            ("time", (0x69, 0x01), (0x17, 0x1c), 0.5, 31, ("right", "left")),
+            ("voltage", (0x61, 0x01), (0x54, 0x4e), 200.0, 116, ("high", "low")),
+        ):
+            margining = Margining()
+            margining.test, margining.ber_level_contour = test, 11
+            bad, good = (result(*r, limit, steps, sides) for r in (bad, good))
+            with unittest.mock.patch.object(margining, "run", side_effect=[bad, bad, good]):
+                self.assertEqual(changes.run_hardware(margining, "1", steps, limit), good.margins)
+            with unittest.mock.patch.object(margining, "run", return_value=bad) as run:
+                with self.assertRaisesRegex(ValueError, "not real"):
+                    changes.run_hardware(margining, "1", steps, limit)
+                self.assertEqual(run.call_count, changes.HARDWARE_TRIES)
 
     def test_margining_error_ratio(self):
         margining = Margining()

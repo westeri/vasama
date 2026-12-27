@@ -41,6 +41,7 @@ LINK_UP = range(2, 7)  # Adapter State is one of the CL states, not CLd
 
 # Software margining is slower. The agent does not wait for the result forever.
 SOFTWARE_TIME = 25
+HARDWARE_TRIES = 4  # If the result is not a real one
 SOFTWARE_TRIES = 3
 
 
@@ -198,6 +199,31 @@ def error_ratio(margining):
     return float(f"{3 if level % 2 else 1}e{level // 2 - 12}")
 
 
+def is_request(margins, margining, lane, steps, limit):
+    """Returns True if the result of the lane is what was written there and not a real one.
+
+    Some retimers do this now and then. It can look like the margin of one side is almost zero.
+    """
+    level = margining.ber_level_contour
+    if level is None:
+        level = (margining.caps["ber_level_contour"] or [0])[0]
+    request = level << 5 | (margining.test == "time") << 3 | (7 if lane == "all" else int(lane))
+    return len(margins) > 1 and all(
+        round(m.value * steps / limit) == (request >> 8 if m.margin in ("low", "left") else request) & 0x7f
+        for m in margins
+    )
+
+
+def run_hardware(margining, lane, steps, limit):
+    """Returns margins of the lane, or both of them if it is all."""
+    for _ in range(HARDWARE_TRIES):
+        margins = [m for m in margining.run().margins if lane in ("all", str(m.lane))]
+        if not any(is_request([m for m in margins if m.lane == n], margining, lane, steps, limit)
+                   for n in {m.lane for m in margins}):
+            return margins
+    raise ValueError("the results are not real, the receiver returns what was written there")
+
+
 def run_margining(device, command):
     """Runs margining of all the lanes that are in use, in hardware if it is supported."""
     adapter = device.adapter(command["adapter"])
@@ -226,15 +252,16 @@ def run_margining(device, command):
         lanes = ["all"]
     margining.mode = "hardware"
     margining.test = command["test"]
-    limit = (margining.caps["time"]["max_offset"] if command["test"] == "time"
-             else margining.caps["max_voltage_offset"])
+    if command["test"] == "time":
+        steps, limit = margining.caps["time"]["steps"], margining.caps["time"]["max_offset"]
+    else:
+        steps, limit = margining.caps["voltage_steps"], margining.caps["max_voltage_offset"]
     more = {"limit": limit, "speed": speed, "ber": error_ratio(margining)}
     margins = []
     for lane in lanes:
         margining.lanes = lane
-        for m in margining.run().margins:
-            if lane in ("all", str(m.lane)):
-                margins.append({**{k: getattr(m, k) for k in MARGIN if k not in more}, **more})
+        for m in run_hardware(margining, lane, steps, limit):
+            margins.append({**{k: getattr(m, k) for k in MARGIN if k not in more}, **more})
     return margins
 
 
