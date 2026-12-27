@@ -562,7 +562,7 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   show("Working…");
   if (current.margining) current.command.test = $("change-kind").value;
   $("change-margins").replaceChildren();
-  let again = false;
+  let again = false, close = false;
   try {
     const response = await fetch("/api/change", {
       method: "POST",
@@ -577,6 +577,8 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
       sessionStorage.setItem("change-password", password);
       if (response.status === 200) {
         const result = await response.json();
+        // The margins are there to be read
+        close = result.done && !current.margining;
         show(result.done ? "Done" : `Failed: ${result.message}`, !result.done);
         if (result.margins.length) {
           table("change-margins", ["Lane", "Side", "Margin"], result.margins.map(m => ({
@@ -593,7 +595,9 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   }
   $("change-cancel").disabled = false;
   $("change-ok").disabled = false;
-  if (current.margining && !again) {
+  if (close) {
+    $("change").close();
+  } else if (current.margining && !again) {
     $("change-ok").textContent = "Run again";
     $("change-login").hidden = true;
     $("change-cancel").textContent = "Close";
