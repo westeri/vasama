@@ -754,8 +754,16 @@ function mark(what, element) {
   if (!parts.has(what)) parts.set(what, []);
   parts.get(what).push(element);
 }
+// How to select each of them again after the page is loaded again, and the one that is selected.
+const openers = new Map();
+let opened = null;
+function openable(key, run) {
+  const open = () => { run(); opened = key; };
+  openers.set(key, open);
+  return open;
+}
 function select(what, heading, rows, trace, actions = [], adapters = [], host = null) {
-  openedNode = null;
+  opened = null;
   document.querySelectorAll(".selected, .traced").forEach(e => e.classList.remove("selected", "traced"));
   (parts.get(what) || []).forEach(e => e.classList.add("selected"));
   svg.classList.toggle("tracing", !!trace);
@@ -1796,6 +1804,7 @@ function selectHost(name, time = null) {
       ["Problems", h.errors.join("; ")],
       ["State", past !== null && !h.state ? "not saved" : null],
     ], null, stateActions(h));
+    opened = `host ${name}`;
   }
   registersOf(null);
   logOf([name], time);
@@ -1803,7 +1812,7 @@ function selectHost(name, time = null) {
 for (const h of hosts) {
   const group = add(svg, "g", { class: "hostbox" });
   mark(`host ${h.name}`, group);
-  interactive(group, `Host ${h.name}`, () => [h.name, `kernel ${h.kernel}`], () => selectHost(h.name));
+  interactive(group, `Host ${h.name}`, () => [h.name, `kernel ${h.kernel}`], openable(`host ${h.name}`, () => selectHost(h.name)));
   const box = add(group, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
   add(group, "text", { class: "host", x: h.box.x + PAD, y: h.box.y + 27 }, h.name);
   const offset = PAD + 12 + h.name.length * 9;
@@ -1872,8 +1881,9 @@ for (const e of edges) {
   add(g, "path", { class: "link", d: line(e) });
   add(g, "path", { class: "hit", d: line(e) });
   mark(e, g);
+  e.open = openable(`link ${e.host.name} ${linkName(e)}`, () => selectLink(e));
   interactive(g, `Link ${linkName(e)}`, () => [speed(e.node.link), linkName(e), mode(e.node.link)],
-              () => selectLink(e));
+              e.open);
 }
 for (const e of edges) {
   e.tunnels.forEach((t, i) => {
@@ -1919,16 +1929,14 @@ function drawRetimers(place) {
     mark(r, g);
     const id = `${hex(r.vendor_id, 4)}:${hex(r.device_id, 4)}`;
     interactive(g, `Retimer ${r.id}`, () => [`Retimer ${r.index}`, r.vendor || id, r.nvm_version ? `NVM ${r.nvm_version}` : ""],
-      () => { select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
+      openable(`retimer ${place.host.name} ${r.id}`, () => { select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
         ["Port", portName(place.node.id, r.adapter)],
         ["Index", isOurs(r) ? r.index : `${r.index}, in the cable or at the other end`], ["NVM", r.nvm_version]],
         null, marginAction(place.host, place.node, r.adapter, r.index));
-        registersOf(place.host, place.node, r.adapter, r.index); logOf([place.host.name]); });
+        registersOf(place.host, place.node, r.adapter, r.index); logOf([place.host.name]); }));
   }
 }
 
-const openNode = new Map();
-let openedNode = null;
 for (const [key, p] of index) {
   const n = p.node;
   const adapters = n.adapters.map(a => ({ ...a, run: () => registersOf(p.host, n, a.adapter) }));
@@ -1949,15 +1957,15 @@ for (const [key, p] of index) {
     if (!port.upstream) add(g, "text", { class: "minor", x: x - 9, y: cy + 4, "text-anchor": "end" }, port.adapter);
   }
   mark(key, g);
-  openNode.set(key, () => { select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
+  const open = openable(`router ${key}`, () => { select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
       ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null],
       ...n.ports.filter(laneText).map(p => [`Port ${p.adapter}`, laneText(p)])],
       null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], adapters, p.host);
-    openedNode = key; registersOf(p.host, n); logOf([p.host.name]); });
-  interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`], openNode.get(key));
+    registersOf(p.host, n); logOf([p.host.name]); });
+  interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`], open);
 }
 for (const p of index.values()) drawRetimers(p);
 
@@ -1983,13 +1991,13 @@ function drawDp(place) {
     mark(a, g);
     const use = t ? "in use" : "not in use", plugged = plugText(a);
     interactive(g, `${a.kind} ${n.id} adapter ${a.adapter}, ${plugged || use}`,
-      () => [`${a.kind} ${a.adapter}`, plugged, use], () => {
+      () => [`${a.kind} ${a.adapter}`, plugged, use], openable(`adapter ${host.name} ${n.id} ${a.adapter}`, () => {
         select(a, a.kind, [["Host", host.name], ["Router", `${title(n)} (${n.id})`], ["Adapter", a.adapter],
           ["State", a.state], ["Monitor", !knowsPlug(a) ? null : a.plugged ? "connected" : "not connected"],
           ["Tunnel", t ? `${t.src} to ${t.dst}` : "none"]]);
         registersOf(host, n, a.adapter);
         logOf([host.name]);
-      });
+      }));
   });
 }
 for (const p of index.values()) drawDp(p);
@@ -2113,10 +2121,10 @@ table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
   const d = t.details && typeof t.details === "object" ? t.details : {};
   const mbps = d.allocated !== undefined ? `${d.allocated} Mb/s`
     : d.allocated_up !== undefined ? `↑ ${d.allocated_up} ↓ ${d.allocated_down} Mb/s` : "–";
-  return { what: t, kind: t.kind_, cells: [t.kind, t.host.name, t.src, t.dst, mbps], run: () => selectTunnel(t) };
+  return { what: t, kind: t.kind_, cells: [t.kind, t.host.name, t.src, t.dst, mbps], run: openable(`tunnel ${t.host.name} ${t.kind} ${t.src} ${t.dst}`, () => selectTunnel(t)) };
 }), "No tunnels");
 table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
-  what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: () => selectLink(e),
+  what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: e.open,
 })), "Nothing is connected");
 
 const hostsOf = e => e.host ? [e.host] : [];  // Notes can be about all of them
@@ -2679,7 +2687,7 @@ if (hasRegisters) {
     addEventListener("pagehide", () => {
       try {
         sessionStorage.setItem("registers", JSON.stringify({
-          node: openedNode, place: regPlace, kept: regKept, compare: regCompare, show: $("reg-show").value,
+          place: regPlace, kept: regKept, compare: regCompare, show: $("reg-show").value,
           text: $("reg-text").value, id: regRead && regRead.id,
           latest: past !== null || $("reg-time").selectedIndex === 0, top: $("registers").scrollTop }));
       } catch { }
@@ -2691,8 +2699,6 @@ function restoreRegisters() {
   try {
     const saved = JSON.parse(sessionStorage.getItem("registers"));
     if (!saved || !live) return;
-    const time = logTime;
-    if (saved.node && openNode.has(saved.node)) { openNode.get(saved.node)(); logTime = time; }
     regKept = saved.kept;
     regCompare = saved.compare;
     $("reg-show").value = saved.show;
@@ -2707,6 +2713,15 @@ function restoreRegisters() {
     if (sessionStorage.getItem("tab") === "registers") {
       return () => showRegisters({ id: saved.latest ? null : saved.id, read: false }).then(() => { $("registers").scrollTop = saved.top; });
     }
+  } catch { }
+}
+if (live) {
+  addEventListener("pagehide", () => { try { sessionStorage.setItem("opened", opened || ""); } catch { } });
+  try {
+    const key = sessionStorage.getItem("opened"), time = logTime;
+    if (openers.has(key)) { openers.get(key)(); logTime = time; }
+    // It can come back, for example after a reset.
+    else if (key) opened = key;
   } catch { }
 }
 const showSaved = restoreRegisters();
@@ -3043,8 +3058,7 @@ async function closeGaps() {
   const last = Math.max(...[...ghosts.values()].map(g => g.time));
   await new Promise(done => setTimeout(done, last + SHOWN_TIME - Date.now() + 50));
   while (busy || reading) await new Promise(done => setTimeout(done, 200));
-  // What was selected would be lost. The next update does this too.
-  if (!document.querySelector("svg .selected")) location.reload();
+  location.reload();
 }
 if (ghosts.size) closeGaps();
 
