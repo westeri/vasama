@@ -1375,6 +1375,8 @@ async function showLink(action, receivers = action.receivers) {
 }
 function drawLink(error = "") {
   const box = $("change-margins");
+  // One chart in the wide dialog would be drawn much bigger.
+  $("change").classList.toggle("whole", linkTests().length > 1);
   box.replaceChildren();
   if (error) { add(box, "p", {}, error); return; }
   const tests = add(box, "div", { class: "tests" });
