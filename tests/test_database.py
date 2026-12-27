@@ -1,6 +1,7 @@
 """Database and kernel log."""
 
 import contextlib
+import io
 import json
 import os
 import pathlib
@@ -46,6 +47,37 @@ class Database(unittest.TestCase):
             self.assertEqual(self.database.events(10), [event])
             self.assertEqual(self.database.changes(), [{**change, "margins": []}])
         self.assertTrue(pathlib.Path(f"{events}.old").exists())
+
+    def test_reset(self):
+        path, old = self.directory / "vasama.db", self.directory / "history.jsonl.old"
+        kept = self.directory / "agents.json"
+        self.database.add_events(1, "a", [("added", "x", "")])
+        for p in (old, kept):
+            p.write_text("{}")
+
+        def reset(yes=True, answer=""):
+            with unittest.mock.patch("builtins.input", side_effect=[answer]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                collector.reset(types.SimpleNamespace(directory=self.directory, yes=yes))
+
+        with self.assertRaisesRegex(SystemExit, "in use"):
+            reset()
+        self.assertEqual(len(self.database.events(10)), 1)
+        self.database.close()
+        for answer in ("", "n", EOFError):
+            with self.assertRaisesRegex(SystemExit, "Nothing"):
+                reset(False, answer)
+        self.assertTrue(path.exists() and old.exists())
+        reset(False, "y")
+        self.assertEqual(list(self.directory.iterdir()), [kept])
+        reset()  # Nothing there
+
+        path.write_bytes(b"broken" * 1000)
+        reset()
+        self.assertFalse(path.exists())
+        new = database.Database(path)
+        self.addCleanup(new.close)
+        self.assertEqual(new.events(10), [])
 
     def test_version(self):
         self.database.connection.execute("PRAGMA user_version = 99")

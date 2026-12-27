@@ -63,6 +63,8 @@ class Store:
         self.password = self.directory / "password"
         self.change_password = self.directory / "change-password"
         self.database = self.directory / "vasama.db"
+        self.events = self.directory / "history.jsonl"  # Moved to the database
+        self.changes = self.directory / "changes.jsonl"
         self.image_secret = self.directory / "image-secret"
         self.agents = self.directory / "agents.json"
         self.pending = self.directory / "pending.json"
@@ -115,8 +117,7 @@ class Collector:
         self.saved = {}  # ID and contents of the last ones in the database
         self.database = database.Database(store.database)
         # Earlier versions used these.
-        self.database.import_files(store.directory / "history.jsonl",
-                                   store.directory / "changes.jsonl")
+        self.database.import_files(store.events, store.changes)
         self.seen = {}
         self.pending = {}
         self.agents = {}
@@ -882,6 +883,34 @@ def run(args):
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+
+
+def reset(args):
+    store = Store(args.directory)
+    # The earlier versions had these in files.
+    old = [p for name in (store.events, store.changes) for p in (name, name.with_name(name.name + ".old"))]
+    if not any(p.exists() for p in (store.database, *old)):
+        print("There is nothing to remove")
+        return
+    if not args.yes:
+        print(f"This removes everything collected to {store.database}:\n"
+              "history, margins and other changes, kernel logs, registers and traces.\n"
+              "The certificate, passwords and approved agents are kept.")
+        try:
+            answer = input("Remove? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            sys.exit("Nothing was removed")
+    try:
+        database.remove(store.database)
+        for path in old:
+            path.unlink(missing_ok=True)
+    except BlockingIOError:
+        sys.exit("Error: the database is in use, stop the collector first")
+    except (OSError, sqlite3.Error) as err:
+        sys.exit(f"Error: {err}")
+    print("Removed, the collector creates a new one when it is started")
 
 
 def agents(args):

@@ -83,6 +83,23 @@ def read_lines(path):
     return lines
 
 
+def remove(path):
+    """Removes the database. Raises BlockingIOError if somebody is using it."""
+    path = pathlib.Path(path)
+    if path.exists():
+        with contextlib.closing(sqlite3.connect(path, timeout=1)) as db:
+            try:
+                # Not possible if there is anyone else, even if they are not doing anything.
+                db.execute("PRAGMA journal_mode = DELETE")
+            except sqlite3.OperationalError as err:
+                raise BlockingIOError(f"{path}: {err}") from None
+            except sqlite3.DatabaseError:
+                pass  # Broken, this is one way to get rid of it
+            path.unlink()
+    for suffix in ("-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+
 class Database:
     def __init__(self, path):
         self.path = pathlib.Path(path)

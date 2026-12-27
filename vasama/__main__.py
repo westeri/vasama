@@ -85,6 +85,10 @@ def add_collector(commands):
     command.add_argument("-p", "--port", type=int, default=8443)
     command.set_defaults(run=collector("run"))
 
+    command = commands.add_parser("reset", help="remove everything that has been collected")
+    command.add_argument("-y", "--yes", action="store_true", help="do not ask")
+    command.set_defaults(run=collector("reset"))
+
     command = commands.add_parser("agents", help="list approved and waiting agents")
     command.set_defaults(run=collector("agents"))
 

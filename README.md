@@ -65,6 +65,8 @@ everything was after it, or give any other time. The kernel log starts from the 
 time then, and Log on the line opens it directly.
 
 These are kept in `~/.local/share/vasama/vasama.db`, that is a SQLite database.
+To start from scratch stop the collector and run `make reset`. The certificate,
+passwords and approved agents are kept.
 
 DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor
 is connected, and all of them are blue when a tunnel uses them. If a monitor is

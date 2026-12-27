@@ -14,6 +14,9 @@ WRITES ?=
 run:
 	@$(PYTHON) -B -m vasama collector run
 
+reset:
+	@$(PYTHON) -B -m vasama collector reset
+
 trust:
 	@$(PYTHON) -B -m vasama collector trust
 
@@ -34,4 +37,4 @@ uninstall:
 test:
 	$(PYTHON) -B -m unittest discover -s tests -t .
 
-.PHONY: run trust untrust install uninstall test
+.PHONY: run reset trust untrust install uninstall test
