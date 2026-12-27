@@ -30,7 +30,7 @@ def host(uuid=HOST_UUID, **values):
             "id": "0-0", "kind": "router", "domain": 0, "route": 0, "uuid": uuid,
             "vendor_id": 1, "device_id": 1, "vendor": None, "name": None, "generation": 4,
             "usb4_version": None, "nvm_version": None, "authorized": None, "link": None,
-            "ports": [], "parent": None, "parent_adapter": None, "retimers": [],
+            "ports": [], "adapters": [], "parent": None, "parent_adapter": None, "retimers": [],
         }],
         **values,
     }

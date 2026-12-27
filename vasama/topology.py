@@ -48,6 +48,44 @@ def ports(router):
     ]
 
 
+def adapter_kind(adapter):
+    if adapter.is_lane0:
+        kind = "Lane 0"
+    elif adapter.is_lane1:
+        kind = "Lane 1"
+    elif adapter.is_protocol:
+        kind = adapter.kind
+    else:
+        return None  # Not implemented
+    return f"{kind} (upstream)" if adapter.is_upstream else kind
+
+
+def adapter_state(adapter):
+    """Returns the same state as tbadapters."""
+    if adapter.state == "Enabled":
+        for kind, register, field in (
+            ("PCIe", "ADP_PCIE_CS_0", "LTSSM"), ("USB", "ADP_USB3_GX_CS_4", "PLS")
+        ):
+            if adapter.kind.startswith(kind):
+                try:
+                    state = adapter.register(register).value_name(field)
+                except KeyError:
+                    state = None
+                if state:
+                    return state.removesuffix(" state")
+    return adapter.state
+
+
+def adapters(router):
+    found = []
+    for adapter in router.adapters:
+        kind = adapter_kind(adapter)
+        found.append({
+            "adapter": adapter.number, "kind": kind, "state": adapter_state(adapter) if kind else None,
+        })
+    return found
+
+
 def node(device):
     data = {
         "id": device.kernel_name,
@@ -65,6 +103,7 @@ def node(device):
         "authorized": device.authorized,
         "link": link(device),
         "ports": [],
+        "adapters": [],
         "parent": None,
         "parent_adapter": parent_adapter(device),
         "retimers": [],
@@ -161,6 +200,7 @@ def host(name, state):
         if device.is_router:
             try:
                 nodes[-1]["ports"] = ports(device)
+                nodes[-1]["adapters"] = adapters(device)
             except OSError as err:
                 # The rest does not need the registers.
                 errors.append(f"{device.kernel_name}: {err}")
@@ -196,6 +236,7 @@ def quick_host(devices, previous):
         old = known.get((n["id"], n["uuid"]))
         if old:
             n["ports"] = old["ports"]
+            n["adapters"] = old["adapters"]
     # Same name is not enough, it can be another device now.
     same = {n["id"] for n in nodes if (n["id"], n["uuid"]) in known}
 

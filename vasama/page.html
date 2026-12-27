@@ -13,7 +13,7 @@
   --page: #e9f1fa; --surface: #ffffff; --ink: #10233a; --ink-2: #51667f;
   --line: #dae6f2; --link: #a9bfd6; --focus: #0063b8; --hover: #eef5fc;
   --dp: #257de0; --pcie: #f47230; --usb3: #00b894; --dma: #10233a;
-  --bad: #c93233; --brand: linear-gradient(90deg, #071c33, #14507f);
+  --bad: #c93233; --good: #00805f; --busy: #966300; --off: #6b84a0; --brand: linear-gradient(90deg, #071c33, #14507f);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -21,7 +21,7 @@
     --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --ink-2: #93abc5;
     --line: #1d3650; --link: #35557a; --focus: #62b0f5; --hover: #142b45;
     --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #e6eff9;
-    --bad: #f07a7b; --brand: linear-gradient(90deg, #0a2138, #11436b);
+    --bad: #f07a7b; --good: #2fcca8; --busy: #f0b43c; --off: #6b84a0; --brand: linear-gradient(90deg, #0a2138, #11436b);
   }
 }
 :root[data-theme="dark"] {
@@ -29,7 +29,7 @@
   --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --ink-2: #93abc5;
   --line: #1d3650; --link: #35557a; --focus: #62b0f5; --hover: #142b45;
   --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #e6eff9;
-  --bad: #f07a7b; --brand: linear-gradient(90deg, #0a2138, #11436b);
+  --bad: #f07a7b; --good: #2fcca8; --busy: #f0b43c; --off: #6b84a0; --brand: linear-gradient(90deg, #0a2138, #11436b);
 }
 * { box-sizing: border-box; scrollbar-color: var(--link) var(--surface); }
 body { margin: 0; background: var(--page); color: var(--ink);
@@ -65,6 +65,7 @@ svg text.host { font-weight: 600; font-size: 15px; }
 svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; font-size: 11px; }
 .box { fill: var(--surface); stroke: var(--link); stroke-width: 1; }
 .xdomain .box { stroke-dasharray: 4 3; }
+.device { fill: var(--surface); stroke: var(--link); }
 .group { fill: var(--hover); stroke: var(--line); }
 .link { fill: none; stroke: var(--link); stroke-width: 6; stroke-linejoin: round; }
 .hit { fill: none; stroke: transparent; stroke-width: 24; }
@@ -86,6 +87,15 @@ tr[tabindex]:hover td, tr[tabindex]:focus-visible td, tr.selected td { backgroun
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; margin: 0; }
 dt { color: var(--ink-2); }
 dd { margin: 0; overflow-wrap: anywhere; }
+.adapters { margin-top: 14px; font-size: 13px; }
+.adapters td { padding: 2px 8px 2px 0; }
+.adapters td:first-child { text-align: right; color: var(--ink-2); }
+.adapters .dot::before { content: "●"; margin-right: 5px; }
+.adapters .active, .adapters .low { color: var(--good); }
+.adapters .dot.low::before { content: "◐"; }
+.adapters .training { color: var(--busy); }
+.adapters .disabled, .adapters .none { color: var(--off); }
+.adapters .inactive { color: var(--bad); }
 .scroll { overflow-x: auto; }
 .history { max-height: 360px; overflow-y: auto; }
 .history th { position: sticky; top: 0; background: var(--surface); }
@@ -178,7 +188,8 @@ const usb4 = n => n.kind === "xdomain" ? "other host"
 const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
 
 // Layout: one column for each level, one row for each leaf.
-const W = 190, H = 72, COL = 340, ROW = 104, PAD = 14, HEAD = 44;
+const W = 190, H = 72, COL = 375, ROW = 108, PAD = 14, HEAD = 50;
+const SIDE = 34;  // Room for the retimers of a device next to the router
 const index = new Map(), edges = [], tunnels = [];
 let width = 0, y = 16;
 const between = lab.connections.filter(c => c.length === 2).map(ends => ends.map(e => {
@@ -207,7 +218,7 @@ for (const host of hosts) {
   };
   // Show the ones whose parent is missing too.
   shown.filter(n => !shown.some(p => p.id === n.parent)).forEach(n => place(n, 0));
-  host.box = { x: 16, y: top, w: PAD * 2 + depth * COL + W, h: HEAD + row * ROW - (ROW - H) + PAD };
+  host.box = { x: 16, y: top, w: PAD * 2 + depth * COL + W + SIDE, h: HEAD + row * ROW - (ROW - H) + PAD };
   width = Math.max(width, host.box.x + host.box.w);
   y = top + host.box.h + GAP;
 
@@ -301,6 +312,21 @@ function line(e, d = 0) {
   }).join("L");
 }
 
+// The retimers next to the port are part of the device. A device has at most two of them for each
+// port, the rest are in the cable or at the other end.
+const isOurs = r => r.index <= 2;
+function isUpstream(place, r) {
+  const port = place.node.ports.find(p => p.adapter === r.adapter);
+  // If the ports could not be read, it is the upstream one if nothing is connected behind it.
+  return port ? port.upstream : place.node.parent !== null &&
+    !place.host.nodes.some(n => n.parent === place.node.id && n.parent_adapter === r.adapter);
+}
+// Returns how far the device goes from the router on the given side.
+function deviceSide(place, upstream) {
+  const own = place.node.retimers.filter(r => isOurs(r) && isUpstream(place, r) === upstream && !atOtherEnd(place, r));
+  return own.length ? 14 * Math.max(...own.map(r => r.index)) + 12 : 0;
+}
+
 const svg = add($("map"), "svg", { width: width + 10, height: y, viewBox: `0 0 ${width + 10} ${y}`,
                                    role: "group", "aria-label": "Topology" });
 
@@ -334,7 +360,7 @@ function mark(what, element) {
   if (!parts.has(what)) parts.set(what, []);
   parts.get(what).push(element);
 }
-function select(what, heading, rows, trace, actions = []) {
+function select(what, heading, rows, trace, actions = [], adapters = []) {
   document.querySelectorAll(".selected, .traced").forEach(e => e.classList.remove("selected", "traced"));
   (parts.get(what) || []).forEach(e => e.classList.add("selected"));
   svg.classList.toggle("tracing", !!trace);
@@ -351,6 +377,28 @@ function select(what, heading, rows, trace, actions = []) {
   }
   const buttons = add(box, "div", { class: "actions" });
   for (const a of actions) add(buttons, "button", { type: "button" }, a.label).addEventListener("click", () => change(a));
+  if (adapters.length) showAdapters(box, adapters);
+}
+
+// The same colors as in tbman.
+const STATES = {
+  active: ["CL0", "L0", "U0", "Enabled"],
+  low: ["CL0s Tx", "CL0s Rx", "CL1", "CL2", "L1", "L2", "U2", "U3"],
+  disabled: ["Disabled", "Hot Reset", "Unknown"],
+  inactive: ["CLd"],
+};
+const stateClass = state => Object.keys(STATES).find(k => STATES[k].includes(state)) || "training";
+function showAdapters(box, adapters) {
+  const t = add(box, "table", { class: "adapters" });
+  const head = add(add(t, "thead"), "tr");
+  for (const c of ["", "Adapter", "State"]) add(head, "th", { scope: "col" }, c);
+  const body = add(t, "tbody");
+  for (const a of adapters) {
+    const tr = add(body, "tr");
+    add(tr, "td", { class: "num" }, a.adapter);
+    add(tr, "td", { class: a.kind ? "" : "none" }, a.kind || "Not implemented");
+    add(tr, "td", { class: a.state ? `num dot ${stateClass(a.state)}` : "" }, a.state || "");
+  }
 }
 
 // Changes are possible only if the agent of the host allows them.
@@ -450,6 +498,14 @@ for (const h of hosts) {
   if (problems) add(text, "title", {}, h.errors.join("\n"));
 }
 
+for (const p of index.values()) {
+  const left = deviceSide(p, true), right = deviceSide(p, false);
+  p.left = left || (right ? 8 : 0);
+  if (!p.left) continue;
+  add(svg, "rect", { class: "device", x: p.x - p.left, y: p.y - 8,
+                     width: W + p.left + (right || 8), height: H + 16, rx: 10 });
+}
+
 const portName = (id, adapter) => `${id} port ${adapter}`;
 const linkName = e => `${e.other ? `${e.host.name} ` : ""}${portName(e.from.split("/")[1], e.node.parent_adapter)} – ` +
   (e.other ? `${e.to.split("/")[0]} ${portName(e.other.parent, e.other.parent_adapter)}` : e.node.id);
@@ -481,7 +537,7 @@ for (const e of edges) {
   // down, the text must be above the first part too.
   const step = e.y2 - e.y1;
   const at = e.other ? { x: Math.max(e.mid, e.mid2) + 12, y: e.gap + 4, anchor: "start" }
-                     : { x: e.x2 - 6, y: (step > 0 && step < 26 ? e.y1 : e.y2) - 9, anchor: "end" };
+                     : { x: e.x2 - 6 - index.get(e.to).left, y: (step > 0 && step < 26 ? e.y1 : e.y2) - 9, anchor: "end" };
   add(svg, "text", { class: "label", x: at.x, y: at.y, "text-anchor": at.anchor }, speed(e.node.link));
 }
 
@@ -504,10 +560,7 @@ function atOtherEnd(place, r) {
 function drawRetimers(place) {
   for (const r of place.node.retimers) {
     if (atOtherEnd(place, r)) continue;
-    const port = place.node.ports.find(p => p.adapter === r.adapter);
-    // If the ports could not be read, it is the upstream one if nothing is connected behind it.
-    const up = port ? port.upstream : place.node.parent !== null &&
-      !place.host.nodes.some(n => n.parent === place.node.id && n.parent_adapter === r.adapter);
+    const up = isUpstream(place, r);
     const x = up ? place.x - 14 * r.index : place.x + W + 14 * r.index;
     const cy = up ? place.y + H / 2 : portY(place, r.adapter);
     const g = add(svg, "g", { class: "retimer" });
@@ -517,7 +570,8 @@ function drawRetimers(place) {
     const id = `${hex(r.vendor_id, 4)}:${hex(r.device_id, 4)}`;
     interactive(g, `Retimer ${r.id}`, () => [`Retimer ${r.index}`, r.vendor || id, r.nvm_version ? `NVM ${r.nvm_version}` : ""],
       () => select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
-        ["Port", portName(place.node.id, r.adapter)], ["Index", r.index], ["NVM", r.nvm_version]]));
+        ["Port", portName(place.node.id, r.adapter)],
+        ["Index", isOurs(r) ? r.index : `${r.index}, in the cable or at the other end`], ["NVM", r.nvm_version]]));
   }
 }
 
@@ -539,14 +593,13 @@ for (const [key, p] of index) {
     if (!port.upstream) add(g, "text", { class: "minor", x: x - 9, y: cy + 4, "text-anchor": "end" }, port.adapter);
   }
   mark(key, g);
-  const ports = n.ports.map(q => `${q.adapter}${q.upstream ? " (upstream)" : ""}: ${q.state}`).join(", ");
   interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`],
     () => select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
-      ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null], ["Ports", ports]],
-      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)]));
+      ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null]],
+      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], n.adapters));
 }
 for (const p of index.values()) drawRetimers(p);
 

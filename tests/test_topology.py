@@ -4,6 +4,7 @@ import gzip
 import json
 import pathlib
 import tempfile
+import types
 import unittest
 
 import tbtools
@@ -111,6 +112,28 @@ class Topology(unittest.TestCase):
         # The last one was replaced with another device.
         self.assertEqual([n["ports"] for n in host["nodes"]], [[port], [port], []])
         self.assertEqual([t["dst"] for t in host["tunnels"]], ["0-1:9"])
+
+    def test_adapters(self):
+        def adapter(number, kind, state, names=None, **values):
+            def register(name):
+                return types.SimpleNamespace(value_name=(names or {})[name].get)
+            flags = dict.fromkeys(("is_lane0", "is_lane1", "is_protocol", "is_upstream"), False)
+            return types.SimpleNamespace(number=number, kind=kind, state=state, register=register,
+                                         **{**flags, **values})
+
+        ltssm = {"ADP_PCIE_CS_0": {"LTSSM": "L1 state"}}
+        router = types.SimpleNamespace(adapters=[
+            adapter(1, "Lane", "CL0", is_lane0=True, is_upstream=True),
+            adapter(2, "Lane", "CLd", is_lane1=True),
+            adapter(3, "Inactive", "Unknown"),
+            adapter(4, "PCIe Down", "Enabled", ltssm, is_protocol=True),
+            adapter(5, "PCIe Down", "Disabled", ltssm, is_protocol=True),
+            adapter(6, "USB 3 Down", "Enabled", is_protocol=True),
+        ])
+        self.assertEqual([tuple(a.values()) for a in topology.adapters(router)], [
+            (1, "Lane 0 (upstream)", "CL0"), (2, "Lane 1", "CLd"), (3, None, None),
+            (4, "PCIe Down", "L1"), (5, "PCIe Down", "Disabled"), (6, "USB 3 Down", "Enabled"),
+        ])
 
     def test_compressed(self):
         contents = state(device("0-0", "device", 0)).to_json().encode()

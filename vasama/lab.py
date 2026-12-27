@@ -3,7 +3,7 @@
 This does not need tbtools so it can be used on a system without it.
 """
 
-VERSION = 1
+VERSION = 2
 
 # What a host sends. The page depends on these so check them before use. None as a type means that
 # anything goes, and a tuple is a list of alternatives.
@@ -11,6 +11,7 @@ OPTIONAL_STR = (str, type(None))
 OPTIONAL_INT = (int, type(None))
 LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": None, "tx_lanes": None}
 PORT = {"adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT}
+ADAPTER = {"adapter": int, "kind": OPTIONAL_STR, "state": OPTIONAL_STR}
 RETIMER = {
     "id": str, "adapter": int, "index": int, "vendor_id": int, "device_id": int,
     "vendor": OPTIONAL_STR, "nvm_version": OPTIONAL_STR,
@@ -19,7 +20,7 @@ NODE = {
     "id": str, "kind": str, "domain": int, "route": int, "uuid": OPTIONAL_STR,
     "vendor_id": int, "device_id": int, "vendor": OPTIONAL_STR, "name": OPTIONAL_STR,
     "generation": None, "usb4_version": None, "nvm_version": OPTIONAL_STR, "authorized": None,
-    "link": (LINK, type(None)), "ports": [PORT], "parent": OPTIONAL_STR,
+    "link": (LINK, type(None)), "ports": [PORT], "adapters": [ADAPTER], "parent": OPTIONAL_STR,
     "parent_adapter": OPTIONAL_INT, "retimers": [RETIMER],
 }
 HOP = {"router": str, "in_adapter": int, "in_hop": int, "out_adapter": int, "out_hop": int}
