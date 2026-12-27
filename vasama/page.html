@@ -3,53 +3,69 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:">
 <title>vasama</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23134a7a'/><path d='M4 28 21 11' stroke='%23e6eff9' stroke-width='3' stroke-linecap='round'/><path d='M29 3 14 9l5 4 4 5z' fill='%23f2a600'/><path d='M9 23H3M9 23v6' stroke='%23e6eff9' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 <style>
+/* These are the same as in tbtools. */
 :root {
   color-scheme: light;
-  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
-  --line: #e7e7e7; --link: #b4b4b4; --focus: #191919;
-  --dp: #257de0; --pcie: #f47230; --usb3: #00b894; --dma: #191919;
+  --page: #e9f1fa; --surface: #ffffff; --ink: #10233a; --ink-2: #51667f;
+  --line: #dae6f2; --link: #a9bfd6; --focus: #0063b8; --hover: #eef5fc;
+  --dp: #257de0; --pcie: #f47230; --usb3: #00b894; --dma: #10233a;
+  --bad: #c93233; --brand: linear-gradient(90deg, #071c33, #14507f);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
-    --line: #303030; --link: #5c5c5c; --focus: #efefef;
-    --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #efefef;
+    --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --ink-2: #93abc5;
+    --line: #1d3650; --link: #35557a; --focus: #62b0f5; --hover: #142b45;
+    --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #e6eff9;
+    --bad: #f07a7b; --brand: linear-gradient(90deg, #0a2138, #11436b);
   }
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
-  --line: #303030; --link: #5c5c5c; --focus: #efefef;
-  --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #efefef;
+  --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --ink-2: #93abc5;
+  --line: #1d3650; --link: #35557a; --focus: #62b0f5; --hover: #142b45;
+  --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #e6eff9;
+  --bad: #f07a7b; --brand: linear-gradient(90deg, #0a2138, #11436b);
 }
-* { box-sizing: border-box; }
-body { margin: 0; padding: 20px 24px; background: var(--page); color: var(--ink);
+* { box-sizing: border-box; scrollbar-color: var(--link) var(--surface); }
+body { margin: 0; background: var(--page); color: var(--ink);
        font: 14px/1.45 system-ui, sans-serif; }
-header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin-bottom: 14px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 24px;
+         background: var(--brand); color: #ffffff; }
+header .summary { color: #d3e6f8; }
+header button { margin-left: auto; background: #ffffff1f; border-color: #ffffff66; }
+header button:hover { background: #ffffff33; }
+header :focus-visible { outline-color: #ffffff; }
+.logo { width: 24px; height: 24px; margin-right: -10px; }
 h1 { font-size: 18px; margin: 0; }
 h2 { font-size: 14px; margin: 0 0 8px; }
 .summary { color: var(--ink-2); }
-.kinds { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-left: auto; align-items: center; }
+.kinds { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 10px 16px; }
+.kinds:empty { display: none; }
 .kinds label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line);
          border-radius: 6px; padding: 3px 10px; cursor: pointer; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start;
+       padding: 16px 24px 24px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 @media (max-width: 1000px) { main { grid-template-columns: minmax(0, 1fr); } }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
 .map { overflow-x: auto; padding: 0; }
+.map > svg { display: block; }
 .stack { display: grid; gap: 16px; }
 svg text { fill: var(--ink); font: 12px system-ui, sans-serif; }
 svg text.name { font-weight: 600; font-size: 13px; }
+svg text .bad { fill: var(--bad); }
 svg text.minor { fill: var(--ink-2); font-size: 11px; }
 svg text.host { font-weight: 600; font-size: 15px; }
 svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; font-size: 11px; }
 .box { fill: var(--surface); stroke: var(--link); stroke-width: 1; }
 .xdomain .box { stroke-dasharray: 4 3; }
-.group { fill: var(--page); stroke: var(--line); }
+.group { fill: var(--hover); stroke: var(--line); }
 .link { fill: none; stroke: var(--link); stroke-width: 6; stroke-linejoin: round; }
 .hit { fill: none; stroke: transparent; stroke-width: 24; }
 .port { fill: var(--surface); stroke: var(--link); }
@@ -66,7 +82,7 @@ table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--ink-2); font-weight: 500; }
 td.num, th.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-tr[tabindex]:hover td, tr[tabindex]:focus-visible td, tr.selected td { background: var(--page); }
+tr[tabindex]:hover td, tr[tabindex]:focus-visible td, tr.selected td { background: var(--hover); }
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; margin: 0; }
 dt { color: var(--ink-2); }
 dd { margin: 0; overflow-wrap: anywhere; }
@@ -80,13 +96,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
 </head>
 <body>
 <header>
+  <svg class="logo" viewBox="0 0 32 32" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4 28 21 11M9 23H3M9 23v6" stroke="#e6eff9"/><path d="M29 3 14 9l5 4 4 5z" fill="#f2a600"/>
+  </svg>
   <h1>vasama</h1><span class="summary" id="summary"></span>
-  <div class="kinds" id="kinds"></div>
   <button id="theme" type="button">Theme</button>
 </header>
 <main>
   <div class="stack">
-    <div class="card map" id="map"></div>
+    <div class="card map" id="map"><div class="kinds" id="kinds"></div></div>
     <div class="card"><h2>Tunnels</h2><div class="scroll" id="tunnels"></div></div>
     <div class="card"><h2>Links</h2><div class="scroll" id="links"></div></div>
   </div>
@@ -280,7 +298,8 @@ for (const h of lab.hosts) {
   const offline = h.online === false
     ? ` · ⚠ offline since ${new Date(h.last_seen * 1000).toLocaleString()}` : "";
   const text = add(svg, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
-                   `kernel ${h.kernel}${offline}${problems}`);
+                   `kernel ${h.kernel}`);
+  if (offline || problems) add(text, "tspan", { class: "bad" }, `${offline}${problems}`);
   if (problems) add(text, "title", {}, h.errors.join("\n"));
 }
 
