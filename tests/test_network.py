@@ -115,6 +115,19 @@ class Network(unittest.TestCase):
             with self.assertRaises(ValueError):
                 agent.derive_key(self.store.image_secret, uuid)
 
+    def test_first_run(self):
+        directory = self.directory / "new"
+        args = types.SimpleNamespace(directory=directory, address="127.0.0.1", port=0)
+        with (unittest.mock.patch.object(collector.Server, "serve_forever") as serve,
+              contextlib.redirect_stdout(io.StringIO()),
+              contextlib.redirect_stderr(io.StringIO()) as output):
+            collector.run(args)
+            certificate = (directory / "collector.pem").read_text()
+            collector.run(args)
+        self.assertEqual(serve.call_count, 2)
+        self.assertEqual((directory / "collector.pem").read_text(), certificate)
+        self.assertIn(f"Open https://{collector.own_names()[0]}:0 ", output.getvalue())
+
     def test_install(self):
         output = self.directory / "image"
         args = types.SimpleNamespace(

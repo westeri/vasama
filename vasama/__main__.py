@@ -58,8 +58,9 @@ def add_collector(commands):
     commands = parser.add_subparsers(required=True)
 
     command = commands.add_parser("init", help="create certificate and password")
-    command.add_argument("name", nargs="+", metavar="ADDRESS",
-                         help="name or IP address of this system that the agents and browsers use")
+    command.add_argument("name", nargs="*", metavar="ADDRESS",
+                         help="name or IP address of this system that the agents and browsers use, "
+                              "found out by default")
     command.set_defaults(run=collector.create)
 
     command = commands.add_parser("run", help="run the collector")

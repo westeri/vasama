@@ -4,6 +4,7 @@ Agents identify themselves with a key they have created. Only hash of it is
 kept here, and nothing is accepted from an agent before it is approved.
 """
 
+import argparse
 import base64
 import binascii
 import datetime
@@ -15,6 +16,7 @@ import os
 import pathlib
 import re
 import secrets
+import socket
 import ssl
 import subprocess
 import sys
@@ -493,10 +495,21 @@ class Server(http.server.ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
+def own_names():
+    """Returns address and name of this system."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        # Does not send anything, only selects the address. This one is for documentation.
+        s.connect(("192.0.2.1", 9))
+        address = s.getsockname()[0]
+    name = socket.gethostname()
+    names = [address, "127.0.0.1", "localhost"]
+    return names + [name] if re.fullmatch(r"[\w.-]+", name, flags=re.ASCII) else names
+
+
 def create(args):
     store = Store(args.directory)
     try:
-        store.create(args.name)
+        store.create(args.name or own_names())
     except subprocess.CalledProcessError as err:
         sys.exit(f"Error: {err.stderr.decode(errors='replace')}")
     except (OSError, ValueError) as err:
@@ -506,14 +519,15 @@ def create(args):
 
 def run(args):
     store = Store(args.directory)
+    if not store.certificate.exists():
+        create(argparse.Namespace(directory=args.directory, name=None))
     try:
         server = Server((args.address, args.port), store)
-    except FileNotFoundError:
-        sys.exit("Error: use 'vasama collector init' first")
     except (OSError, ValueError) as err:
         sys.exit(f"Error: {err}")
-    print(f"Listening on port {args.port}, password for the page is in {store.password} "
-          f"and for making changes in {store.change_password}", file=sys.stderr)
+    print(f"Open {certificate_url(store.certificate, args.port)} with a browser\n"
+          f"Password for the page: {store.password}\n"
+          f"Password for changes:  {store.change_password}", file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -552,14 +566,14 @@ def remove(args):
     store.write(store.agents, approved)
 
 
-def certificate_url(certificate):
+def certificate_url(certificate, port=8443):
     """Returns address of the collector, the first one that was given when it was created."""
     output = subprocess.run(
         ["openssl", "x509", "-in", certificate, "-noout", "-ext", "subjectAltName"],
         check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
     ).stdout
-    kind, name = re.search(r"(DNS|IP Address):([^,\s]+)", output).groups()
-    return f"https://[{name}]:8443" if kind != "DNS" and ":" in name else f"https://{name}:8443"
+    name = re.search(r"(?:DNS|IP Address):([^,\s]+)", output)[1]
+    return f"https://{f'[{name}]' if ':' in name else name}:{port}"
 
 
 def install(args):

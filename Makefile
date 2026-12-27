@@ -9,6 +9,9 @@ COLLECTOR ?=
 # Clear this if changes are not allowed on the hosts
 CHANGES ?= 1
 
+run:
+	@$(PYTHON) -B -m vasama collector run
+
 install:
 	@test -d "$(DESTDIR)/etc/init.d" || \
 		{ echo "Error: no $(DESTDIR)/etc/init.d, set DESTDIR" 1>&2; exit 1; }
@@ -22,4 +25,4 @@ uninstall:
 test:
 	$(PYTHON) -B -m unittest discover -s tests -t .
 
-.PHONY: install uninstall test
+.PHONY: run install uninstall test

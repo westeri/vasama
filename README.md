@@ -7,13 +7,18 @@ Needs Python 3.9 or later. The agent and `view` also need the Python module of
 
 ## Live view
 
-The collector runs on one system and shows all the hosts. Creating the
-certificate needs OpenSSL 3.4 or later. Give all the addresses that are used to
-connect to it:
+The collector runs on one system and shows all the hosts:
+
+```
+$ make run
+```
+
+The first time this creates the certificate and the passwords. That needs OpenSSL
+3.4 or later. The certificate is for the current address of the system. If the
+agents or browsers use something else, create it before with all the addresses:
 
 ```
 $ python3 -m vasama collector init 192.168.1.10 lab.example.com
-$ python3 -m vasama collector run
 ```
 
 Copy `~/.local/share/vasama/collector.pem` to each host and run the agent there
