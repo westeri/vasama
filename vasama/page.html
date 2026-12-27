@@ -1469,7 +1469,7 @@ function drawData() {
     if (found.length) add(box, "p", { class: "lower" }, `⚠ ${where}${found.join(", ")}.`);
     for (const p of r.problems) add(box, "p", { class: "lower" }, `⚠ ${where}${p}.`);
   }
-  add(box, "p", {}, "All the data is checked, so the CPU of the host can limit the speed and not the link.");
+  add(box, "p", {}, "The speed is not always from the link. The host controller can be slower than that, and so can the CPU because all the data is checked.");
   if (lanes === 1) add(box, "p", { class: "lower" }, "⚠ The link uses only one lane, so the other one was not tested.");
 }
 

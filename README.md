@@ -171,7 +171,7 @@ By default nothing can be changed from the page. Start the agent with
   Results that are more than the receiver can measure are not real, and are run again
 - Sending data through a link between two hosts, or a loop from the host back to
   itself. This uses USB4STREAM, and needs `CONFIG_USB4_STREAM` on both hosts. All the
-  data is checked, so the CPU can limit the speed
+  data is checked. The CPU or the host controller can limit the speed
 
 Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it
