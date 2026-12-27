@@ -10,7 +10,7 @@
 /* These are the same as in tbtools. */
 :root {
   color-scheme: light;
-  --page: #e9f1fa; --surface: #ffffff; --ink: #10233a; --ink-2: #51667f;
+  --page: #e9f1fa; --surface: #ffffff; --ink: #10233a; --text: #2a3f58; --ink-2: #51667f;
   --line: #dae6f2; --link: #a9bfd6; --focus: #0063b8; --hover: #eef5fc;
   --dp: #257de0; --pcie: #f47230; --usb3: #00b894; --dma: #10233a;
   --bad: #c93233; --good: #00805f; --busy: #966300; --off: #6b84a0; --brand: linear-gradient(90deg, #071c33, #14507f);
@@ -18,7 +18,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --ink-2: #93abc5;
+    --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --text: #bccbdc; --ink-2: #93abc5;
     --line: #1d3650; --link: #35557a; --focus: #62b0f5; --hover: #142b45;
     --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #e6eff9;
     --bad: #f07a7b; --good: #2fcca8; --busy: #f0b43c; --off: #6b84a0; --brand: linear-gradient(90deg, #0a2138, #11436b);
@@ -26,7 +26,7 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --ink-2: #93abc5;
+  --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --text: #bccbdc; --ink-2: #93abc5;
   --line: #1d3650; --link: #35557a; --focus: #62b0f5; --hover: #142b45;
   --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #e6eff9;
   --bad: #f07a7b; --good: #2fcca8; --busy: #f0b43c; --off: #6b84a0; --brand: linear-gradient(90deg, #0a2138, #11436b);
@@ -138,7 +138,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .tabs [hidden], .log-tools[hidden], .log-tools [hidden], .pane[hidden] { display: none; }
 .pane { height: 440px; overflow: auto; position: relative; }
 .pane thead th { position: sticky; top: 0; background: var(--surface); }
-.log { overflow-anchor: none; font: 12px/1.5 ui-monospace, monospace; }
+.log { overflow-anchor: none; font: 12px/1.5 ui-monospace, monospace; color: var(--text); }
 .log div { white-space: pre-wrap; overflow-wrap: anywhere; }
 .log .near { background: var(--hover); outline: 1px solid var(--link); }
 .log .when { color: var(--ink-2); }
@@ -146,13 +146,17 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .log .error { color: var(--bad); }
 #reg-tools { flex-wrap: wrap; align-items: center; }
 #reg-place { margin-right: auto; font-weight: 600; }
-.regs table { font: 12px/1.5 ui-monospace, monospace; }
+.regs table { font: 13px/1.5 ui-monospace, monospace; color: var(--text); }
 .regs th, .regs td { padding: 2px 20px 2px 0; border-bottom: 0; }
 .regs td:nth-child(2) { white-space: nowrap; }
 .regs td:last-child, .regs th:last-child { width: 100%; }
-.regs .reg td { padding-top: 7px; font-weight: 600; }
+.regs .reg td { padding-top: 6px; border-top: 1px solid var(--line); }
+.regs tr.field:has(+ .reg) td, .regs tr.reg:has(+ .reg) td { padding-bottom: 6px; }
+.regs td:first-child { color: var(--ink-2); }
+.regs .reg td:nth-child(2) { color: var(--focus); font-weight: 600; }
+.regs .field td:nth-child(4) { color: var(--good); }
 .regs .field td:nth-child(2) { padding-left: 16px; }
-.regs .zero td { color: var(--ink-2); }
+.regs .zero td, .regs .zero td:nth-child(4) { color: var(--ink-2); }
 .regs .unknown td:nth-child(2) { font-weight: 400; color: var(--ink-2); }
 .regs .changed td { background: var(--hover); }
 .regs .changed td:nth-child(3), .regs .changed .before { color: var(--busy); }
