@@ -1423,6 +1423,21 @@ async function runData(show) {
     if (result.done || !result.message.includes("HopID is in use")) break;
   }
   if (result.done && trainingsLeft) result = await step("open", hops);
+  action.latency = action.latencyProblem = null;
+  if (result.done && trainingsLeft) {
+    show("Measuring latency…");
+    // Before the data, otherwise this would only tell how long the queues are.
+    const found = await step("latency", e => ({ ...hops(e), send: e.i === 0, receive: e.i === 1 || ends.length < 2 }), 3, Date.now());
+    const mine = found.data.find(d => d.host === ends[0].host && d.device === ends[0].device);
+    action.latency = mine && mine.latency;
+    if (!action.latency) action.latencyProblem = found.data.map(d => d.problem).filter(Boolean).join(", ") || found.message || "no result";
+    else try {
+      const response = await fetch(`/api/latency?${new URLSearchParams({ host: ends[0].host, device: ends[0].device, uuid: ends[0].uuid })}`);
+      action.earlier = response.status === 200 ? (await response.json()).slice(1) : [];
+    } catch { action.earlier = []; }
+    // Something is wrong already if this did not work.
+    if (action.latencyProblem) result = { ...found, done: false, message: `Latency could not be measured: ${action.latencyProblem}` };
+  }
   const phases = oneAtATime ? [[0], [1]] : [[0, 1]];
   if (result.done) action.results = ends.map(e => ({ ...e, seconds: 0, received: 0, errors: 0, lost: 0, wrong: 0, rates: [], problems: [] }));
   let past = 0;
@@ -1452,7 +1467,7 @@ async function runData(show) {
   return { again: result.again, done: result.done, margins: [], message: result.done && stopped ? `Stopped after ${past} seconds` : result.message };
 }
 function drawData() {
-  const box = $("change-margins"), { results, ends, lanes } = current;
+  const box = $("change-margins"), { results, ends, lanes, latency } = current;
   box.replaceChildren();
   if (!results.length) return;
   const gb = v => `${(v / 1e9).toFixed(1)}`;
@@ -1468,6 +1483,18 @@ function drawData() {
     const found = [r.errors && `${r.errors} damaged packets`, r.lost && `${r.lost} lost`, r.wrong && `${r.wrong} with wrong data`].filter(Boolean);
     if (found.length) add(box, "p", { class: "lower" }, `⚠ ${where}${found.join(", ")}.`);
     for (const p of r.problems) add(box, "p", { class: "lower" }, `⚠ ${where}${p}.`);
+  }
+  if (latency) {
+    const us = v => `${v.toFixed(v < 100 ? 1 : 0)} µs`, before = current.earlier.map(r => r.typical);
+    add(box, "div", { id: "latency-results" });
+    table("latency-results", ["Round trip", "Typical", "1 % is over", "Worst", "After a pause", "Earlier"], [{
+      cells: [ends[0].name ? `From ${ends[0].name}` : "Through the dongle", us(latency.typical), us(latency.slow), us(latency.worst), us(latency.pause),
+              before.length ? `${us(Math.min(...before))} – ${us(Math.max(...before))}` : "–"],
+    }], "");
+    if (before.length >= 3 && latency.typical > 1.3 * usual(before)) {
+      add(box, "p", { class: "lower" }, `⚠ Latency is clearly higher than before, ${us(latency.typical)} when it is usually ${us(usual(before))}.`);
+    }
+    add(box, "p", {}, "Latency depends mostly on the hosts, such as power saving of the CPU, and not on the cable.");
   }
   add(box, "p", {}, "The speed is not always from the link. The host controller can be slower than that, and so can the CPU because all the data is checked.");
   if (lanes === 1) add(box, "p", { class: "lower" }, "⚠ The link uses only one lane, so the other one was not tested.");

@@ -139,6 +139,22 @@ class Data(unittest.TestCase):
                              [("0-3", "", streams.CHUNK), ("0-501", "", streams.CHUNK)])
             self.assertNotIn("error", streams.describe_data(results).replace("no errors", ""))
 
+    def test_latency(self):
+        a, b = self.pair()
+        os.write(b, streams.HEADER.pack(4, 0, 0).ljust(streams.FRAME))  # From the previous run
+        ends = [end("0-3", receive=False), end("0-501", send=False)]
+        results = streams.run_test({"0-3": a, "0-501": b}, ends, 5, 1, "latency")
+        self.assertTrue(lab.matches(results, [streams.DATA]))
+        self.assertEqual([r["problem"] for r in results], ["", ""])
+        self.assertIsNone(results[1]["latency"])
+        latency = results[0]["latency"]
+        self.assertLessEqual(0, latency["typical"])
+        self.assertLessEqual(latency["typical"], latency["slow"])
+        self.assertLessEqual(latency["slow"], latency["worst"])
+        self.assertIn("round trip", streams.describe_data(results))
+        with unittest.mock.patch.multiple(streams, START_TIME=0.1):
+            self.assertIn("nothing", streams.ping(a, 6, 1)["problem"])
+
     def test_sender_is_stopped(self):
         a, b = self.pair()
         with unittest.mock.patch.multiple(streams, START_TIME=0.2, EXTRA_TIME=2):
@@ -176,7 +192,7 @@ class Reserve(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not open"):
             streams.run(command())
         for opened, works in (([10, 11], True), ([12, 13], False)):
-            with unittest.mock.patch.object(streams, "ask", return_value={"open": {"0-3": opened}}):
+            with unittest.mock.patch.object(streams, "ask", return_value=({"open": {"0-3": opened}}, [])):
                 with contextlib.nullcontext() if works else self.assertRaisesRegex(ValueError, "in use"):
                     streams.run(command("reserve", seconds=0))
 
@@ -199,11 +215,15 @@ class Reserve(unittest.TestCase):
 
         with unittest.mock.patch.object(streams, "open_stream", loop):
             self.assertEqual(streams.run(command("open", seconds=0)), [])
-        self.assertEqual(streams.ask({"step": "status"}), {"open": {"0-3": [10, 11]}})
+        self.assertEqual(streams.ask({"step": "status"}), ({"open": {"0-3": [10, 11]}}, []))
         for _ in range(2):
             result = streams.run(command(run=struct.unpack("<I", os.urandom(4))[0]))[0]
             self.assertEqual([result[k] for k in ("errors", "lost", "wrong", "problem")], [0, 0, 0, ""])
             self.assertGreater(result["received"], 1 << 20)
+        # This one is a loop so it sends back by itself.
+        result = streams.run(command("latency"))[0]
+        self.assertEqual(result["problem"], "")
+        self.assertGreater(result["latency"]["count"], 0)
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
             s.connect(streams.SOCKET)
             pid = struct.unpack("iII", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]

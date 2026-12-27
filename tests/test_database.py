@@ -84,6 +84,16 @@ class Database(unittest.TestCase):
         with self.assertRaises(ValueError):
             database.Database(self.directory / "vasama.db")
 
+    def test_latencies(self):
+        latency = {"count": 5, "typical": 20.5, "slow": 30, "worst": 40, "pause": 80}
+        for i, (host, device, uuid, value) in enumerate((
+                ("a", "0-1", "1", latency), ("a", "0-1", "1", None), ("a", "0-1", "2", latency),
+                ("b", "0-1", "1", latency), ("a", "0-1", "1", {**latency, "typical": 21}))):
+            self.database.add_change(i, host, "me", "done", {"ends": [{"device": device, "uuid": uuid}]}, "", [],
+                                     [{"device": device, "latency": value}])
+        self.assertEqual([(r["time"], r["typical"]) for r in self.database.latencies("a", "0-1", "1")],
+                         [(4, 21), (0, 20.5)])
+
     def test_upgrade(self):
         self.database.add_events(1, "a", [("added", "x", "")])
         drop = ["DROP TABLE topologies;", "DROP TABLE traces;", "DROP TABLE reads;"]

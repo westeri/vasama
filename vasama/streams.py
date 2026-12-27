@@ -25,11 +25,17 @@ import time
 # is the same in both ends, it tells the data apart from what was sent earlier.
 END = {"device": str, "uuid": str, "in_hopid": int, "out_hopid": int, "send": bool, "receive": bool}
 COMMAND = {"operation": str, "step": str, "ends": [END], "seconds": int, "run": int}
-STEPS = ("reserve", "open", "run")
+# In the latency step the end that sends measures it and the one that receives sends back.
+STEPS = ("reserve", "open", "latency", "run")
+# Round trips in microseconds. Slow is what 1 % of them is over, pause is the typical one after nothing
+# was sent for a while.
+LATENCY = {"count": int, "typical": (int, float), "slow": (int, float), "worst": (int, float),
+           "pause": (int, float)}
 # Rates are bits in a second. Lost and wrong are frames, errors are failed reads.
 DATA = {
     "device": str, "sent": int, "received": int, "errors": int, "lost": int, "wrong": int,
     "send_rate": (int, float, type(None)), "rate": (int, float, type(None)), "problem": str,
+    "latency": (LATENCY, type(None)),
 }
 MAX_SECONDS = 15  # The agent has to answer before the collector stops waiting
 IN_USE = "HopID is in use"  # The page tries others
@@ -50,6 +56,9 @@ START_TIME = 8
 IDLE_TIME = 3
 EXTRA_TIME = 9
 MAX_ERRORS = 100
+PAUSE = 0.05
+PAUSES = 20
+WARM_UP = 100  # Both ends have to be running
 
 
 def is_test(command):
@@ -70,14 +79,15 @@ def check(command):
             raise ValueError("invalid UUID")
         if not all(8 <= e[k] < 64 for k in ("in_hopid", "out_hopid")):
             raise ValueError("invalid HopID")
-    if not (1 if command["step"] == "run" else 0) <= command["seconds"] <= MAX_SECONDS:
+    if not (1 if command["step"] in ("run", "latency") else 0) <= command["seconds"] <= MAX_SECONDS:
         raise ValueError("invalid time")
     if not 0 <= command["run"] < 1 << 53:
         raise ValueError("invalid run")
 
 
 def describe(command):
-    what = {"reserve": "Prepare data test", "open": "Open streams", "run": "Send data"}[command["step"]]
+    what = {"reserve": "Prepare data test", "open": "Open streams", "latency": "Measure latency",
+            "run": "Send data"}[command["step"]]
     return f"{what} of {' and '.join(e['device'] for e in command['ends'])}"
 
 
@@ -85,6 +95,10 @@ def describe_data(data):
     """Returns the result in a few words."""
     found = []
     for d in data:
+        if d.get("latency"):
+            found.append(f"{d['device']}: round trip {d['latency']['typical']:.1f} µs, "
+                         f"worst {d['latency']['worst']:.1f} µs")
+            continue
         if d["rate"] is None and not d["problem"]:
             continue
         failed = d["errors"] + d["lost"] + d["wrong"]
@@ -233,6 +247,71 @@ def send(fd, run, seconds):
     return {"sent": sent, "send_rate": round(sent * 8 / took), "problem": ""}
 
 
+def ping(fd, run, seconds):
+    """Measures how long it takes for a frame to go to the other end and back."""
+    # Always full frames, otherwise what comes after a failure would not start from a frame.
+    data, answer = bytearray(FRAME), bytearray(FRAME)
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    number = 0
+
+    def once():
+        nonlocal number
+        HEADER.pack_into(data, 0, run, number, 0)
+        before = time.perf_counter_ns()
+        os.write(fd, data)
+        while True:
+            # Wait only if it takes long, this is one more system call.
+            if number < WARM_UP and not poll.poll(START_TIME * 1000):
+                raise ValueError("nothing came back")
+            if os.readv(fd, [answer]) != FRAME:
+                raise ValueError("the other end was closed")
+            took = time.perf_counter_ns() - before
+            if HEADER.unpack_from(answer) == (run, number, 0):
+                number += 1
+                return took / 1000
+
+    try:
+        for _ in range(WARM_UP):
+            once()
+        pauses = []
+        for _ in range(PAUSES):
+            time.sleep(PAUSE)
+            pauses.append(once())
+        for _ in range(WARM_UP):
+            once()
+        times = []
+        end = time.monotonic() + max(0, seconds - PAUSE * PAUSES)
+        while not times or time.monotonic() < end:
+            times.append(once())
+        HEADER.pack_into(data, 0, run, LAST, 0)
+        os.write(fd, data)
+    except (OSError, ValueError) as err:
+        return {"problem": str(err)}
+    times.sort()
+    pauses.sort()
+    return {"problem": "", "latency": {
+        "count": len(times), "typical": round(times[len(times) // 2], 2),
+        "slow": round(times[len(times) * 99 // 100], 2), "worst": round(times[-1], 2),
+        "pause": round(pauses[len(pauses) // 2], 2)}}
+
+
+def echo(fd, run, seconds):
+    """Sends everything back until the other end tells to stop."""
+    data = bytearray(FRAME)
+    try:
+        while os.readv(fd, [data]) == FRAME:
+            found, number, _ = HEADER.unpack_from(data)
+            if found != run:
+                continue
+            if number == LAST:
+                return {"problem": ""}
+            os.write(fd, data)
+    except OSError as err:
+        return {"problem": str(err)}
+    return {"problem": "the other end was closed"}
+
+
 def start(function, fd, run, seconds):
     """Runs the function in another process. Returns it and where the result comes from."""
     ours, theirs = os.pipe()
@@ -249,17 +328,26 @@ def start(function, fd, run, seconds):
         os._exit(0)
 
 
-def run_test(streams, ends, run, seconds):
+def functions(step, ends):
+    """Returns what needs to be run in the ends, the ones that only wait first."""
+    if step == "latency":
+        # A dongle sends back by itself.
+        return ((echo, [e for e in ends if e["receive"] and not e["send"]]),
+                (ping, [e for e in ends if e["send"]]))
+    return (receive, [e for e in ends if e["receive"]]), (send, [e for e in ends if e["send"]])
+
+
+def run_test(streams, ends, run, seconds, step="run"):
     """Sends and receives at the same time in all the ends that are wanted. Returns the results."""
     results = {e["device"]: {"device": e["device"], "sent": 0, "received": 0, "errors": 0, "lost": 0,
-                             "wrong": 0, "send_rate": None, "rate": None, "problem": ""} for e in ends}
+                             "wrong": 0, "send_rate": None, "rate": None, "problem": "",
+                             "latency": None} for e in ends}
     started = {}
     # The receivers first.
-    for function, key in ((receive, "receive"), (send, "send")):
-        for e in ends:
-            if e[key]:
-                pid, pipe = start(function, streams[e["device"]], run, seconds)
-                started[pipe] = (pid, function, e["device"])
+    for function, wanted in functions(step, ends):
+        for e in wanted:
+            pid, pipe = start(function, streams[e["device"]], run, seconds)
+            started[pipe] = (pid, function, e["device"])
         time.sleep(0.2)
     end = time.monotonic() + seconds + EXTRA_TIME
     while started:
@@ -275,7 +363,7 @@ def run_test(streams, ends, run, seconds):
             result = results[device]
             problem = "; ".join(filter(None, (result["problem"], found.pop("problem"))))
             result.update(found, problem=problem)
-            if function is receive and result["problem"]:
+            if function is not send and result["problem"]:
                 # Nobody reads what the others send.
                 end = min(end, time.monotonic() + 1)
     return list(results.values())
@@ -294,6 +382,8 @@ def hopids(device):
 
 
 class Keeper:
+    """This does not run the tests, so it does not need to be started again when they change."""
+
     def __init__(self, listener):
         self.listener = listener
         self.streams = {}  # Device: file descriptor
@@ -310,18 +400,19 @@ class Keeper:
             self.close(device)
 
     def answer(self, request):
+        """Returns the answer and the streams that go with it."""
         self.close_disconnected()
         if request["step"] == "status":
-            return {"open": {device: hopids(device) for device in self.streams}}
+            return {"open": {device: hopids(device) for device in self.streams}}, []
         if request["step"] == "open":
             # Always in the same order so they get the same rings.
             for e in sorted(request["ends"], key=lambda e: e["device"]):
                 if e["device"] not in self.streams:
                     self.streams[e["device"]] = open_stream(e["device"])
-            return {"data": []}
+            return {}, []
         if any(e["device"] not in self.streams for e in request["ends"]):
             raise ValueError("the stream is not open any more")
-        return {"data": run_test(self.streams, request["ends"], request["run"], request["seconds"])}
+        return {}, [self.streams[e["device"]] for e in request["ends"]]
 
     def serve(self):
         while True:
@@ -334,11 +425,11 @@ class Keeper:
             connection = self.listener.accept()[0]
             with connection:
                 try:
-                    answer = self.answer(json.loads(connection.recv(65536)))
+                    answer, streams = self.answer(json.loads(connection.recv(65536)))
                 except (OSError, LookupError, ValueError) as err:
-                    answer = {"error": str(err)}
+                    answer, streams = {"error": str(err)}, []
                 with contextlib.suppress(OSError):
-                    connection.send(json.dumps(answer).encode())
+                    socket.send_fds(connection, [json.dumps(answer).encode()], streams)
 
 
 def keep_streams():
@@ -372,7 +463,10 @@ def keep_streams():
 
 
 def ask(request, timeout=5):
-    """Asks the process that keeps the streams. Raises ConnectionError if there is none."""
+    """Asks the process that keeps the streams. Raises ConnectionError if there is none.
+
+    Returns the answer and the streams that came with it.
+    """
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
         s.settimeout(timeout)
         try:
@@ -380,13 +474,13 @@ def ask(request, timeout=5):
         except FileNotFoundError:
             raise ConnectionRefusedError from None
         s.send(json.dumps(request).encode())
-        data = s.recv(65536)
+        data, streams = socket.recv_fds(s, 65536, 2)[:2]
     if not data:
         raise ConnectionResetError("the streams were closed")
     answer = json.loads(data)
     if "error" in answer:
         raise ValueError(answer["error"])
-    return answer
+    return answer, streams
 
 
 # Configuration
@@ -428,7 +522,7 @@ def reserve(ends):
             raise ValueError("the other end does not have USB4STREAM")
         time.sleep(0.2)
     try:
-        opened = ask({"step": "status"})["open"]
+        opened = ask({"step": "status"})[0]["open"]
     except ConnectionError:
         opened = {}
     for service, e in zip(found, ends):
@@ -472,4 +566,12 @@ def run(command):
                 ask({"step": "status"})
                 break
             time.sleep(0.05)
-    return ask(command, command["seconds"] + EXTRA_TIME + 5)["data"]
+    streams = ask({"step": "open" if command["step"] == "open" else "get", "ends": ends})[1]
+    if command["step"] == "open":
+        return []
+    try:
+        return run_test(dict(zip((e["device"] for e in ends), streams)), ends, command["run"],
+                        command["seconds"], command["step"])
+    finally:
+        for fd in streams:
+            os.close(fd)

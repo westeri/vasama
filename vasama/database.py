@@ -256,6 +256,21 @@ class Database:
                 break
         return found
 
+    def latencies(self, host, device, uuid, limit=50):
+        """Returns the latest latencies of a link from the given host, the newest first."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT time, command, data FROM changes WHERE host = ? AND action = 'done' "
+                "AND data LIKE '%\"typical\"%' ORDER BY id DESC", (host,)).fetchall()
+        found = []
+        for time, command, data in rows:
+            if any((e["device"], e["uuid"]) == (device, uuid) for e in json.loads(command)["ends"]):
+                found += [{"time": time, **d["latency"]} for d in json.loads(data)
+                          if d["device"] == device and d["latency"]]
+            if len(found) >= limit:
+                break
+        return found
+
     def add_read(self, time, place, registers):
         """Adds registers that were read. Returns ID of it."""
         data = zlib.compress(json.dumps(registers, separators=(",", ":")).encode())
