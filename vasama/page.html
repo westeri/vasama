@@ -278,6 +278,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         border-color: var(--busy); border-left-width: 5px; }
 .past b { margin-right: auto; }
 .past[hidden] { display: none; }
+.past .what { display: block; font-weight: 400; color: var(--ink-2); }
 #split, #side { display: none; }
 @media (min-width: 1101px) {
   main { grid-template-columns: minmax(0, 1fr) 24px var(--side, 440px); column-gap: 0; }
@@ -323,6 +324,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
       <b id="past-text"></b>
       <button type="button" id="past-earlier">Previous change</button>
       <button type="button" id="past-later">Next change</button>
+      <button type="button" id="past-play">Play</button>
       <button type="button" class="main" id="past-now">Back to now</button>
     </div>
     <div class="card map" id="map"><div class="kinds" id="kinds"></div></div>
@@ -641,11 +643,12 @@ let logHosts = [], logTime = null;  // Where to open the log
 const hasSaved = live && typeof lab.saved_since === "number";
 let leaving = false;
 // Shows how it was at the given time, null is now. The log is opened from the same place.
-function goTo(time, names = logHosts) {
+function goTo(time, names = logHosts, replace = false) {
   leaving = true;
   logHosts = names;
   logTime = time;
-  location.href = time === null ? "/" : `/?time=${+time.toFixed(1)}`;
+  const url = time === null ? "/" : `/?time=${+time.toFixed(1)}`;
+  if (replace) location.replace(url); else location.href = url;
 }
 let tab = null;
 function openTab(name) {
@@ -1940,7 +1943,8 @@ function showChanges() {
     if (past === null) sessionStorage.removeItem("shown-past");
   } catch { }
   // Another change can come before the earlier ones have been shown long enough.
-  const recent = list => (list || []).filter(c => now - c.time < SHOWN_TIME);
+  // The history is shown one step at a time.
+  const recent = list => (past === null && list || []).filter(c => now - c.time < SHOWN_TIME);
   const changed = new Map(recent(before && before.changed).map(c => [c.key, c.time]));
   let gone = recent(before && before.gone);
   if (before) {
@@ -2108,14 +2112,51 @@ if (past !== null) {
   $("past").hidden = false;
   $("past-text").textContent = hosts.length ? `This is how it was on ${new Date(past * 1000).toLocaleString()}`
     : `Nothing was saved before ${new Date(past * 1000).toLocaleString()}`;
+  // What happened then. The devices are more interesting than the tunnels through them.
+  const then = lab.history.filter(e => e.time <= past && past - e.time < 1);
+  const main = then.find(e => e.action === "note") || then.filter(e => !e.what.endsWith(" tunnel")).pop() || then[0];
+  if (main) {
+    const what = main.action === "note" ? main.what : `${main.host}: ${main.what} ${main.action}`;
+    add($("past-text"), "span", { class: "what" }, `${what}${then.length > 1 ? ` and ${then.length - 1} more` : ""}`);
+  }
   // The newest is first.
   const times = lab.history.map(e => e.time);
   const before = times.find(t => t < past && t >= lab.saved_since), after = times.filter(t => t > past).pop();
   for (const [id, time] of [["past-earlier", before], ["past-later", after]]) {
     $(id).disabled = time === undefined;
-    $(id).addEventListener("click", () => goTo(time));
+    $(id).addEventListener("click", () => { setPlaying(false); goTo(time); });
   }
-  $("past-now").addEventListener("click", () => goTo(null));
+  $("past-now").addEventListener("click", () => { setPlaying(false); goTo(null); });
+  // Goes through the changes one by one until now. The page is loaded again for each of them.
+  const PLAY_TIME = 3000;
+  let timer = null;
+  const setPlaying = on => {
+    clearTimeout(timer);
+    $("past-play").textContent = on ? "Pause" : "Play";
+    $("past-play").title = on ? "" : "Show all the changes after this one by one";
+    try { on ? sessionStorage.setItem("playing", "1") : sessionStorage.removeItem("playing"); } catch { }
+    if (on) timer = setTimeout(playNext, PLAY_TIME);
+  };
+  const playNext = () => {
+    if (busy) { timer = setTimeout(playNext, 500); return; }
+    // The rest do not change the topology. Many things can happen at the same time.
+    const steps = lab.history.filter(e => e.time > past && ["added", "removed", "changed", "note"].includes(e.action))
+                             .map(e => e.time).reverse();
+    const next = steps.find((t, i) => i === steps.length - 1 || steps[i + 1] - t >= 1);
+    // The back button should not go through all of these.
+    const step = t => goTo(t, logHosts, true);
+    if (next !== undefined) step(next);
+    // The list has at most this many after the current one.
+    else if (times.filter(t => t > past).length >= 100) step(times[0]);
+    else { setPlaying(false); step(null); }
+  };
+  $("past-play").addEventListener("click", () => {
+    if ($("past-play").textContent === "Pause") setPlaying(false);
+    else { setPlaying(true); clearTimeout(timer); playNext(); }
+  });
+  let playing = false;
+  try { playing = sessionStorage.getItem("playing") !== null; } catch { }
+  setPlaying(playing);
 }
 
 for (const kind of [...KINDS, OTHER].filter(k => tunnels.some(t => t.kind_ === k))) {
@@ -2941,6 +2982,7 @@ async function watch() {
     }
   }
 }
+if (past === null) try { sessionStorage.removeItem("playing"); } catch { }
 if (past !== null) {
   const row = document.querySelector("#history .now");
   if (row) row.scrollIntoView({ block: "nearest" });
