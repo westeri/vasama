@@ -1964,13 +1964,26 @@ function showChanges() {
     item(`${e.from}:${e.node.parent_adapter} ${e.to}`, e, [e.host.name, index.get(e.to).host.name], speed(e.node.link),
          { from, to, x1, x2, mid, mid2, dy1, dy2, gap });
   }
+  const tunnelKey = t => `${t.host.name} ${t.kind} ${t.src} ${t.dst}`;
   // These are not known before everything has been read.
-  for (const t of tunnels) if (t.host.complete) item(`${t.host.name} ${t.kind} ${t.src} ${t.dst}`, t, [t.host.name], 0);
+  for (const t of tunnels) if (t.host.complete) item(tunnelKey(t), t, [t.host.name], 0);
+  // The tunnels when everything was read last time, without the ones whose routers have been gone since.
+  const known = {};
+  for (const { name, complete, nodes } of hosts) {
+    const list = complete ? tunnels.filter(t => t.host.name === name).map(t => [tunnelKey(t), t.route])
+      : before?.known?.[name]?.filter(([, route]) => route.every(id => nodes.some(n => n.id === id)));
+    if (list) known[name] = list;
+  }
   const changed = new Map(recent(before && before.changed).map(c => [c.key, c.time]));
   let gone = [...recent(before && before.gone).filter(g => !g.shape.id), ...ghosts.values()];
   if (before) {
     for (const [key, { names, is, what }] of Object.entries(items)) {
-      if (!bothKnow(names) || (tunnels.includes(what) && !before.complete[names[0]])) continue;
+      if (!bothKnow(names)) continue;
+      if (tunnels.includes(what)) {
+        const old = before.known?.[names[0]];
+        if (old && !old.some(([k]) => k === key)) changed.set(key, now);
+        continue;
+      }
       // The adapters are read after the router is there. Only a monitor is news then.
       const was = before.items[key]?.is ?? (isDp(what) ? "false" : undefined);
       if (was !== is) changed.set(key, now);
@@ -2007,7 +2020,7 @@ function showChanges() {
   }
   for (const i of Object.values(items)) delete i.what;
   try {
-    sessionStorage.setItem(shownIn, JSON.stringify({ items, complete, gone, changed: [...changed].map(([key, time]) => ({ key, time })) }));
+    sessionStorage.setItem(shownIn, JSON.stringify({ items, complete, known, gone, changed: [...changed].map(([key, time]) => ({ key, time })) }));
   } catch { }
 }
 if (live) showChanges();
