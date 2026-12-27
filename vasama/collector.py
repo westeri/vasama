@@ -151,7 +151,9 @@ class Collector:
             self.online = online
             self.version += 1
 
-        changeable = {i for i, t in self.polled.items() if online.get(i) and now - t < POLL_TIMEOUT}
+        # They do not wait when they are doing one.
+        changeable = {i for i, t in self.polled.items()
+                      if online.get(i) and (now - t < POLL_TIMEOUT or i in self.requests)}
         if changeable != self.changeable:
             self.changeable = changeable
             self.version += 1
@@ -223,7 +225,7 @@ class Collector:
         return None
 
     def set_result(self, agent, result):
-        if not lab.matches(result, changes.RESULT):
+        if not lab.matches(result, changes.RESULT) or len(result["margins"]) > changes.MAX_MARGINS:
             raise ValueError("unexpected data")
         with self.changed:
             request = self.requests.get(agent)
@@ -231,14 +233,16 @@ class Collector:
                 request["result"] = result
                 self.changed.notify_all()
 
-    def log_change(self, name, action, command, who, message=""):
+    def log_change(self, name, action, command, who, message="", margins=()):
         """Needs the lock."""
         now = time.time()
         what = changes.describe(command)
         with open(self.store.change_log, "a", encoding="utf-8") as f:
             f.write(json.dumps({"time": round(now, 1), "host": name, "who": who, "action": action,
-                                "command": command, "message": message}) + "\n")
-        self.history.add(now, name, [(action, what, message or f"by {who}")])
+                                "command": command, "message": message,
+                                **({"margins": margins} if margins else {})}) + "\n")
+        details = message or changes.describe_margins(margins) or f"by {who}"
+        self.history.add(now, name, [(action, what, details)])
         self.version += 1
         self.changed.notify_all()
 
@@ -266,13 +270,14 @@ class Collector:
                     self.changed.wait(left)
             finally:
                 del self.requests[agent]
+                self.polled[agent] = time.time()
             result = request["result"]
             if not result:
-                result = {"done": False, "message": "no result, it may have been done"
+                result = {"done": False, "margins": [], "message": "no result, it may have been done"
                           if request["started"] else "the host did not answer, nothing was done"}
             self.log_change(name, "done" if result["done"] else "failed", command, who,
-                            result["message"][:200])
-        return {"done": result["done"], "message": result["message"][:200]}
+                            result["message"][:200], result["margins"])
+        return {k: result[k] for k in ("done", "message", "margins")}
 
     def sequence(self):
         return f"{self.instance}-{self.version}"

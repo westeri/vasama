@@ -102,7 +102,7 @@ def main():
                          help="key that identifies this host, created if there is none")
     command.add_argument("--user", default="nobody", help="user that the network process runs as")
     command.add_argument("--allow-changes", action="store_true",
-                         help="allow port reset and PCIe authorization from the page")
+                         help="allow port reset, PCIe authorization and margining from the page")
     command.add_argument("--input", metavar="FILE",
                          help="send saved state instead, output of tbdump --export")
     command.set_defaults(run=agent)

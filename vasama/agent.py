@@ -39,7 +39,7 @@ PENDING_RETRY = 5
 MAX_RETRY = 60
 MAX_QUEUED = 50
 
-MAX_COMMAND = 4096
+MAX_COMMAND = 16384
 CHANGE_TIMEOUT = 30
 
 
@@ -269,7 +269,7 @@ class Reader:
 
 def make_change(data):
     """Returns the result. Data comes from the process that does not have privileges."""
-    result = {"id": "", "done": False, "message": ""}
+    result = {"id": "", "done": False, "message": "", "margins": []}
     try:
         request = json.loads(data)
         if not lab.matches(request, {"id": str, "command": None}):
@@ -277,7 +277,7 @@ def make_change(data):
         result["id"] = request["id"]
         changes.check(request["command"])
         log(f"{changes.describe(request['command'])}: started")
-        changes.run(request["command"])
+        result["margins"] = changes.run(request["command"])
         result["done"] = True
     except (OSError, LookupError, TypeError, ValueError, RecursionError) as err:
         result["message"] = str(err)[:200] or type(err).__name__
@@ -350,7 +350,9 @@ def forward_change(commands, data):
             if json.loads(answer)["id"] == request["id"]:
                 return answer
     except TimeoutError:
-        return json.dumps({"id": request["id"], "done": False, "message": "no answer"}).encode()
+        return json.dumps(
+            {"id": request["id"], "done": False, "message": "no answer", "margins": []}
+        ).encode()
 
 
 def command_loop(client, commands):

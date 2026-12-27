@@ -48,6 +48,8 @@ By default nothing can be changed from the page. Start the agent with
 
 - Reset of a USB4 port
 - Authorize and de-authorize PCIe tunnel of a router
+- Hardware receiver margining of a link or a retimer. Needs a kernel with
+  `CONFIG_USB4_DEBUGFS_MARGINING=y`
 
 Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it

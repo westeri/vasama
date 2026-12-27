@@ -107,7 +107,9 @@ dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--
 dialog::backdrop { background: #07152580; }
 dialog p { margin: 0 0 12px; }
 dialog label { display: grid; gap: 4px; color: var(--ink-2); }
-dialog input { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--link);
+dialog label + label { margin-top: 10px; }
+dialog [hidden] { display: none; }
+dialog input, dialog select { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--link);
                border-radius: 6px; padding: 5px 8px; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 dialog .bad { color: var(--bad); }
@@ -142,8 +144,10 @@ button.main { background: var(--focus); border-color: var(--focus); color: var(-
   <form>
     <h2 id="change-title"></h2>
     <p id="change-text"></p>
+    <label id="change-test">Test<select id="change-kind"><option value="voltage">Voltage</option><option value="time">Time</option></select></label>
     <label id="change-login">Password for changes<input id="change-password" type="password" autocomplete="off" required></label>
     <p id="change-status" role="status"></p>
+    <div id="change-margins"></div>
     <div class="buttons"><button type="button" id="change-cancel">Cancel</button><button class="main" id="change-ok"></button></div>
   </form>
 </dialog>
@@ -413,6 +417,16 @@ function resetAction(host, n, adapter) {
     command: { operation: "reset-port", device: n.id, uuid: n.uuid, adapter },
   }];
 }
+function marginAction(host, n, adapter, retimer = null) {
+  if (!host.changeable || !n || !n.uuid) return [];
+  const what = `${host.name} ${n.id} port ${adapter}${retimer ? ` retimer ${retimer}` : ""}`;
+  return [{
+    label: `Margin ${what}`, title: `Receiver margining of ${what}`, ok: "Run", host: host.name, margining: true,
+    text: "Measures how much margin the receiver has on each lane. The link stays up. Time margining is " +
+          "not run if it would cause errors on the link.",
+    command: { operation: "margining", device: n.id, uuid: n.uuid, adapter, retimer, test: "voltage" },
+  }];
+}
 function authorizeAction(host, n) {
   if (!host.changeable || !n.uuid || n.kind !== "router" || n.route === 0 || n.authorized === null) return [];
   const authorized = !n.authorized;
@@ -441,6 +455,8 @@ function change(action) {
   $("change-ok").disabled = false;
   $("change-cancel").textContent = "Cancel";
   $("change-login").hidden = false;
+  $("change-test").hidden = !action.margining;
+  $("change-margins").replaceChildren();
   try { $("change-password").value = sessionStorage.getItem("change-password") || ""; } catch { }
   $("change").showModal();
 }
@@ -453,6 +469,8 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   const show = (text, bad) => { status.textContent = text; status.className = bad ? "bad" : ""; };
   $("change-ok").disabled = $("change-cancel").disabled = true;
   show("Working…");
+  if (current.margining) current.command.test = $("change-kind").value;
+  $("change-margins").replaceChildren();
   let again = false;
   try {
     const response = await fetch("/api/change", {
@@ -469,6 +487,12 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
       if (response.status === 200) {
         const result = await response.json();
         show(result.done ? "Done" : `Failed: ${result.message}`, !result.done);
+        if (result.margins.length) {
+          table("change-margins", ["Lane", "Side", "Margin"], result.margins.map(m => ({
+            cells: [m.lane, m.eye ? `${m.margin}, ${m.eye} eye` : m.margin,
+                    `${m.exceeds ? "> " : ""}${+m.value.toFixed(3)} ${m.unit}`],
+          })), "");
+        }
       } else {
         show(`Not done: ${await response.text() || response.status}`, true);
       }
@@ -478,7 +502,11 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   }
   $("change-cancel").disabled = false;
   $("change-ok").disabled = false;
-  if (!again) {
+  if (current.margining && !again) {
+    $("change-ok").textContent = "Run again";
+    $("change-login").hidden = true;
+    $("change-cancel").textContent = "Close";
+  } else if (!again) {
     $("change-ok").hidden = true;
     $("change-login").hidden = true;
     $("change-cancel").textContent = "Close";
@@ -509,7 +537,11 @@ for (const p of index.values()) {
 const portName = (id, adapter) => `${id} port ${adapter}`;
 const linkName = e => `${e.other ? `${e.host.name} ` : ""}${portName(e.from.split("/")[1], e.node.parent_adapter)} – ` +
   (e.other ? `${e.to.split("/")[0]} ${portName(e.other.parent, e.other.parent_adapter)}` : e.node.id);
+const upstream = n => (n.ports.find(p => p.upstream) || {}).adapter;
 const linkActions = e => [
+  ...marginAction(e.host, index.get(e.from).node, e.node.parent_adapter),
+  ...(e.other ? marginAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter)
+      : upstream(e.node) ? marginAction(e.host, e.node, upstream(e.node)) : []),
   ...resetAction(e.host, index.get(e.from).node, e.node.parent_adapter),
   ...(e.other ? resetAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter) : []),
 ];
@@ -571,7 +603,8 @@ function drawRetimers(place) {
     interactive(g, `Retimer ${r.id}`, () => [`Retimer ${r.index}`, r.vendor || id, r.nvm_version ? `NVM ${r.nvm_version}` : ""],
       () => select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
         ["Port", portName(place.node.id, r.adapter)],
-        ["Index", isOurs(r) ? r.index : `${r.index}, in the cable or at the other end`], ["NVM", r.nvm_version]]));
+        ["Index", isOurs(r) ? r.index : `${r.index}, in the cable or at the other end`], ["NVM", r.nvm_version]],
+        null, marginAction(place.host, place.node, r.adapter, r.index)));
   }
 }
 
@@ -621,12 +654,13 @@ function table(where, columns, rows, empty) {
   columns.forEach(c => add(head, "th", { scope: "col" }, c));
   const body = add(t, "tbody");
   for (const { what, cells, run, kind } of rows) {
-    const tr = add(body, "tr", { tabindex: 0, class: kind ? `kind-${kind.id}` : "" });
+    const tr = add(body, "tr", { ...(run && { tabindex: 0 }), class: kind ? `kind-${kind.id}` : "" });
     cells.forEach((c, i) => {
       const td = add(tr, "td", { class: i ? "num" : "" });
       if (!i && kind) { sample(td, kind); td.append(" "); }
       td.append(c);
     });
+    if (!run) continue;
     mark(what, tr);
     tr.addEventListener("click", run);
     tr.addEventListener("keydown", ev => { if (ev.key === "Enter") run(); });

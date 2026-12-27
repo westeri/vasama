@@ -40,6 +40,33 @@ class Device:
             self.authorized = authorized
 
 
+MARGINING = {**RESET, "operation": "margining", "retimer": None, "test": "voltage"}
+
+
+class Margining:
+    """Port that has two lanes and margins of both are always in the results."""
+
+    def __init__(self, hardware=True, all_lanes=False, time=None):
+        self.caps = {"hardware": hardware, "all_lanes": all_lanes, "time": time}
+        self.runs = []
+
+    def run(self):
+        self.runs.append((self.mode, self.test, self.lanes))
+        return types.SimpleNamespace(margins=[
+            types.SimpleNamespace(lane=lane, margin="minimum", eye=None, value=90.0 + lane, unit="mV",
+                                  exceeds=False)
+            for lane in (0, 1)
+        ])
+
+
+def margining_device(margining, states=("CL0", "CL0")):
+    device = Device()
+    for i, state in enumerate(states):
+        device.adapters[3 + i] = types.SimpleNamespace(
+            is_lane0=i == 0, is_lane1=i == 1, state=state, margining=lambda retimer: margining)
+    return device
+
+
 class Changes(unittest.TestCase):
     def setUp(self):
         patch = unittest.mock.patch.object(changes.time, "sleep")
@@ -50,7 +77,7 @@ class Changes(unittest.TestCase):
         found = []
         module = types.SimpleNamespace(find_device=lambda *a: found.append(a) or device)
         with unittest.mock.patch.dict(sys.modules, tbtools=module):
-            changes.run(command)
+            self.result = changes.run(command)
         return found
 
     def test_check(self):
@@ -107,6 +134,27 @@ class Changes(unittest.TestCase):
         for device in (Device(works=False), Device(route=0)):
             with self.assertRaises(ValueError):
                 self.run_change(AUTHORIZE, device)
+
+    def test_margining(self):
+        for margining, states, lanes in (
+            (Margining(), ("CL0", "CL1"), ["0", "1"]), (Margining(), ("CL0", "CLd"), ["0"]),
+            (Margining(all_lanes=True), ("CL0", "CL0"), ["all"]),
+        ):
+            self.run_change(MARGINING, margining_device(margining, states))
+            self.assertEqual(margining.runs, [("hardware", "voltage", lane) for lane in lanes])
+            self.assertEqual([m["lane"] for m in self.result], [0] if lanes == ["0"] else [0, 1])
+
+    def test_margining_refused(self):
+        time = {**MARGINING, "test": "time"}
+        for command, margining, state in (
+            (MARGINING, Margining(hardware=False), "CL0"), (MARGINING, Margining(), "CLd"),
+            (time, Margining(), "CL0"), (time, Margining(time={"destructive": True}), "CL0"),
+            ({**MARGINING, "test": "other"}, Margining(), "CL0"),
+            ({**MARGINING, "retimer": 0}, Margining(), "CL0"),
+        ):
+            with self.assertRaises(ValueError):
+                self.run_change(command, margining_device(margining, (state, "CL0")))
+            self.assertEqual(margining.runs, [])
 
     def test_result(self):
         for data in (b"{", b"[]", b'{"id": 1, "command": {}}', b'{"id": "1", "command": {}}'):

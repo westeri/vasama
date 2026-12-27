@@ -187,10 +187,10 @@ class Network(unittest.TestCase):
 
     def test_change(self):
         done = []
-        with unittest.mock.patch.object(changes, "run", done.append):
+        with unittest.mock.patch.object(changes, "run", lambda c: done.append(c) or []):
             self.start_agent(agent.make_change)
             status, data = self.change(RESET)
-        self.assertEqual((status, json.loads(data)), (200, {"done": True, "message": ""}))
+        self.assertEqual((status, json.loads(data)), (200, {"done": True, "message": "", "margins": []}))
         self.assertEqual(done, [RESET])
         events = json.loads(self.get("/api/lab")[1])["history"]
         self.assertEqual([(e["action"], e["what"], e["details"]) for e in events], [
@@ -204,12 +204,35 @@ class Network(unittest.TestCase):
     def test_change_fails(self):
         with unittest.mock.patch.object(changes, "run", side_effect=OSError("broken")):
             self.start_agent(agent.make_change)
-            self.assertEqual(json.loads(self.change(RESET)[1]), {"done": False, "message": "broken"})
+            self.assertEqual(json.loads(self.change(RESET)[1]), {"done": False, "message": "broken", "margins": []})
+
+    def test_margins(self):
+        margin = {"lane": 0, "margin": "low", "eye": None, "value": 97.5, "unit": "mV", "exceeds": False}
+        margins = [margin, {**margin, "margin": "high", "value": 90}, {**margin, "lane": 1, "exceeds": True}]
+        command = {**RESET, "operation": "margining", "retimer": 1, "test": "voltage"}
+        with unittest.mock.patch.object(changes, "run", return_value=margins):
+            self.start_agent(agent.make_change)
+            self.assertEqual(json.loads(self.change(command)[1])["margins"], margins)
+        event = json.loads(self.get("/api/lab")[1])["history"][0]
+        self.assertEqual(event["what"], "Voltage margining of 0-0 port 3 retimer 1")
+        self.assertEqual(event["details"], "lane 0: 90 mV, lane 1: > 97.5 mV")
+        self.assertEqual(json.loads(self.store.change_log.read_text().splitlines()[-1])["margins"], margins)
 
     def test_change_without_answer(self):
         self.start_agent(lambda data: None)
         with unittest.mock.patch.object(collector, "RESULT_TIMEOUT", 1):
             self.assertIn("may have been done", json.loads(self.change(RESET)[1])["message"])
+
+    def test_long_change(self):
+        # Must be possible to do another right after it.
+        def slow(command):
+            time.sleep(1)
+            return []
+        with (unittest.mock.patch.object(changes, "run", slow),
+              unittest.mock.patch.object(collector, "POLL_TIMEOUT", 0.5)):
+            self.start_agent(agent.make_change)
+            for _ in range(2):
+                self.assertEqual(self.change(RESET)[0], 200)
 
     def test_change_not_started(self):
         self.start_agent(agent.make_change)
