@@ -1,23 +1,48 @@
-# vasama
+# Vasama
 
-Shows USB4/Thunderbolt topologies of one or more hosts.
+Vasama shows the USB4 and Thunderbolt devices of one or more Linux hosts on a
+single web page, and helps to find out what happened when something does not work.
+It is meant for labs and testing where the hosts are connected to many different
+devices, or to each other.
 
-Needs Python 3.9 or later. The agent and `view` also need the Python module of
-[tbtools](https://github.com/intel/tbtools).
+- Topology of all the hosts with links, retimers, tunnels, adapters and credits,
+  updated when something is connected or changed
+- History of everything that has changed. Any earlier moment can be opened again with
+  its topology, registers and kernel log, and compared to another one
+- Registers of the routers, adapters and sideband with names from the USB4 spec
+- Trace of the control packets, also from two hosts at the same time
+- Tests of the links: receiver margining, retraining and sending data between hosts
+- Everything is in one SQLite database, and states of the hosts can be downloaded for
+  the tools in [tbtools](https://github.com/intel/tbtools)
 
-## Live view
+There are two parts. The *agent* runs on each host as root, reads the hardware with
+tbtools and sends what it finds to the *collector*. The collector keeps the database
+and shows the page. The connections are encrypted, and each agent has to be approved
+before anything from it is accepted. An agent only reads unless changes are allowed on
+that host.
 
-The collector runs on one system and shows all the hosts:
+Vasama is Finnish for a bolt or an arrow.
+
+## Requirements
+
+- Collector: any Unix with Python 3.9 or later and the `openssl` command
+- Agent: Linux with Python 3.9 or later, debugfs and the Python module of tbtools
+- Registers of the saved states: the Python module of tbtools in the collector too
+
+Nothing else is needed from outside of the Python standard library. Some of the
+features depend on the kernel version and configuration, these are told below.
+
+## Getting started
+
+Run the collector on one system:
 
 ```
 $ make run
 ```
 
-The collector works on any Unix that has Python and the `openssl` command. The
-agent needs Linux.
-
-The first time this creates the certificate and the passwords. The certificate is for the current address of the system. If the
-agents or browsers use something else, create it before with all the addresses:
+The first time this creates the certificate and the passwords. The certificate is for
+the current address of the system. If the agents or browsers use something else,
+create it before that with all the addresses:
 
 ```
 $ python3 -m vasama collector init 192.168.1.10 lab.example.com
@@ -57,44 +82,58 @@ $ python3 -m vasama collector approve 0123456789abcdef myhost
 Then open `https://192.168.1.10:8443` with a browser. The password is in
 `~/.local/share/vasama/password`, user name can be anything.
 
-The page also shows what has been connected, removed or changed, and the kernel
-logs of the hosts. Select a host or anything in it to see its log.
+## History and saved states
 
-The topology is saved each time it changes. Select a line in the history to see how
-everything was after it, or give any other time. The kernel log starts from the same
-time then, and Log on the line opens it directly.
+The history has everything that has been connected, removed or changed, and notes that
+can be added to it. Select a line to see how everything was after it, or give any
+other time. The kernel log starts from the same time then, and Log on the line opens
+it directly.
 
-Everything `tbdump --export` reads is saved at the same time, and also when a test or
-any other change fails. Registers of that moment can be seen in the page, two states compared to each other, and state of
-the host downloaded for `tbdump --input` and `tbman --input`. It can be saved at any
-other time too, with the sideband registers, trace and kernel log if needed. Last 5000
-of the automatic ones are kept, that is around 150 MB, and all the others. To show the
-registers the collector needs the Python module of tbtools, `make run` finds it from
-`~/devel/tbtools/target/release`, use `TBTOOLS` if it is somewhere else.
+Full state of the host, the same as from `tbdump --export`, is saved when the topology
+changes and when a test or any other change fails. Use Save in the details of a host to
+do it at any other time, also with the sideband registers, trace and kernel log. When an
+earlier moment is open its registers are in the Registers tab, and the details of the
+host have Compare and Download. The file is for `tbdump --input`, `tbman --input` and
+the other tools. Last 5000 of the automatic states are kept, that is around 150 MB,
+and all the others.
 
-These are kept in `~/.local/share/vasama/vasama.db`, that is a SQLite database.
-To start from scratch stop the collector and run `make reset`. The certificate,
-passwords and approved agents are kept.
+The collector needs the Python module of tbtools to show registers of these. `make run`
+finds it from `~/devel/tbtools/target/release`, use `TBTOOLS` if it is somewhere else.
 
-DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor
-is connected, and all of them are blue when a tunnel uses them. If a monitor is
-connected but there is no DP IN left for it, this is seen when the topology changes
-the next time.
+Everything is in `~/.local/share/vasama/vasama.db`. To start from scratch stop the
+collector and run `make reset`. The certificate, passwords and approved agents are
+kept.
 
-Only messages about USB4, and warnings and worse are sent from the kernel log.
-Use `--full-log` in the agent to send all of it.
+The states have UUIDs and other details that identify the devices, and the kernel log
+and trace can have even more. Check them before giving them to anyone else.
 
-The agent only reads unless changes are allowed, see below. It does not listen on any port, and the process that uses
-the network does not run as root. If `/var/lib/vasama/agent.key` is not kept over
-reboot the host needs to be approved again. For images see below.
+## Kernel log
 
-## States of the adapters
+Select a host or anything in it to see its kernel log. Only messages about USB4, and
+warnings and worse are sent. Use `--full-log` in the agent to send all of it.
+
+## Security
+
+The agent does not listen on any port, and the process that uses the network does not
+run as root. What is asked from it is checked again by the part that runs as root. If
+`/var/lib/vasama/agent.key` is not kept over reboot the host needs to be approved
+again, for images see below.
+
+Anyone who has the password can see everything on the page. Changes need another
+password, and have to be allowed in the agent.
+
+## Topology
 
 Topology is read again when something is connected, disconnected or changed. The
 states of the links and adapters change also without that, so the details of a router
 tell when they were read. Use Update to read them again. This wakes up the
 hardware, so it is not done all the time, and a link that was in a low power state
 can be shown as active because of that.
+
+DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor
+is connected, and all of them are blue when a tunnel uses them. If a monitor is
+connected but there is no DP IN left for it, this is seen when the topology changes
+the next time.
 
 ## Registers
 
@@ -189,29 +228,26 @@ until it is closed.
 
 Retraining and changing the lanes reset the port, so what is behind it is
 disconnected for a while. This is done from the end that is closer to the host. The
-speed and the disabled lanes stay until they are changed again or the host router
-is reset. Links behind a hub can follow its speed.
-Gen 4 needs both lanes, and the driver enables lane 1 by itself if there
-is another host.
+speed and the disabled lanes stay until they are changed again or the host router is
+reset. Links behind a hub can follow its speed. Gen 4 needs both lanes, and the driver
+enables lane 1 by itself if there is another host.
 
-All changes are in the history on the page and in the database, with the user name given to the browser
-and the address. The name is not checked.
+All changes are in the history with the user name given to the browser and the address.
+The name is not checked. The agent checks that the device is still the same one before
+doing anything.
 
-The agent still does not listen on any port. It asks the changes from the
-collector, and checks that the device is still the same one before doing
-anything.
+## Without the collector
 
-## Saved states
-
-Take the states with `tbdump --export` on each host and create a page of them:
+Take the states with `tbdump --export` on each host and create a page of them. This needs
+the Python module of tbtools:
 
 ```
-$ python3 -m vasama view lab2=lab2.json lab3=lab3.json.gz -o lab.html
+$ python3 -m vasama view host1=host1.json host2=host2.json.gz -o lab.html
 ```
 
 The page has the registers too, and the kernel log, sideband registers and trace if
-they are in the state (`tbdump --export --all`).
-This works without the collector, also on other systems than Linux.
+they are in the state (`tbdump --export --all`). This works also on other systems than
+Linux.
 
 Use `--json` to get the same data for scripts.
 
@@ -220,3 +256,7 @@ Use `--json` to get the same data for scripts.
 ```
 $ python3 -m unittest discover -s tests -t .
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
