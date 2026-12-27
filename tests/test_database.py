@@ -94,8 +94,11 @@ class Database(unittest.TestCase):
         for i in range(10):
             self.database.add_events(i, "a", [("added" if i % 2 else "removed", "Agent", "")])
         self.assertEqual([e["time"] for e in self.database.events_around(5, 4)], [7, 6, 5, 4])
-        self.assertEqual(self.database.last_event("a", "Agent", 4.5), (4, "removed"))
-        self.assertEqual(self.database.last_event("b", "Agent", 4.5), None)
+        self.assertEqual(self.database.offline_since("a", 4.5), 4)
+        self.assertEqual(self.database.offline_since("a", 5), None)
+        self.assertEqual(self.database.offline_since("b", 4.5), None)
+        self.database.add_events(4.2, "a", [("removed", "Hub", "")])
+        self.assertEqual(self.database.offline_since("a", 4.5), None)
 
     def test_log(self):
         self.assertEqual(self.database.add_log("a", "boot1", []), 0)

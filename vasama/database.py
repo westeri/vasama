@@ -143,12 +143,16 @@ class Database:
         rows.sort(key=lambda row: (row[1], row[0]), reverse=True)
         return [dict(zip(("time", "host", "action", "what", "details"), row[1:])) for row in rows]
 
-    def last_event(self, host, what, time):
-        """Returns time and action of the last one before the given time, None if there is none."""
+    def offline_since(self, host, time):
+        """Returns when the host went offline, None if it was online at the given time.
+
+        If there is anything after that it must have been online again.
+        """
         with self.lock:
-            return self.connection.execute(
-                "SELECT time, action FROM events WHERE host = ? AND what = ? AND time <= ? "
-                "ORDER BY time DESC, id DESC LIMIT 1", (host, what, time)).fetchone()
+            row = self.connection.execute(
+                "SELECT time, action, what FROM events WHERE host = ? AND time <= ? "
+                "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
+        return row[0] if row and row[1:] == ("removed", "Agent") else None
 
     def save_topology(self, time, host, topology, replace=None):
         """Adds topology of the host, or replaces an earlier one. Returns ID of it."""

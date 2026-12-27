@@ -315,12 +315,18 @@ class Network(unittest.TestCase):
         for wrong in ("", "nan", "-1", "1e3", "x"):
             self.assertEqual(self.get(f"/?time={wrong}")[0], 200 if not wrong else 400)
 
-        # It is not saved again after restart.
+        # It is not saved again after restart, but it is online again.
+        self.server.collector.database.add_events(time.time(), "lab2", [("removed", "Agent", "offline")])
         other = collector.Collector(self.store)
         self.addCleanup(other.database.close)
         other.refresh()
-        other.update(agent.agent_id(self.key), json.loads(json.dumps(with_ports)))
+        self.assertFalse(other.past_lab(time.time() + 1)["hosts"][0]["online"])
+        number = agent.agent_id(self.key)
+        self.assertTrue(other.is_approved(number, "lab2", ""))
+        other.update(number, json.loads(json.dumps(with_ports)))
         self.assertEqual(count(), 4)
+        self.assertTrue(other.past_lab(time.time() + 1)["hosts"][0]["online"])
+        self.assertEqual(other.database.events(1)[0]["details"], "online")
 
     def test_monitor(self):
         self.client.post("/agent/ping")

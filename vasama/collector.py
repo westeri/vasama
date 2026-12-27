@@ -147,8 +147,11 @@ class Collector:
         now = time.time()
         online = {i: now - self.seen.get(i, 0) < OFFLINE for i in self.agents if i in self.hosts}
         if online != self.online:
-            for i in online.keys() & self.online.keys():
-                if online[i] != self.online[i]:
+            for i in online:
+                # It can come back when the collector is not running.
+                before = (self.online[i] if i in self.online
+                          else self.database.offline_since(self.agents[i]["name"], now) is None)
+                if online[i] != before:
                     change = ("added" if online[i] else "removed", "Agent",
                               "online" if online[i] else "offline")
                     self.database.add_events(now if online[i] else self.seen[i], self.agents[i]["name"],
@@ -443,9 +446,9 @@ class Collector:
         """Returns the same as lab() but how it was at the given time."""
         hosts = []
         for name, host in self.database.find_topologies(when).items():
-            seen = self.database.last_event(name, "Agent", when)
-            hosts.append({**host, "name": name, "online": not seen or seen[1] != "removed",
-                          "last_seen": int(seen[0]) if seen else 0})
+            offline = self.database.offline_since(name, when)
+            hosts.append({**host, "name": name, "online": offline is None,
+                          "last_seen": int(offline or 0)})
         return {**lab.combine(hosts), "sequence": self.sequence(), "past": when,
                 "history": self.database.events_around(when, SHOWN_EVENTS),
                 "saved_since": self.database.first_topology()}
