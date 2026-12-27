@@ -7,7 +7,7 @@ import contextlib
 import re
 import time
 
-from . import lab
+from . import lab, traces
 
 COMMANDS = {
     "reset-port": {"operation": str, "device": str, "uuid": str, "adapter": int},
@@ -16,6 +16,7 @@ COMMANDS = {
         "retimer": lab.OPTIONAL_INT, "test": str,
     },
     "authorize": {"operation": str, "device": str, "uuid": str, "authorized": bool},
+    "trace": {"operation": str, "enabled": bool},
 }
 MARGIN = {
     "lane": int, "margin": str, "eye": lab.OPTIONAL_STR, "value": (int, float), "unit": str,
@@ -38,6 +39,8 @@ def check(command):
         raise ValueError("no such operation")
     if not lab.matches(command, COMMANDS[operation]):
         raise ValueError("unexpected data")
+    if operation == "trace":
+        return
     if not re.fullmatch(r"[0-9]{1,3}-[0-9a-f]{1,16}", command["device"], flags=re.ASCII):
         raise ValueError("invalid device")
     if not command["uuid"] or len(command["uuid"]) > 64:
@@ -50,7 +53,13 @@ def check(command):
         raise ValueError("no such test")
 
 
+def is_trace(command):
+    return isinstance(command, dict) and command.get("operation") == "trace"
+
+
 def describe(command):
+    if is_trace(command):
+        return f"{'Start' if command['enabled'] else 'Stop'} tracing"
     if command["operation"] == "reset-port":
         return f"Reset {command['device']} port {command['adapter']}"
     if command["operation"] == "margining":
@@ -206,6 +215,9 @@ def run(command):
     import tbtools
 
     check(command)
+    if is_trace(command):
+        traces.set_enabled(command["enabled"])
+        return []
     domain, route = command["device"].split("-")
     address = int(route, 16), int(domain)
 

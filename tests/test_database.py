@@ -54,12 +54,14 @@ class Database(unittest.TestCase):
 
     def test_upgrade(self):
         self.database.add_events(1, "a", [("added", "x", "")])
-        self.database.connection.executescript("DROP TABLE reads; PRAGMA user_version = 1")
-        for _ in range(2):
+        for old in ("DROP TABLE reads; DROP TABLE traces; PRAGMA user_version = 1",
+                    "DROP TABLE traces; PRAGMA user_version = 2", ""):
+            self.database.connection.executescript(old)
             other = database.Database(self.directory / "vasama.db")
             self.addCleanup(other.close)
             self.assertEqual(len(other.events(10)), 1)
             self.assertEqual(other.find_read(1), None)
+            self.assertEqual(other.find_trace(1), None)
 
     def test_old_reads_are_removed(self):
         place = {"host": "a", "device": "0-0", "uuid": "1", "adapter": 0, "space": "config",

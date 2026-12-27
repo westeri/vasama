@@ -1,0 +1,84 @@
+"""Decoding of the traces."""
+
+import io
+import pathlib
+import tempfile
+import unittest
+import unittest.mock
+
+import tbtools
+
+from vasama import agent, changes, lab, traces
+
+HEADER = "# tracer: nop\n#\n# entries-in-buffer/entries-written: 3/5   #P:4\n#\n"
+RAW = HEADER + """\
+          tbdump-11371   [003] .....  8172.591443: tb_tx: type=TB_CFG_PKG_WRITE, size=4, domain=0, route=701, offset=0x91, len=1, port=7, config=0x1, seq=0, data=[0x00000000, 0x00000701, 0x02382091, 0x80320400]
+     kworker/1:1-50      [001] .....  8172.591826: tb_rx: type=TB_CFG_PKG_WRITE, dropped=0, size=3, domain=0, route=701, offset=0x91, len=1, port=7, config=0x1, seq=0, data=[0x80000000, 0x00000701, 0x02382091]
+          tbdump-11371   [003] .....  8172.591849: tb_tx: type=TB_CFG_PKG_READ, size=3, domain=0, route=0, offset=0x0, len=1, port=0, config=0x2, seq=0, data=[0x00000000, 0x00000000, 0x04002000]
+     kworker/1:1-50      [001] .....  8172.592214: tb_rx: type=TB_CFG_PKG_READ, dropped=0, size=4, domain=0, route=0, offset=0x0, len=1, port=0, config=0x2, seq=0, data=[0x80000000, 0x00000000, 0x04002000, 0x57868087]
+"""
+
+
+def entries(raw=RAW):
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory, "trace")
+        path.write_text(raw, encoding="utf-8")
+        return tbtools.trace.read(path)
+
+
+class Traces(unittest.TestCase):
+    def test_decode(self):
+        trace = traces.decode(entries(), [], 1000, RAW)
+        self.assertTrue(lab.matches(trace, traces.TRACE))
+        traces.check(trace)
+        self.assertEqual(trace["lost"], 2)
+        first, _, request, last = trace["entries"]
+        self.assertEqual((first["time"], first["sent"], first["type"], first["route"], first["adapter"]),
+                         (9172.591443, True, "Write Request", "701", 7))
+        self.assertEqual([trace["registers"][i]["value"] for _, i in first["registers"]], [0x80320400])
+        self.assertEqual(request["registers"], [])
+        self.assertEqual((last["sent"], last["space"], last["adapter"]), (False, "Router", None))
+        self.assertEqual(trace["registers"][last["registers"][0][1]]["name"], "ROUTER_CS_0")
+
+    def test_limits(self):
+        with (unittest.mock.patch.object(traces, "MAX_ENTRIES", 1),
+              unittest.mock.patch.object(traces, "MAX_RAW", 300)):
+            trace = traces.decode(entries(), [], 0, RAW)
+        self.assertEqual((len(trace["entries"]), trace["lost"]), (1, 5))
+        self.assertEqual(trace["entries"][0]["type"], "Read Response")
+        self.assertTrue(RAW.endswith(trace["raw"]))
+        self.assertLess(len(trace["raw"]), 300)
+
+    def test_invalid(self):
+        good = traces.decode(entries(), [], 0, RAW)
+        for values in ({"route": "x"}, {"registers": [[0, 99]]}, {"registers": [[0]]},
+                       {"registers": [[0, -1]]}):
+            with self.assertRaises(ValueError):
+                traces.check({**good, "entries": [{**good["entries"][0], **values}]})
+
+    def test_check(self):
+        changes.check({"operation": "trace", "enabled": True})
+        for command in ({"operation": "trace"}, {"operation": "trace", "enabled": 1}):
+            with self.assertRaises(ValueError):
+                changes.check(command)
+
+    def test_not_read_when_enabled(self):
+        with unittest.mock.patch.object(traces, "is_enabled", return_value=True):
+            result = agent.answer({"id": "1", "command": traces.READ}, False)
+        self.assertEqual((result["done"], result["trace"]), (False, None))
+        self.assertTrue(lab.matches(result, traces.RESULT))
+
+    def test_state_of_tracing_is_sent(self):
+        output = io.BytesIO()
+        reader = agent.Reader(output, "")
+        host = {"time": 1, "nodes": []}
+        reader.send(host)
+        for enabled in (True, True, False):
+            with unittest.mock.patch.object(traces, "is_enabled", return_value=enabled):
+                reader.update_tracing()
+        self.assertEqual([b"tracing" in line for line in output.getvalue().splitlines()],
+                         [False, True, False])
+
+
+if __name__ == "__main__":
+    unittest.main()

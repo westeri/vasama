@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import zlib
 
-VERSION = 2
+VERSION = 3
 SCHEMA = """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, action TEXT NOT NULL,
@@ -41,6 +41,14 @@ CREATE TABLE reads (
 );
 CREATE INDEX reads_place ON reads (host, device, uuid, adapter, space, retimer, id);
 """
+# Added in version 3. Both are compressed, the raw one is text from the kernel.
+TRACES = """
+CREATE TABLE traces (
+    id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, packets INTEGER NOT NULL,
+    trace BLOB NOT NULL, raw BLOB NOT NULL
+);
+CREATE INDEX traces_host ON traces (host, id);
+"""
 PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
@@ -49,6 +57,8 @@ PRUNE = 10000
 MAX_FOUND = 1000
 MAX_READS = 5000  # Less than 100 MB
 SHOWN_READS = 100
+MAX_TRACES = 500
+SHOWN_TRACES = 50
 
 
 def read_lines(path):
@@ -74,10 +84,11 @@ class Database:
         version = self.connection.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             self.connection.executescript(
-                f"BEGIN; {SCHEMA} {READS} PRAGMA user_version = {VERSION}; COMMIT;")
-        elif version == 1:
+                f"BEGIN; {SCHEMA} {READS} {TRACES} PRAGMA user_version = {VERSION}; COMMIT;")
+        elif version in (1, 2):
+            missing = TRACES if version == 2 else READS + TRACES
             self.connection.executescript(
-                f"BEGIN; {READS} PRAGMA user_version = {VERSION}; COMMIT;")
+                f"BEGIN; {missing} PRAGMA user_version = {VERSION}; COMMIT;")
         elif version != VERSION:
             raise ValueError(f"{self.path} is from another version of vasama")
         self.added = PRUNE
@@ -164,6 +175,42 @@ class Database:
             return None
         return {**dict(zip(("id", "time", *PLACE), row)),
                 "registers": json.loads(zlib.decompress(row[-1]))}
+
+    def add_trace(self, time, host, trace):
+        """Adds a trace. Returns ID of it."""
+        raw = zlib.compress(trace["raw"].encode())
+        data = zlib.compress(json.dumps({k: v for k, v in trace.items() if k != "raw"},
+                                        separators=(",", ":")).encode())
+        with self.lock, self.connection as db:
+            number = db.execute(
+                "INSERT INTO traces (time, host, packets, trace, raw) VALUES (?, ?, ?, ?, ?)",
+                (time, host, len(trace["entries"]), data, raw)).lastrowid
+            db.execute("DELETE FROM traces WHERE id <= ?", (number - MAX_TRACES,))
+        return number
+
+    def traces(self, host):
+        """Returns traces of the host without the contents, the newest first."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT id, time, packets FROM traces WHERE host = ? ORDER BY id DESC LIMIT ?",
+                (host, SHOWN_TRACES)).fetchall()
+        return [dict(zip(("id", "time", "packets"), row)) for row in rows]
+
+    def find_trace(self, number):
+        """Returns None if it is not there any more."""
+        with self.lock:
+            row = self.connection.execute(
+                "SELECT id, time, host, trace FROM traces WHERE id = ?", (number,)).fetchone()
+        if row is None:
+            return None
+        return {"id": row[0], "time": row[1], "host": row[2], **json.loads(zlib.decompress(row[3]))}
+
+    def find_raw_trace(self, number):
+        """Returns name of the host, time and the contents. None if it is not there any more."""
+        with self.lock:
+            row = self.connection.execute(
+                "SELECT host, time, raw FROM traces WHERE id = ?", (number,)).fetchone()
+        return row and (row[0], row[1], zlib.decompress(row[2]))
 
     def add_log(self, host, boot, messages):
         """Adds messages of the kernel log. Returns sequence number of the next one."""

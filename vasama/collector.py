@@ -26,9 +26,10 @@ import threading
 import time
 import urllib.parse
 
-from . import certificates, changes, database, history, image, kernellog, lab, page, registers
+from . import certificates, changes, database, history, image, kernellog, lab, page, registers, traces
 
 MAX_STATE = 4 << 20
+MAX_RESULT = 16 << 20
 MAX_PENDING = 100
 PENDING_TIMEOUT = 600
 OFFLINE = 75  # Agents send something at least every 30 s
@@ -191,7 +192,10 @@ class Collector:
             return agent in self.hosts
 
     def update(self, agent, host, age=0):
+        # The agent only has this if it is true.
+        tracing = isinstance(host, dict) and host.pop("tracing", False) is True
         lab.check_host(host)
+        host["tracing"] = tracing
         with self.changed:
             if agent not in self.agents:
                 return
@@ -230,18 +234,27 @@ class Collector:
                 self.changed.wait(min(left, 1))
         return None
 
-    def set_result(self, agent, result):
-        is_change = lab.matches(result, changes.RESULT)
-        if not is_change and not lab.matches(result, registers.RESULT):
+    def set_result(self, agent, result, offset=0):
+        """Offset is how much the clock of the agent is behind."""
+        def matches(command):
+            if traces.is_read(command):
+                return "trace" in result
+            return ("registers" if registers.is_read(command) else "margins") in result
+
+        if not any(lab.matches(result, r) for r in (changes.RESULT, registers.RESULT, traces.RESULT)):
             raise ValueError("unexpected data")
-        if is_change and len(result["margins"]) > changes.MAX_MARGINS:
+        if len(result.get("margins", [])) > changes.MAX_MARGINS:
             raise ValueError("too many margins")
-        if not is_change and len(result["registers"]) > MAX_REGISTERS:
+        if len(result.get("registers", [])) > MAX_REGISTERS:
             raise ValueError("too many registers")
+        if result.get("trace"):
+            traces.check(result["trace"])
+            for e in result["trace"]["entries"]:
+                e["time"] = round(e["time"] + offset, 6)
         with self.changed:
             request = self.requests.get(agent)
             if (request and request["id"] == result["id"]
-                    and registers.is_read(request["command"]) != is_change):
+                    and matches(request["command"])):
                 request["result"] = result
                 self.changed.notify_all()
 
@@ -263,17 +276,30 @@ class Collector:
             agent = self.find_agent(name)
             if agent not in self.changeable:
                 raise Refused("changes are not allowed on this host")
+            if changes.is_trace(command) and "trace" not in self.allowed[agent]:
+                raise Refused("the agent is too old for this")
             self.wait_previous(agent, only_reads=True)
             request = self.add_request(agent, command)
             self.log_change(name, "requested", command, who)
+            requested = time.time()
             self.wait_result(agent, request)
             result = request["result"]
             if not result:
                 result = {"done": False, "margins": [], "message": "no result, it may have been done"
                           if request["started"] else "the host did not answer, nothing was done"}
+            if result["done"] and command == {"operation": "trace", "enabled": False}:
+                # The change was successful even if this is not.
+                try:
+                    self.read_trace(agent, name, requested)
+                except Refused as err:
+                    result = {**result, "message": f"could not read the trace: {err}"}
             self.log_change(name, "done" if result["done"] else "failed", command, who,
                             result["message"][:200], result["margins"])
         return {k: result[k] for k in ("done", "message", "margins")}
+
+    @staticmethod
+    def is_read(command):
+        return registers.is_read(command) or traces.is_read(command)
 
     # These need the lock.
     def find_agent(self, name):
@@ -284,7 +310,7 @@ class Collector:
         end = time.monotonic() + READ_WAIT
         while agent in self.requests:
             left = end - time.monotonic()
-            if left <= 0 or (only_reads and not registers.is_read(self.requests[agent]["command"])):
+            if left <= 0 or (only_reads and not self.is_read(self.requests[agent]["command"])):
                 raise Refused("there is another change going on")
             self.changed.wait(left)
 
@@ -308,6 +334,19 @@ class Collector:
             del self.requests[agent]
             self.polled[agent] = time.time()
             self.changed.notify_all()
+
+    def read_trace(self, agent, name, stopped):
+        """Gets what was traced and adds it to the database. Needs the lock.
+
+        The hosts are stopped at the same time but reading takes longer on some of them.
+        """
+        self.wait_previous(agent)
+        request = self.add_request(agent, traces.READ)
+        self.wait_result(agent, request)
+        result = request["result"] or {"done": False, "message": "the host did not answer"}
+        if not result["done"]:
+            raise Refused(result["message"][:200])
+        self.database.add_trace(stopped, name, result["trace"])
 
     def read_registers(self, name, command):
         """Reads registers of a host. Returns the same as Database.find_read()."""
@@ -365,6 +404,7 @@ class Collector:
                     "online": online,
                     "readable": i in self.readable,
                     "changeable": i in self.changeable,
+                    "traceable": i in self.changeable and "trace" in self.allowed[i],
                     "last_seen": int(self.seen.get(i, 0)),
                 }
                 for i, online in self.online.items()
@@ -517,6 +557,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
 
+    def find_traces(self, query):
+        """Finds the traces of a host, or contents of one of them."""
+        number = query.get("id", [""])[0]
+        database = self.server.collector.database
+        if "host" in query:
+            found = database.traces(query["host"][0])
+        elif not re.fullmatch("[0-9]{1,18}", number):
+            self.reply(http.HTTPStatus.BAD_REQUEST)
+            return
+        elif "raw" in query:
+            found = database.find_raw_trace(int(number))
+            if found:
+                host, created, raw = found
+                name = f"{host}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(created))}.trace"
+                self.reply(http.HTTPStatus.OK, raw,
+                           headers=[("Content-Disposition", f'attachment; filename="{ascii(name)[1:-1]}"')])
+                return
+        else:
+            found = database.find_trace(int(number))
+        if found is None:
+            self.reply(http.HTTPStatus.NOT_FOUND)
+        else:
+            self.reply(http.HTTPStatus.OK, json.dumps(found, separators=(",", ":")).encode(),
+                       "application/json")
+
     def find_log(self, query):
         def value(name, convert):
             return convert(query[name][0]) if name in query else None
@@ -570,6 +635,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_log(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/registers":
             self.find_reads(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/trace":
+            self.find_traces(urllib.parse.parse_qs(url.query))
         else:
             self.reply(http.HTTPStatus.NOT_FOUND)
 
@@ -591,7 +658,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(http.HTTPStatus.FORBIDDEN)
             return
 
-        body = self.read_body(MAX_STATE)
+        try:
+            offset = time.time() - float(self.headers.get("X-Time", "nan"))
+        except ValueError:
+            offset = math.nan
+        body = self.read_body(MAX_RESULT if self.path == "/agent/result" else MAX_STATE)
         if body is None:
             return
 
@@ -628,7 +699,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.reply(http.HTTPStatus.NO_CONTENT)
         elif self.path == "/agent/result":
             try:
-                collector.set_result(agent, json.loads(body))
+                collector.set_result(agent, json.loads(body), offset if math.isfinite(offset) else 0)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid result from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)

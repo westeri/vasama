@@ -165,6 +165,26 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .regs .reg td:nth-child(3) { white-space: normal; }
 .regs .status { padding: 6px 0; color: var(--ink-2); }
 .adapters tr[tabindex]:hover td:nth-child(2) { color: var(--focus); }
+#trace-tools { flex-wrap: wrap; align-items: center; }
+#trace-info { margin-right: auto; color: var(--ink-2); }
+.trace table { font: 12px/1.5 ui-monospace, monospace; color: var(--text); }
+.trace th, .trace td { padding: 2px 14px 2px 0; border-bottom: 0; white-space: nowrap; }
+.trace td:last-child, .trace th:last-child { width: 100%; }
+.trace .packet { cursor: pointer; }
+.trace .packet:hover td, .trace .packet:focus-visible td, .trace .open td { background: var(--hover); }
+.trace td:nth-child(-n+2) { color: var(--ink-2); }
+.trace .sent td.type { color: var(--focus); }
+.trace .received td.type { color: var(--good); }
+.trace .event td.type { color: var(--busy); }
+.trace .bad td.type, .trace td.bad { color: var(--bad); }
+.trace td.contents { white-space: normal; padding: 4px 0 10px 24px; }
+.trace .contents td, .trace .contents td:nth-child(-n+2) { color: var(--text); background: none; }
+.trace .contents .reg td:nth-child(2) { color: var(--focus); }
+.trace .contents .field td:nth-child(2) { padding-left: 16px; }
+.trace .contents td:last-child { color: var(--good); }
+.trace .contents .zero td, .trace .contents td:first-child, .trace .contents .decimal { color: var(--ink-2); }
+.trace .status { padding: 6px 0; color: var(--ink-2); }
+.tracing-on::before { content: "●"; color: var(--bad); margin-right: 5px; }
 .history tr[tabindex] { cursor: pointer; }
 #split { display: none; }
 /* The page itself does not scroll if there is enough room, only what is inside the cards. */
@@ -207,6 +227,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
           <button type="button" role="tab" id="tab-tunnels" aria-controls="tunnels">Tunnels</button>
           <button type="button" role="tab" id="tab-links" aria-controls="links">Links</button>
           <button type="button" role="tab" id="tab-registers" aria-controls="registers" hidden>Registers</button>
+          <button type="button" role="tab" id="tab-trace" aria-controls="trace" hidden>Trace</button>
           <button type="button" role="tab" id="tab-history" aria-controls="history" hidden>History</button>
           <button type="button" role="tab" id="tab-log" aria-controls="log" hidden>Kernel log</button>
         </div>
@@ -226,9 +247,19 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <button type="button" id="reg-keep" title="Then select another adapter, router or time to see what is different">Compare to this</button>
         <button type="button" id="reg-read">Read again</button>
       </div>
+      <div class="log-tools" id="trace-tools" hidden>
+        <span id="trace-info"></span>
+        <select id="trace-time" aria-label="Trace"></select>
+        <select id="trace-router" aria-label="Router"></select>
+        <select id="trace-type" aria-label="Packets"><option value="">All packets</option><option value="Write">Writes</option><option value="Read">Reads</option><option value="other">Everything else</option><option value="bad">Errors</option></select>
+        <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
+        <button type="button" id="trace-save" title="For tbtrace dump --input">Download</button>
+        <button type="button" id="trace-run"></button>
+      </div>
       <div class="pane" id="tunnels" role="tabpanel" aria-labelledby="tab-tunnels" tabindex="0" hidden></div>
       <div class="pane" id="links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" hidden></div>
       <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
+      <div class="pane trace" id="trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden></div>
       <div class="pane history" id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
       <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
     </div>
@@ -457,6 +488,8 @@ function interactive(e, name, tip, select) {
 
 const live = lab.sequence !== undefined;
 const hasLog = live || (lab.log && lab.log.length > 0);
+const hasTrace = live || (lab.traces && lab.traces.length > 0);
+let traceHosts = [], traceId = null;
 let logHosts = [], logTime = null;  // Where to open the log
 let tab = null;
 function openTab(name) {
@@ -472,10 +505,17 @@ function openTab(name) {
   $("log-tools").hidden = name !== "log";
   $("reg-tools").hidden = name !== "registers";
   if (name === "registers") showRegisters();
+  $("trace-tools").hidden = name !== "trace";
+  if (name === "trace") showTrace();
   if (name === "log") showLog(logTime);
   try { sessionStorage.setItem("tab", name); } catch { }
 }
 function logOf(names, time = null) {
+  if (hasTrace && names.join() !== traceHosts.join()) {
+    traceHosts = names;
+    traceId = null;
+    if (tab === "trace") showTrace();
+  }
   if (!hasLog) return;
   $("tab-log").textContent = names.length ? `Kernel log of ${names.join(" and ")}` : "Kernel log";
   // Selecting something else in the same host does not move the log.
@@ -643,48 +683,53 @@ function change(action) {
 $("change-cancel").addEventListener("click", () => $("change").close());
 $("change").addEventListener("close", () => { busy = false; });
 $("change").addEventListener("cancel", ev => { if ($("change-ok").disabled && !$("change-ok").hidden) ev.preventDefault(); });
+// Makes the change on all the hosts at the same time. The password is remembered if it was right.
+async function sendChange({ hosts, host, command }, password) {
+  const one = async host => {
+    const response = await fetch("/api/change", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Change-Password": encodeURIComponent(password) },
+      body: JSON.stringify({ host, command }),
+    });
+    if (response.status === 403) return { again: true, done: false, message: "Wrong password", margins: [] };
+    if (response.status !== 200) return { done: false, message: `Not done: ${await response.text() || response.status}`, margins: [] };
+    const result = await response.json();
+    return { ...result, message: result.done ? result.message : `Failed: ${result.message}` };
+  };
+  const all = hosts || [host];
+  const results = await Promise.all(all.map(h => one(h).catch(() =>
+    ({ done: false, message: "No answer from the collector. It may have been done, see the history.", margins: [] }))));
+  const again = results.some(r => r.again);
+  try {
+    if (again) sessionStorage.removeItem("change-password");
+    else sessionStorage.setItem("change-password", password);
+  } catch { }
+  return {
+    again, done: results.every(r => r.done), margins: results.flatMap(r => r.margins),
+    message: again ? "Wrong password"
+      : results.map((r, i) => r.message && (all.length > 1 ? `${all[i]}: ${r.message}` : r.message)).filter(Boolean).join(" · "),
+  };
+}
 $("change").querySelector("form").addEventListener("submit", async ev => {
   ev.preventDefault();
-  const status = $("change-status"), password = $("change-password").value;
+  const status = $("change-status");
   const show = (text, bad) => { status.textContent = text; status.className = bad ? "bad" : ""; };
   $("change-ok").disabled = $("change-cancel").disabled = true;
   show("Working…");
   if (current.margining) current.command.test = $("change-kind").value;
   $("change-margins").replaceChildren();
-  let again = false, close = false;
-  try {
-    const response = await fetch("/api/change", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Change-Password": encodeURIComponent(password) },
-      body: JSON.stringify({ host: current.host, command: current.command }),
-    });
-    if (response.status === 403) {
-      again = true;
-      show("Wrong password", true);
-      sessionStorage.removeItem("change-password");
-    } else {
-      sessionStorage.setItem("change-password", password);
-      if (response.status === 200) {
-        const result = await response.json();
-        // The margins are there to be read
-        close = result.done && !current.margining;
-        show(result.done ? "Done" : `Failed: ${result.message}`, !result.done);
-        if (result.margins.length) {
-          table("change-margins", ["Lane", "Side", "Margin"], result.margins.map(m => ({
-            cells: [m.lane, m.eye ? `${m.margin}, ${m.eye} eye` : m.margin,
-                    `${m.exceeds ? "> " : ""}${+m.value.toFixed(3)} ${m.unit}`],
-          })), "");
-        }
-      } else {
-        show(`Not done: ${await response.text() || response.status}`, true);
-      }
-    }
-  } catch {
-    show("No answer from the collector. It may have been done, see the history.", true);
+  const { again, done, message, margins } = await sendChange(current, $("change-password").value);
+  show(message || (done ? "Done" : "Failed"), !done || !!message);
+  if (margins.length) {
+    table("change-margins", ["Lane", "Side", "Margin"], margins.map(m => ({
+      cells: [m.lane, m.eye ? `${m.margin}, ${m.eye} eye` : m.margin,
+              `${m.exceeds ? "> " : ""}${+m.value.toFixed(3)} ${m.unit}`],
+    })), "");
   }
   $("change-cancel").disabled = false;
   $("change-ok").disabled = false;
-  if (close) {
+  // The margins and what went wrong are there to be read.
+  if (done && !message && !current.margining) {
     $("change").close();
   } else if (current.margining && !again) {
     $("change-ok").textContent = "Run again";
@@ -695,6 +740,7 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
     $("change-login").hidden = true;
     $("change-cancel").textContent = "Close";
   }
+  if (!again && current.after) current.after();
 });
 
 function selectHost(name, time = null) {
@@ -703,6 +749,7 @@ function selectHost(name, time = null) {
     select(`host ${name}`, name, [
       ["Kernel", h.kernel], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
       ["Changes", h.changeable === undefined ? null : h.changeable ? "allowed" : "not allowed"],
+      ["Tracing", h.tracing ? "on" : null],
       ["Read", h.time ? new Date(h.time * 1000).toLocaleString() : null],
       ["Domains", h.nodes.filter(n => n.kind === "router" && n.route === 0).length],
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
@@ -723,7 +770,7 @@ for (const h of hosts) {
   const offline = h.online === false
     ? ` · ⚠ offline since ${new Date(h.last_seen * 1000).toLocaleString()}` : "";
   const text = add(group, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
-                   `kernel ${h.kernel}${h.complete ? "" : " · reading ports and tunnels…"}`);
+                   `kernel ${h.kernel}${h.tracing ? " · tracing" : h.complete ? "" : " · reading ports and tunnels…"}`);
   if (offline || problems) add(text, "tspan", { class: "bad" }, `${offline}${problems}`);
   if (problems) add(text, "title", {}, h.errors.join("\n"));
 }
@@ -1312,6 +1359,226 @@ function restoreRegisters() {
 }
 const showSaved = restoreRegisters();
 
+// Control packets of the selected hosts, in the order they were sent and received.
+const TRACE_ROWS = 300, TRACE_NEAR = 400;
+const SAME_TRACE = 5;  // Seconds, the hosts are stopped at the same time
+let tracePackets = [], traceShown = [], traceRows = 0, traceAsked = 0, traceNote = "";
+const traceBox = $("trace");
+async function traceRequest(query) {
+  const response = await fetch(`/api/trace?${query}`);
+  if (response.status !== 200) throw new Error(`error ${response.status}`);
+  return response.json();
+}
+const traceTimes = async host => live ? (await traceRequest(new URLSearchParams({ host }))).map(t => ({ ...t, host }))
+  : lab.traces.map((t, id) => ({ id, host: t.host, time: t.time, packets: t.entries.length })).filter(t => t.host === host);
+const traceFind = id => live ? traceRequest(`id=${id}`) : { ...lab.traces[id], id };
+const tracedHosts = () => lab.hosts.filter(h => traceHosts.includes(h.name));
+// Puts traces of different hosts together if they were stopped at the same time. The newest is first.
+function traceGroups(all) {
+  const groups = [];
+  for (const t of all.flat().sort((a, b) => b.time - a.time)) {
+    const same = groups.find(g => g[0].time - t.time < SAME_TRACE && !g.some(o => o.host === t.host));
+    if (same) same.push(t);
+    else groups.push([t]);
+  }
+  return groups;
+}
+let traceGroup = [];
+function traceStatus(text) {
+  tracePackets = traceShown = [];
+  traceBox.replaceChildren();
+  if (text) add(traceBox, "div", { class: "status" }, text);
+}
+function traceControls(times) {
+  const hosts = tracedHosts(), on = hosts.filter(h => h.tracing);
+  $("trace-info").textContent = on.length ? `Tracing ${on.map(h => h.name).join(" and ")}` : "";
+  $("trace-info").classList.toggle("tracing-on", on.length > 0);
+  $("trace-run").hidden = !live || !hosts.length;
+  $("trace-run").disabled = !hosts.some(h => h.traceable);
+  $("trace-run").title = $("trace-run").disabled ? "Changes are not allowed on this host, or the agent is too old" : "";
+  $("trace-run").textContent = on.length ? "Stop tracing" : "Start tracing";
+  $("trace-run").classList.toggle("main", on.length > 0);
+  for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-save"]) $(id).hidden = !times;
+  if (!live) $("trace-save").hidden = true;
+}
+async function showTrace(id = traceId, { rows = TRACE_ROWS, top = 0 } = {}) {
+  const mine = ++traceAsked;
+  traceControls(false);
+  if (!traceHosts.length) {
+    traceStatus("Select a host, or a link between two of them.");
+    return;
+  }
+  const running = tracedHosts().some(h => h.tracing);
+  try {
+    const groups = traceGroups(await Promise.all(traceHosts.map(traceTimes)));
+    if (mine !== traceAsked) return;
+    if (!groups.length) {
+      traceStatus([traceNote, running ? "Tracing. Stop it to see the packets." : "Nothing has been traced yet."].filter(Boolean).join(" · "));
+      return;
+    }
+    traceGroup = groups.find(g => g.some(t => t.id === id)) || groups[0];
+    const found = await Promise.all(traceGroup.map(t => traceFind(t.id)));
+    if (mine !== traceAsked) return;
+    traceId = traceGroup[0].id;
+    options("trace-time", groups.map(g => [g[0].id, `${regClock(g[0].time)}, ${count(g.reduce((n, t) => n + t.packets, 0), "packet")}`]), traceId);
+    tracePackets = found.flatMap(t => t.entries.map(e => ({ ...e, host: t.host, decoded: t.registers })));
+    tracePackets.sort((a, b) => a.time - b.time);
+    const routers = [...new Set(tracePackets.map(routerOf))].sort();
+    const old = $("trace-router").value;
+    options("trace-router", [["", "All routers"], ...routers.map(k => [k, k])], routers.includes(old) ? old : "");
+    traceControls(true);
+    const lost = found.filter(t => t.lost).map(t => `${t.lost} oldest packets of ${t.host} did not fit`);
+    traceNotes = [traceNote, running ? "Tracing now, this is the previous one" : "", ...lost].filter(Boolean).join(" · ");
+    drawTrace(rows);
+    traceBox.scrollTop = top;
+  } catch (err) {
+    if (mine === traceAsked) traceStatus(`Could not get the trace: ${err.message}`);
+  }
+}
+let traceNotes = "";
+const routerOf = e => `${traceHosts.length > 1 ? `${e.host} ` : ""}${e.domain}-${e.route}`;
+const isAccess = e => /^(Read|Write) /.test(e.type);
+// Name of the event or error, for other packets this is empty.
+const eventOf = e => isAccess(e) ? "" : e.registers.flatMap(([, i]) => e.decoded[i].fields)
+  .filter(f => f.name === "Event Code").map(f => f.text || `0x${hex(f.value)}`).join();
+const isBad = e => e.dropped || /error/i.test(e.type) || eventOf(e).startsWith("ERR_");
+const registerText = r => `${r.name || ""} 0x${hex(r.value, 8)}`;
+function drawTrace(rows = TRACE_ROWS) {
+  const text = $("trace-text").value.toLowerCase(), type = $("trace-type").value, router = $("trace-router").value;
+  traceShown = tracePackets.filter(e =>
+    (!router || routerOf(e) === router) && (!type || (type === "other" ? !isAccess(e) : type === "bad" ? isBad(e) : e.type.startsWith(type))) &&
+    (!text || [e.type, eventOf(e), e.task, e.name || "", e.offset === null ? "" : `0x${hex(e.offset, 4)}`,
+               ...e.registers.map(([, i]) => registerText(e.decoded[i]))].some(s => s.toLowerCase().includes(text))));
+  traceBox.replaceChildren();
+  const status = [traceNotes, traceShown.length ? "" : tracePackets.length ? "Nothing to show" : "There were no packets"].filter(Boolean);
+  if (status.length) add(traceBox, "div", { class: "status" }, status.join(" · "));
+  traceRows = 0;
+  if (!traceShown.length) return;
+  const t = add(traceBox, "table");
+  const head = add(add(t, "thead"), "tr");
+  for (const c of ["Time", "Since previous", ...(traceHosts.length > 1 ? ["Host"] : []), "Packet", "Router", "Adapter", "Register", "Value"]) add(head, "th", { scope: "col" }, c);
+  add(t, "tbody");
+  extendTrace(rows);
+}
+function extendTrace(count = TRACE_ROWS) {
+  const body = traceBox.querySelector("tbody");
+  for (const e of traceShown.slice(traceRows, traceRows + count)) {
+    const previous = traceShown[traceRows++ - 1];
+    const kind = isBad(e) ? "bad" : !isAccess(e) ? "event" : e.sent ? "sent" : "received";
+    const tr = add(body, "tr", { class: `packet ${kind}`, tabindex: 0, "aria-expanded": false });
+    const time = new Date(e.time * 1000);
+    const micros = String(Math.floor(e.time % 1 * 1e6 + 0.5) % 1000000).padStart(6, "0");
+    add(tr, "td", { title: `${time.toLocaleString()}, ${e.task}` }, `${time.toLocaleTimeString([], { hour12: false })}.${micros}`);
+    add(tr, "td", {}, previous ? `+${(e.time - previous.time).toFixed(6)}` : "");
+    if (traceHosts.length > 1) add(tr, "td", {}, e.host);
+    add(tr, "td", { class: "type" }, `${e.sent ? "→" : "←"} ${e.type}${e.dropped ? ", dropped" : ""}`);
+    add(tr, "td", {}, `${e.domain}-${e.route}`);
+    add(tr, "td", {}, e.adapter === null ? "" : e.adapter);
+    const space = e.space && !["Router", "Adapter"].includes(e.space) ? `${e.space} ` : "";
+    const first = e.registers.length ? e.decoded[e.registers[0][1]] : null;
+    add(tr, "td", {}, e.offset === null ? "" : `${space}${e.name || (first && first.name) || ""} 0x${hex(e.offset, 4)}`.trim());
+    const event = eventOf(e);
+    add(tr, "td", {}, event ? event : e.registers.slice(0, 2).map(([, i]) => `0x${hex(e.decoded[i].value, 8)}`).join(" ") +
+                      (e.registers.length > 2 ? ` … ${e.registers.length} in total` : ""));
+    const toggle = () => openPacket(tr, e);
+    tr.addEventListener("click", () => { if (!String(getSelection())) toggle(); });
+    tr.addEventListener("keydown", ev => { if (ev.key === "Enter") toggle(); });
+  }
+}
+function openPacket(tr, e) {
+  const open = tr.classList.toggle("open");
+  tr.setAttribute("aria-expanded", open);
+  if (!open) { tr.nextSibling.remove(); return; }
+  const row = document.createElement("tr");
+  tr.after(row);
+  const box = add(row, "td", { class: "contents", colspan: tr.children.length });
+  if (!e.registers.length) { add(box, "span", { class: "summary" }, `No contents. Sent by ${e.task}.`.replace("Sent by", e.sent ? "Sent by" : "Received in")); return; }
+  const body = add(add(box, "table"), "tbody");
+  for (const [offset, i] of e.registers) {
+    const r = e.decoded[i];
+    const line = add(body, "tr", { class: "reg" });
+    add(line, "td", {}, `0x${hex(offset, 4)}`);
+    add(line, "td", {}, r.name || "");
+    add(line, "td", {}, `0x${hex(r.value, 8)}`);
+    add(line, "td");
+    for (const f of r.fields) {
+      const field = add(body, "tr", { class: `field${f.value ? "" : " zero"}` });
+      add(field, "td");
+      add(field, "td", {}, f.name);
+      const value = add(field, "td", {}, `0x${hex(f.value)}`);
+      if (f.value > 9) add(value, "span", { class: "decimal" }, ` (${f.value})`);
+      add(field, "td", {}, f.text || "");
+    }
+  }
+}
+// Asks the password only if it is not known yet.
+async function runTrace() {
+  const on = tracedHosts().filter(h => h.tracing), enabled = !on.length;
+  const hosts = (enabled ? tracedHosts().filter(h => h.traceable) : on).map(h => h.name);
+  const action = {
+    title: `${enabled ? "Start" : "Stop"} tracing on ${hosts.join(" and ")}`, ok: enabled ? "Start" : "Stop", hosts,
+    text: enabled ? "Records all the control packets until it is stopped. The previous contents of the trace buffer of the kernel are lost."
+                  : "Stops recording and gets the packets.",
+    command: { operation: "trace", enabled },
+    after: () => { traceId = null; showTrace(); },
+  };
+  let password = null;
+  try { password = sessionStorage.getItem("change-password"); } catch { }
+  if (!password) { change(action); return; }
+  reading = true;
+  traceAsked++;
+  $("trace-run").disabled = true;
+  if (!enabled) traceStatus("Getting the packets…");
+  const { again, message } = await sendChange(action, password);
+  reading = false;
+  if (again) { change(action); return; }
+  traceId = null;
+  traceNote = message;
+  showTrace();
+}
+if (hasTrace) {
+  $("tab-trace").hidden = false;
+  $("trace-time").addEventListener("change", () => showTrace(+$("trace-time").value));
+  $("trace-router").addEventListener("change", () => drawTrace());
+  $("trace-type").addEventListener("change", () => drawTrace());
+  let typing;
+  $("trace-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => drawTrace(), 200); });
+  $("trace-run").addEventListener("click", runTrace);
+  // There is one file for each host.
+  $("trace-save").addEventListener("click", () => {
+    for (const { id } of traceGroup) {
+      const link = add(document.body, "a", { href: `/api/trace?id=${id}&raw=1`, download: "" });
+      link.click();
+      link.remove();
+    }
+  });
+  traceBox.addEventListener("scroll", () => {
+    if (traceRows < traceShown.length && traceBox.scrollHeight - traceBox.scrollTop - traceBox.clientHeight < TRACE_NEAR) extendTrace();
+  });
+  if (live) {
+    addEventListener("pagehide", () => {
+      try {
+        sessionStorage.setItem("trace", JSON.stringify({ hosts: traceHosts, id: traceId, type: $("trace-type").value,
+          text: $("trace-text").value, router: $("trace-router").value, rows: traceRows, top: traceBox.scrollTop }));
+      } catch { }
+    });
+  }
+}
+function restoreTrace() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("trace"));
+    if (!live || !saved) return;
+    if (saved.hosts.join() !== traceHosts.join()) return;
+    $("trace-type").value = saved.type;
+    $("trace-text").value = saved.text;
+    // Show the new one if it was just stopped.
+    if (sessionStorage.getItem("tab") !== "trace") { traceId = saved.id; return; }
+    options("trace-router", [[saved.router, saved.router]], saved.router);
+    return () => showTrace(saved.id, { rows: Math.max(TRACE_ROWS, saved.rows), top: saved.top });
+  } catch { }
+}
+const showSavedTrace = restoreTrace();
+
 const tabs = [...$("tabs").children].filter(b => !b.hidden);
 for (const button of tabs) {
   button.addEventListener("click", () => openTab(button.getAttribute("aria-controls")));
@@ -1330,6 +1597,7 @@ $("tab-links").textContent = `Links (${edges.length})`;
   try { saved = sessionStorage.getItem("tab"); } catch { }
   openTab(tabs.some(b => b.id === `tab-${saved}`) ? saved : "tunnels");
   if (showSaved) showSaved();
+  if (showSavedTrace) showSavedTrace();
 }
 
 // Divides the height between the topology and what is below it.

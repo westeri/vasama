@@ -22,7 +22,7 @@ def data_directory():
 
 
 def view(args):
-    from . import kernellog, registers, topology
+    from . import kernellog, registers, topology, traces
 
     states = {}
     for arg in args.state:
@@ -42,6 +42,8 @@ def view(args):
     if not args.json:
         combined["registers"] = [r for name, state in states.items()
                                  for r in registers.from_state(name, state)]
+        found = (traces.from_state(name, state) for name, state in states.items())
+        combined["traces"] = [t for t in found if t]
     output = json.dumps(combined, indent=2) + "\n" if args.json else page.render(combined)
     if args.output == "-":
         sys.stdout.write(output)
@@ -135,7 +137,7 @@ def main():
                        help="create the key from this and UUID of the system instead")
     command.add_argument("--user", default="nobody", help="user that the network process runs as")
     command.add_argument("--allow-changes", action="store_true",
-                         help="allow port reset, PCIe authorization and margining from the page")
+                         help="allow port reset, PCIe authorization, margining and tracing from the page")
     command.add_argument("--full-log", action="store_true",
                          help="send the whole kernel log, not only messages about USB4 and warnings")
     command.add_argument("--input", metavar="FILE",

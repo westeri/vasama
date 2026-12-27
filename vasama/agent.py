@@ -31,7 +31,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, kernellog, lab, registers, topology
+from . import changes, kernellog, lab, registers, topology, traces
 
 # Reading the topology wakes up the hardware and takes seconds, so do not do it all the time.
 MIN_INTERVAL = 10
@@ -49,7 +49,7 @@ LOG_BATCH = 500
 PRODUCT_UUID = "/sys/class/dmi/id/product_uuid"
 
 MAX_COMMAND = 16384
-MAX_ANSWER = 3 << 20
+MAX_ANSWER = 15 << 20
 MAX_PART = 65536  # Of the answer, all of it does not fit to the socket
 SEND_TIMEOUT = 10
 CHANGE_TIMEOUT = 30
@@ -132,7 +132,8 @@ class Reader:
         self.commands = commands
         self.allow_changes = allow_changes
         self.change = None  # Process that makes a change or reads registers
-        self.is_read = False
+        self.keeps_topology = False
+        self.tracing = False
         self.name = name
         self.host = None
         self.changed = True
@@ -146,6 +147,9 @@ class Reader:
         self.activated = []
 
     def send(self, host):
+        host = {k: v for k, v in host.items() if k != "tracing"}
+        if self.tracing:
+            host["tracing"] = True
         # Time is different each time.
         if self.host and {**host, "time": None} == {**self.host, "time": None}:
             return
@@ -256,10 +260,15 @@ class Reader:
             log("Refused a change, there is one already")
             return
         request = parse_request(data)
+        if changes.is_trace(request["command"]) and self.allow_changes:
+            # Otherwise these are in the trace.
+            while self.pipe is not None:
+                self.continue_full()
+            self.tracing = True
         pid = os.fork()
         if pid:
             self.change = pid
-            self.is_read = registers.is_read(request["command"])
+            self.keeps_topology = is_read(request["command"]) or changes.is_trace(request["command"])
             return
         try:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -274,7 +283,8 @@ class Reader:
         if self.change is None or os.waitpid(self.change, os.WNOHANG)[0] == 0:
             return
         self.change = None
-        if self.is_read:
+        self.update_tracing()
+        if self.keeps_topology:
             return
         # There may not be an event about it.
         self.changed = True
@@ -282,17 +292,27 @@ class Reader:
         self.settled_at = time.monotonic() + SETTLE
         self.send_quick()
 
+    def update_tracing(self):
+        self.tracing = traces.is_enabled()
+        if self.host:
+            self.send(self.host)
+
     def run(self, network):
         import tbtools
 
         tbtools.mount_debugfs()
+        traces.prepare()
         # This must be before the first read so that nothing is missed.
         monitor = tbtools.Monitor()
         self.send_quick()
 
         while os.waitpid(network, os.WNOHANG)[0] == 0:
             timeout = 5
-            if self.changed and self.pipe is None:
+            if self.change is None:
+                # This can be started by others too.
+                self.update_tracing()
+            # Reading the topology would fill the trace.
+            if self.changed and self.pipe is None and not self.tracing:
                 left = max(self.read_at, self.settled_at) - time.monotonic()
                 if left <= 0:
                     self.start_full()
@@ -335,7 +355,13 @@ def parse_request(data):
     return {"id": "", "command": None}
 
 
+def is_read(command):
+    return registers.is_read(command) or traces.is_read(command)
+
+
 def answer(request, allow_changes):
+    if traces.is_read(request["command"]):
+        return read_trace(request)
     if registers.is_read(request["command"]):
         return read_registers(request)
     return make_change(request, allow_changes)
@@ -370,8 +396,8 @@ def receive_answer(commands, request):
 def encode_answer(result):
     data = json.dumps(result, separators=(",", ":")).encode()
     if len(data) > MAX_ANSWER:
-        result = {**result, "done": False, "message": "there are too many registers",
-                  "registers": []}
+        result = {**result, "done": False, "message": "there is too much data",
+                  **({"trace": None} if "trace" in result else {"registers": []})}
         data = json.dumps(result).encode()
     return data
 
@@ -380,6 +406,16 @@ def read_registers(request):
     result = {"id": request["id"], "done": False, "message": "", "registers": []}
     try:
         result["registers"] = registers.run(request["command"])
+        result["done"] = True
+    except (OSError, LookupError, TypeError, ValueError) as err:
+        result["message"] = str(err)[:200] or type(err).__name__
+    return result
+
+
+def read_trace(request):
+    result = {"id": request["id"], "done": False, "message": "", "trace": None}
+    try:
+        result["trace"] = traces.read()
         result["done"] = True
     except (OSError, LookupError, TypeError, ValueError) as err:
         result["message"] = str(err)[:200] or type(err).__name__
@@ -427,7 +463,10 @@ class Client:
         """
         connection = http.client.HTTPSConnection(*self.address, timeout=30, context=self.context)
         try:
+            connection.connect()
+            # The collector finds out from the time how different the clocks are.
             connection.request("POST", path, body, {**self.headers, "X-Age": f"{age:.1f}",
+                                                   "X-Time": f"{time.time():.6f}",
                                                    **(headers or {})})
             response = connection.getresponse()
             return response.status, response.read()
@@ -461,15 +500,17 @@ def forward_change(commands, data):
     try:
         return receive_answer(commands, request)
     except TimeoutError:
-        contents = "registers" if registers.is_read(request["command"]) else "margins"
+        contents = ({"trace": None} if traces.is_read(request["command"])
+                    else {"registers": []} if registers.is_read(request["command"])
+                    else {"margins": []})
         return json.dumps(
-            {"id": request["id"], "done": False, "message": "no answer", contents: []}
+            {"id": request["id"], "done": False, "message": "no answer", **contents}
         ).encode()
 
 
 def command_loop(client, commands, allow_changes=True):
     """Waits for requests from the collector, so there is no need to listen on any port."""
-    headers = {"X-Allow": "registers, changes" if allow_changes else "registers"}
+    headers = {"X-Allow": "registers, changes, trace" if allow_changes else "registers"}
     retry = 1
     while True:
         wait = 0

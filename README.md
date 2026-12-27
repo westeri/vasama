@@ -79,6 +79,21 @@ What was read is kept in the database, and is compared to the previous one by
 default. Use "Compare to this" and then select something else to compare two
 adapters, routers or hosts.
 
+## Trace
+
+Select a host, or a link between two hosts, and open the Trace tab to record
+control packets of the driver. The hosts need to allow changes for this. With two
+hosts the packets of both are in the same list, differences between their clocks
+are corrected.
+
+The packets are shown after the tracing is stopped. Up to 20000 of the newest ones
+are kept from each host. The topology on the page is not fully updated during
+tracing, because reading it would fill the trace.
+
+Download gives the trace as it was in the kernel, use `tbtrace dump --input` to
+see it. Only trace on a system where nobody else uses the trace buffer of the
+kernel.
+
 ## Images
 
 This installs the agent to Buildroot in `~/devel/buildroot/output/target` so that
@@ -104,6 +119,7 @@ By default nothing can be changed from the page. Start the agent with
 `--allow-changes` to allow these on that host:
 
 - Reset of a USB4 port
+- Start and stop tracing
 - Authorize and de-authorize PCIe tunnel of a router
 - Receiver margining of a link or a retimer, in hardware if it is supported.
   Software margining takes longer. Needs a kernel with
@@ -128,8 +144,8 @@ Take the states with `tbdump --export` on each host and create a page of them:
 $ python3 -m vasama view lab2=lab2.json lab3=lab3.json.gz -o lab.html
 ```
 
-The page has the registers too, and the kernel log and sideband registers if they
-are in the state (`tbdump --export --dmesg --sideband`).
+The page has the registers too, and the kernel log, sideband registers and trace if
+they are in the state (`tbdump --export --all`).
 This works without the collector, also on other systems than Linux.
 
 Use `--json` to get the same data for scripts.

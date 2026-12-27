@@ -20,7 +20,7 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, certificates, changes, collector, database, registers
+from vasama import agent, certificates, changes, collector, database, registers, traces
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -442,12 +442,59 @@ class Network(unittest.TestCase):
             self.assertEqual((status, json.loads(data)["registers"]), (200, many))
         with (unittest.mock.patch.object(registers, "run", return_value=many),
               unittest.mock.patch.object(agent, "MAX_ANSWER", 200000)):
-            self.assertEqual(self.read(READ), (409, b"there are too many registers"))
+            self.assertEqual(self.read(READ), (409, b"there is too much data"))
         self.assertEqual(self.read(READ, host="other")[0], 409)
         self.assertEqual(self.read({**READ, "adapter": 64})[0], 400)
         self.assertEqual(self.read(RESET)[0], 400)
         self.assertEqual(self.read(READ, viewer=b"wrong")[0], 401)
         self.assertEqual(self.read(READ, content_type="text/plain")[0], 415)
+
+    def test_trace(self):
+        start, stop = ({"operation": "trace", "enabled": enabled} for enabled in (True, False))
+        entry = {"time": 100.0, "sent": True, "type": "Read Request", "dropped": False, "domain": 0,
+                 "route": "1", "adapter": 1, "space": "Adapter", "offset": 0, "name": "ADP_CS_0",
+                 "task": "x", "registers": [[0, 0]]}
+        trace = {"entries": [entry], "registers": [{"name": None, "value": 1, "fields": []}],
+                 "lost": 2, "raw": "# tracer: nop\n"}
+        with (unittest.mock.patch.object(changes, "run", return_value=[]),
+              unittest.mock.patch.object(traces, "read", return_value=trace)):
+            self.start_agent()
+            self.assertTrue(json.loads(self.change(start)[1])["done"])
+            self.assertEqual(json.loads(self.get("/api/trace?host=lab2")[1]), [])
+            self.assertTrue(json.loads(self.change(stop)[1])["done"])
+        (found,) = json.loads(self.get("/api/trace?host=lab2")[1])
+        self.assertEqual(found["packets"], 1)
+        data = json.loads(self.get(f"/api/trace?id={found['id']}")[1])
+        self.assertNotIn("raw", data)
+        self.assertEqual((data["lost"], data["registers"]), (2, trace["registers"]))
+        self.assertAlmostEqual(data["entries"][0]["time"], 100, delta=0.5)
+        # Clock of the agent is behind.
+        request = {"id": "1", "command": traces.READ, "result": None}
+        self.server.collector.requests["x"] = request
+        result = {"id": "1", "done": True, "message": "", "trace": {**trace, "entries": [dict(entry)]}}
+        self.server.collector.set_result("x", result, 3.5)
+        del self.server.collector.requests["x"]
+        self.assertEqual(request["result"]["trace"]["entries"][0]["time"], 103.5)
+        self.assertEqual(self.get(f"/api/trace?id={found['id']}&raw=1"), (200, b"# tracer: nop\n"))
+        self.assertEqual(self.get("/api/trace?id=9")[0], 404)
+        self.assertEqual(self.get("/api/trace?id=x")[0], 400)
+        events = json.loads(self.get("/api/lab")[1])["history"]
+        self.assertEqual([e["what"] for e in events], ["Stop tracing"] * 2 + ["Start tracing"] * 2)
+
+    def test_trace_fails(self):
+        self.start_agent()
+        with (unittest.mock.patch.object(changes, "run", return_value=[]),
+              unittest.mock.patch.object(traces, "read", side_effect=OSError("broken"))):
+            result = json.loads(self.change({"operation": "trace", "enabled": False})[1])
+        self.assertTrue(result["done"])
+        self.assertIn("broken", result["message"])
+
+    def test_tracing(self):
+        self.start_agent()
+        for tracing in (True, False):
+            self.send(self.client, {**host(), **({"tracing": True} if tracing else {})})
+            (found,) = json.loads(self.get("/api/lab")[1])["hosts"]
+            self.assertEqual((found["tracing"], found["traceable"]), (tracing, True))
 
     def test_late_answer(self):
         root, network = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
