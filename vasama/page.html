@@ -802,7 +802,8 @@ function laneActions(host, n, adapter) {
   const what = `${host.name} ${n.id} port ${adapter}`;
   const common = { danger: true, host: host.name, device: `${host.name} ${n.id}`, where: what };
   const target = { device: n.id, uuid: n.uuid, adapter };
-  const peer = host.nodes.some(o => o.kind === "xdomain" && o.parent === n.id && o.parent_adapter === adapter);
+  // The driver leaves lane 1 of a loop as it is.
+  const peer = host.nodes.some(o => o.kind === "xdomain" && o.parent === n.id && o.parent_adapter === adapter && !loopbacks.has(o));
   const again = "Everything behind this port is disconnected and connected again. PCIe tunnels may need to be authorized again.";
   return [...(p.lanes ? [{
     ...common, title: `Retrain ${what}`, ok: "Retrain",
