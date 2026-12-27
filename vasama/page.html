@@ -1416,8 +1416,8 @@ async function runData(show) {
   show("Opening the streams…");
   let result, hops;
   // The network driver can have some of these. Both ends must be free before anything is opened.
-  for (const first of [10, 12, 14, 16, 18]) {
-    const pair = ends.length > 1 ? [first, first + 1] : [first, first];
+  // If the streams are open already it has to be the same pair, and that can be either way.
+  for (const pair of [10, 12, 14, 16, 18].flatMap(i => ends.length > 1 ? [[i, i + 1], [i + 1, i]] : [[i, i]])) {
     hops = e => ({ in_hopid: pair[e.i], out_hopid: pair[1 - e.i], send: false, receive: false });
     result = await step("reserve", hops);
     if (result.done || !result.message.includes("HopID is in use")) break;

@@ -312,7 +312,8 @@ class Collector:
         what = changes.describe(command)
         self.database.add_change(now, name, who, action, command, message, margins, data)
         if streams.is_test(command) and (
-                action == "requested" or action == "done" and command["step"] != "run"):
+                action == "requested" or action == "done" and command["step"] != "run"
+                or message == streams.IN_USE):
             return  # There are many of these in one test
         details = (message or changes.describe_margins(margins) or streams.describe_data(data)
                    or f"by {who}")
