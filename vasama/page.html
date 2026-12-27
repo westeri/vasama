@@ -101,6 +101,9 @@ svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px;
 .gone { fill: none; stroke: var(--bad); stroke-width: 2; stroke-dasharray: 5 4; opacity: 0; pointer-events: none;
         animation: fade 6s ease-in var(--since) backwards; }
 .gone text { fill: var(--bad); stroke: none; }
+@keyframes reading { from { stroke-dashoffset: 25; } to { stroke-dashoffset: -100; } }
+.reading { stroke: var(--focus); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 25 200; animation: reading 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .reading { animation: none; stroke-dasharray: none; } }
 @media (prefers-reduced-motion: reduce) { .changed-now, .changed-now *, .gone { animation-timing-function: step-end; } }
 .tracing .tunnel:not(.traced), .tracing .node:not(.traced) { opacity: .2; }
 .tracing .tunnel.traced { stroke-width: 4; }
@@ -163,6 +166,9 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
                border-radius: 6px; padding: 5px 8px; }
 #change-form:not(:empty) { margin: 10px 0; }
 #change-status:not(:empty) { margin-top: 10px; }
+#change-progress:not([hidden]) { display: flex; gap: 10px; align-items: center; margin-top: 6px; }
+#change-progress progress { flex: 1; min-width: 0; accent-color: var(--focus); }
+#change-progress span { min-width: 40px; text-align: right; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 #change-form label { font-size: 13px; }
 #change-form input[type="text"]:not(#note-text) { font: 13px ui-monospace, monospace; }
 #change-form .hint { color: var(--good); }
@@ -390,6 +396,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
     <label id="change-login">Password for changes<input id="change-password" type="password" autocomplete="off" required></label>
     <div id="change-form"></div>
     <p id="change-status" role="status"></p>
+    <div id="change-progress" hidden><progress aria-labelledby="change-status"></progress><span aria-hidden="true"></span></div>
     <div id="change-margins"></div>
     <div class="buttons"><button type="button" id="change-cancel">Cancel</button><button class="main" id="change-ok"></button></div>
   </form>
@@ -1086,6 +1093,36 @@ function authorizeAction(host, n) {
 const portActions = (host, n) =>
   n.ports.filter(p => !p.upstream).flatMap(p => [...laneActions(host, n, p.adapter), ...resetAction(host, n, p.adapter)]);
 
+// Shows how much of it is ready. If the next step is known to take the given time, moves there by
+// itself. Without a part it is only known that something is going on. The time is from the beginning
+// of everything, or of what the text is about if it is told how much of that has passed.
+let progressSince = null, progressTimer = null;
+function showProgress(part = null, next = part, seconds = 0, passed = null) {
+  const box = $("change-progress"), bar = box.querySelector("progress"), begin = Date.now();
+  if (progressSince === null) progressSince = begin;
+  const draw = () => {
+    if (part === null) bar.removeAttribute("value");
+    else bar.value = part + (seconds && (next - part) * Math.min(1, (Date.now() - begin) / 1000 / seconds));
+    const past = Math.floor(passed === null ? (Date.now() - progressSince) / 1000
+                                            : passed + Math.min(seconds, (Date.now() - begin) / 1000));
+    box.querySelector("span").textContent = past < 60 ? `${past} s` : `${Math.floor(past / 60)}:${String(past % 60).padStart(2, "0")}`;
+  };
+  clearInterval(progressTimer);
+  progressTimer = setInterval(draw, 200);
+  draw();
+  box.hidden = false;
+}
+function hideProgress(done = false) {
+  const box = $("change-progress"), bar = box.querySelector("progress");
+  clearInterval(progressTimer);
+  progressSince = null;
+  box.hidden = !done || !bar.hasAttribute("value");
+  if (box.hidden) return;
+  // Shows that it got to the end.
+  bar.value = 1;
+  progressTimer = setTimeout(() => hideProgress(), 700);
+}
+
 let current = null;
 function change(action) {
   current = action;
@@ -1093,6 +1130,7 @@ function change(action) {
   $("change-title").textContent = action.title;
   $("change-text").textContent = action.text;
   $("change-status").textContent = "";
+  hideProgress();
   $("change-ok").textContent = action.ok;
   $("change-ok").classList.toggle("danger", !!action.danger);
   $("change-ok").hidden = false;
@@ -1160,23 +1198,25 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   ev.preventDefault();
   const status = $("change-status");
   const show = (text, bad) => { status.textContent = text; status.className = bad ? "bad" : ""; };
+  const showStep = (text, ...progress) => { show(text); showProgress(...progress); };
   if (current.collect) {
     const { problem, ...values } = current.collect();
     if (problem) { show(problem, true); return; }
     Object.assign(current.command, values);
   }
   $("change-ok").disabled = $("change-cancel").disabled = true;
-  show("Working…");
+  showStep("Working…");
   trainedAfter = null;
   if (current.choice) {
     const { key, options } = current.choice;
     current.command[key] = options[$("change-value").selectedIndex][0];
   }
   const trainings = current.margining && $("trainings") ? +$("trainings").value : 0;
-  const { again, done, message, margins } = current.run ? await current.run(show)
-    : current.receivers ? await runLink(trainings, show)
-    : trainings ? await runTrainings(trainings, show)
+  const { again, done, message, margins } = current.run ? await current.run(showStep)
+    : current.receivers ? await runLink(trainings, showStep)
+    : trainings ? await runTrainings(trainings, showStep)
     : await (current.margining ? measureMargins : sendChange)(current, $("change-password").value);
+  hideProgress(done && !message);
   // The time is in the results.
   show(message || (!done ? "Failed" : margins.length ? "" : "Done"), !done || !!message);
   if (margins.length) await showMargins(current);
@@ -1241,15 +1281,16 @@ async function runTrainings(count, show) {
   stop.textContent = "Stop";
   stop.disabled = false;
   // This tells if the test works at all before anything is disconnected.
-  show("Measuring the current one…");
+  // The current one is one step too.
+  show("Measuring the current one…", 0);
   result = await measureMargins(action, password);
   if (result.done) await showMargins(action);
   while (trainingsLeft && result.done) {
     const text = `Training ${ready + 1} of ${count}`;
-    show(`${text}, waiting for the link…`);
+    show(`${text}, waiting for the link…`, (ready + 1) / (count + 1));
     result = await sendChange({ host: action.host, command: action.retrain }, password);
     if (!result.done) break;
-    show(`${text}, measuring…`);
+    show(`${text}, measuring…`, (ready + 1.5) / (count + 1));
     // The driver is still setting up the link. Retimers take longer.
     for (let left = 4; left; left--) {
       await wait(3000);
@@ -1564,10 +1605,11 @@ async function runLink(count, show) {
   const measure = async text => {
     let first = ready > 0;  // The driver is still setting up the link. Retimers take longer.
     for (const [i, r] of action.receivers.entries()) {
-      for (const test of tests) {
+      for (const [j, test] of tests.entries()) {
         if (!trainingsLeft) return false;
         if (r.failed[test]) continue;
-        show(`${text}${r.where}, ${test} (${i + 1} of ${action.receivers.length})…`);
+        show(`${text}${r.where}, ${test} (${i + 1} of ${action.receivers.length})…`,
+             (ready + (i + j / tests.length) / action.receivers.length) / (count + 1));
         let result;
         for (let left = ready ? 4 : 1; left; left--) {
           if (first) await wait(3000);
@@ -1590,7 +1632,7 @@ async function runLink(count, show) {
   if (good && !measured) { good = false; problem = "None of the receivers could be measured"; }
   while (good && trainingsLeft > 1) {
     const text = `Training ${ready + 1} of ${count}, `;
-    show(`${text}waiting for the link…`);
+    show(`${text}waiting for the link…`, (ready + 1) / (count + 1));
     const result = await sendChange({ host: action.trainer.host, command: action.trainer.retrain }, password);
     if (!result.done) { problem = result.message; break; }
     ready++;
@@ -1673,11 +1715,13 @@ async function runData(show) {
   }
   const phases = oneAtATime ? [[0], [1]] : [[0, 1]];
   if (result.done) action.results = ends.map(e => ({ ...e, seconds: 0, received: 0, errors: 0, lost: 0, wrong: 0, rates: [], problems: [] }));
+  const all = total * phases.length;
   let past = 0;
   for (const senders of phases) {
     for (let left = total; left > 0 && result.done && trainingsLeft; left -= piece) {
-      show(`${senders.length > 1 || ends.length < 2 ? "Sending" : `Sending from ${ends[senders[0]].name}`}, ${past} of ${total * phases.length} seconds…`);
       const seconds = Math.min(piece, left);
+      show(`${senders.length > 1 || ends.length < 2 ? "Sending" : `Sending from ${ends[senders[0]].name}`} for ${total} seconds…`,
+           past / all, (past + seconds) / all, seconds, total - left);
       const receives = e => ends.length < 2 || senders.includes(1 - e.i);
       result = await step("run", e => ({ ...hops(e), send: senders.includes(e.i), receive: receives(e) }), seconds, Date.now());
       past += seconds;
@@ -1770,6 +1814,7 @@ for (const h of hosts) {
                    `kernel ${h.kernel}${h.tracing ? " · tracing" : h.complete ? "" : past === null ? " · reading ports and tunnels…" : " · ports and tunnels were not read yet"}`);
   if (isOldAgent(h)) add(text, "tspan", { class: "old" }, " · ⚠ different agent");
   if (offline || problems) add(text, "tspan", { class: "bad" }, `${offline}${problems}`);
+  const isRead = h.complete || h.online === false || past !== null;
   // There may be only one router, or none.
   const needed = Math.ceil(offset + text.getComputedTextLength() + PAD);
   if (needed > h.box.w) {
@@ -1782,6 +1827,7 @@ for (const h of hosts) {
     }
   }
   if (problems) add(text, "title", {}, h.errors.join("\n"));
+  if (!isRead) add(group, "line", { class: "reading", pathLength: 100, x1: h.box.x + PAD, x2: h.box.x + needed - PAD, y1: h.box.y + 36, y2: h.box.y + 36 });
 }
 
 for (const p of index.values()) {
