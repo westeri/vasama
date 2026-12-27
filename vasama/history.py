@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Finds out what has changed on the hosts."""
 
 import collections

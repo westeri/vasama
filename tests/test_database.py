@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Database and kernel log."""
 
 import contextlib

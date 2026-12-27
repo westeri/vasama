@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Reads and writes registers of a router, an adapter or the sideband.
 
 The collector and the agent both check what is asked. Writing is one of the changes and needs an

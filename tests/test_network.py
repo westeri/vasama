@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Runs the collector and sends to it."""
 
 import base64

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Decoding of the traces."""
 
 import io

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Changes that can be made on a host over the network.
 
 The collector and the agent both check these. Only what is here can be done.

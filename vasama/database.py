@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Database of the collector.
 
 All the SQL is here so that it is possible to use another database later.

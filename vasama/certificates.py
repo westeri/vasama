@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Certificates of the collector and adding them to the browsers.
 
 Only uses commands that are in older OpenSSL and in LibreSSL of macOS as well.

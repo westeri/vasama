@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Traces control packets of the driver.
 
 Names of the registers are found out after the tracing is stopped, because that reads the

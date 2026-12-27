@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Converts devices and tunnels to plain data that can be sent as JSON.
 
 Everything that is included is listed here explicitly. Do not add all the

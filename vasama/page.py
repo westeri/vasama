@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Creates the page that shows the topology."""
 
 import json

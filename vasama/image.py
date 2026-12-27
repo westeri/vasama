@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Creates files that start the agent when a system boots from an image."""
 
 import pathlib

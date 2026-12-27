@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Saves full states and finds them again."""
 
 import base64

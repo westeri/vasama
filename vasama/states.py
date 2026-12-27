@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Saves everything tbtools can read from a host, the same as tbdump --export.
 
 The collector and the agent both use this.

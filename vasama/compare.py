@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Compares saved states of a host. Only the collector uses this."""
 
 import collections

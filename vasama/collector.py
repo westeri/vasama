@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Collects topologies from the agents and shows them.
 
 Agents identify themselves with a key they have created. Only hash of it is

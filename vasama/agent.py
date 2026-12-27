@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Sends topology of this host to the collector.
 
 There are two processes. The one that runs as root reads the hardware and only

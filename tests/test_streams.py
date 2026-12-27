@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Sending data through a link."""
 
 import contextlib

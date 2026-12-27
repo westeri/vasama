@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests a link between two hosts, or a loop, by sending data through it with USB4STREAM.
 
 The streams are opened once and kept open by a separate process until the link is disconnected.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Command line of vasama."""
 
 import argparse

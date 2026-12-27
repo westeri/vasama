@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Combines topologies of the hosts.
 
 This does not need tbtools so it can be used on a system without it.

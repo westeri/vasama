@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Checks what can be changed and how."""
 
 import sys

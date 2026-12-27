@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests that use made up states so they do not need any hardware."""
 
 import gzip

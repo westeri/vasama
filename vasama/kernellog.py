@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Reads the kernel log.
 
 The kernel gives a number to each message, so it is possible to continue from where it was left.
