@@ -101,6 +101,8 @@ def main():
     command.add_argument("--key", default="/var/lib/vasama/agent.key", metavar="FILE",
                          help="key that identifies this host, created if there is none")
     command.add_argument("--user", default="nobody", help="user that the network process runs as")
+    command.add_argument("--allow-changes", action="store_true",
+                         help="allow port reset and PCIe authorization from the page")
     command.add_argument("--input", metavar="FILE",
                          help="send saved state instead, output of tbdump --export")
     command.set_defaults(run=agent)

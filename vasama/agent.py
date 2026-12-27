@@ -3,6 +3,9 @@
 There are two processes. The one that runs as root reads the hardware and only
 writes to a pipe. The other one does everything that has to do with the network
 and does not have any privileges.
+
+If changes are allowed there is also a socket between the two. The one that runs
+as root checks everything that comes from it.
 """
 
 import collections
@@ -16,13 +19,15 @@ import pwd
 import re
 import secrets
 import select
+import signal
 import socket
 import ssl
 import sys
+import threading
 import time
 import urllib.parse
 
-from . import topology
+from . import changes, lab, topology
 
 # Reading the topology wakes up the hardware and takes seconds, so do not do it all the time.
 MIN_INTERVAL = 10
@@ -33,6 +38,9 @@ HEARTBEAT = 30
 PENDING_RETRY = 5
 MAX_RETRY = 60
 MAX_QUEUED = 50
+
+MAX_COMMAND = 4096
+CHANGE_TIMEOUT = 30
 
 
 def log(message):
@@ -87,8 +95,10 @@ def is_change(event, host):
 class Reader:
     """Reads the topology each time it changes. This is the part that needs root."""
 
-    def __init__(self, output, name):
+    def __init__(self, output, name, commands=None):
         self.output = output
+        self.commands = commands  # Socket if changes are allowed
+        self.change = None
         self.name = name
         self.host = None
         self.changed = True
@@ -187,6 +197,38 @@ class Reader:
         self.settled_at = min(now + SETTLE, self.settle_end)
         self.send_quick()
 
+    def start_change(self):
+        """Makes a change in another process, so it is completed even if this one is stopped."""
+        data = self.commands.recv(MAX_COMMAND)
+        if not data:
+            self.commands = None
+            return
+        if self.change is not None:
+            log("Refused a change, there is one already")
+            return
+        pid = os.fork()
+        if pid:
+            self.change = pid
+            return
+        try:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            self.commands.send(json.dumps(make_change(data)).encode())
+        except BaseException as err:  # Must not continue as the parent
+            log(f"Failed to make a change: {err}")
+        finally:
+            os._exit(0)
+
+    def end_change(self):
+        if self.change is None or os.waitpid(self.change, os.WNOHANG)[0] == 0:
+            return
+        self.change = None
+        # There may not be an event about it.
+        self.changed = True
+        self.settle_end = time.monotonic() + MAX_SETTLE
+        self.settled_at = time.monotonic() + SETTLE
+        self.send_quick()
+
     def run(self, network):
         import tbtools
 
@@ -204,7 +246,14 @@ class Reader:
                 else:
                     timeout = min(timeout, left)
             waiting = [monitor.fileno()] + ([self.pipe] if self.pipe is not None else [])
+            if self.commands:
+                waiting.append(self.commands)
+            if self.change is not None:
+                timeout = min(timeout, 0.2)
             ready = select.select(waiting, [], [], timeout)[0]
+            self.end_change()
+            if self.commands in ready:
+                self.start_change()
             if self.pipe in ready:
                 self.continue_full()
             if monitor.fileno() in ready:
@@ -216,6 +265,24 @@ class Reader:
                     self.changed = True
                     self.send_quick()
         sys.exit("Error: network process ended")
+
+
+def make_change(data):
+    """Returns the result. Data comes from the process that does not have privileges."""
+    result = {"id": "", "done": False, "message": ""}
+    try:
+        request = json.loads(data)
+        if not lab.matches(request, {"id": str, "command": None}):
+            raise ValueError("unexpected data")
+        result["id"] = request["id"]
+        changes.check(request["command"])
+        log(f"{changes.describe(request['command'])}: started")
+        changes.run(request["command"])
+        result["done"] = True
+    except (OSError, LookupError, TypeError, ValueError, RecursionError) as err:
+        result["message"] = str(err)[:200] or type(err).__name__
+    log(f"Change {'done' if result['done'] else 'failed: ' + result['message']}")
+    return result
 
 
 class Client:
@@ -235,11 +302,18 @@ class Client:
         }
 
     def post(self, path, body=b"", age=0):
-        """Age tells how long ago it happened, clocks of the systems can be different."""
+        return self.request(path, body, age)[0]
+
+    def request(self, path, body=b"", age=0):
+        """Returns status and contents of the response.
+
+        Age tells how long ago it happened, clocks of the systems can be different.
+        """
         connection = http.client.HTTPSConnection(*self.address, timeout=30, context=self.context)
         try:
             connection.request("POST", path, body, {**self.headers, "X-Age": f"{age:.1f}"})
-            return connection.getresponse().status
+            response = connection.getresponse()
+            return response.status, response.read()
         finally:
             connection.close()
 
@@ -260,6 +334,56 @@ def send_all(client, queue):
         # There is no use to send the same again if it was refused.
         queue.popleft()
     return status
+
+
+def forward_change(commands, data):
+    """Passes the request to the process that runs as root. Returns the result."""
+    request = json.loads(data)
+    commands.send(json.dumps(request).encode())
+    commands.settimeout(CHANGE_TIMEOUT)
+    try:
+        while True:
+            answer = commands.recv(MAX_COMMAND)
+            if not answer:
+                return None
+            # Skip the ones that were too late.
+            if json.loads(answer)["id"] == request["id"]:
+                return answer
+    except TimeoutError:
+        return json.dumps({"id": request["id"], "done": False, "message": "no answer"}).encode()
+
+
+def command_loop(client, commands):
+    """Waits for changes from the collector, so there is no need to listen on any port."""
+    retry = 1
+    while True:
+        wait = 0
+        try:
+            status, data = client.request("/agent/command")
+            retry = 1
+            if status == http.HTTPStatus.OK:
+                result = forward_change(commands, data)
+                if result is None:
+                    return
+                # The change itself can cut the network for a while.
+                for _ in range(10):
+                    try:
+                        client.post("/agent/result", result)
+                        break
+                    except (OSError, http.client.HTTPException):
+                        time.sleep(1)
+            elif status == http.HTTPStatus.FORBIDDEN:
+                wait = PENDING_RETRY
+            elif status != http.HTTPStatus.NO_CONTENT:
+                wait = MAX_RETRY
+        except (OSError, http.client.HTTPException):
+            # The other loop tells about these.
+            wait = retry
+            retry = min(retry * 2, MAX_RETRY)
+        except (ValueError, LookupError, TypeError) as err:
+            log(f"Invalid change from the collector: {err}")
+            wait = 1
+        time.sleep(wait)
 
 
 def send_loop(client, pipe):
@@ -331,6 +455,14 @@ def run(args):
 
     log(f"Agent ID {agent_id(key)[:16]} on {platform.node()}")
 
+    if args.allow_changes and args.input:
+        sys.exit("Error: saved state cannot be changed")
+
+    ours, theirs = None, None
+    if args.allow_changes:
+        log("Changes are allowed")
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+
     read_end, write_end = os.pipe()
     network = os.fork()
     if network == 0:
@@ -338,6 +470,9 @@ def run(args):
         try:
             os.close(write_end)
             drop_privileges(args.user)
+            if theirs:
+                ours.close()
+                threading.Thread(target=command_loop, args=(client, theirs), daemon=True).start()
             send_loop(client, read_end)
             code = 0
         except KeyboardInterrupt:
@@ -348,9 +483,11 @@ def run(args):
             os._exit(code)
 
     os.close(read_end)
+    if theirs:
+        theirs.close()
     try:
         with os.fdopen(write_end, "wb") as output:
-            reader = Reader(output, "")
+            reader = Reader(output, "", ours)
             if saved:
                 reader.send(saved)
                 os.waitpid(network, 0)

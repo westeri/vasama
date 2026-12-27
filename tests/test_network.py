@@ -6,16 +6,21 @@ import contextlib
 import http.client
 import json
 import pathlib
+import socket
 import ssl
 import tempfile
 import threading
 import time
 import types
 import unittest
+import unittest.mock
 
-from vasama import agent, collector, history
+from vasama import agent, changes, collector, history
 
 from .test_topology import HOST_UUID, PEER_UUID
+
+
+RESET = {"operation": "reset-port", "device": "0-0", "uuid": HOST_UUID, "adapter": 3}
 
 
 def host(uuid=HOST_UUID, **values):
@@ -145,6 +150,91 @@ class Network(unittest.TestCase):
             f.write('{"time"')
         self.assertEqual(history.History(self.store.history).last(10), events)
 
+    def change(self, command, host="lab2", password=None, viewer=None, headers=None):
+        password = self.server.change_password if password is None else password
+        viewer = self.server.password if viewer is None else viewer
+        context = ssl.create_default_context(cafile=self.store.certificate)
+        connection = http.client.HTTPSConnection("127.0.0.1", self.port, context=context)
+        with contextlib.closing(connection):
+            auth = base64.b64encode(b"mika:" + viewer).decode()
+            connection.request("POST", "/api/change", json.dumps({"host": host, "command": command}), {
+                "Authorization": f"Basic {auth}", "X-Change-Password": password.decode(), **(headers or {})})
+            response = connection.getresponse()
+            return response.status, response.read()
+
+    def start_agent(self, make_change):
+        """Runs the part of the agent that handles changes."""
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        self.send(self.client, host())
+        root, network = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(root.close)
+
+        def serve():
+            with contextlib.suppress(OSError):
+                while data := root.recv(agent.MAX_COMMAND):
+                    answer = make_change(data)
+                    if answer:
+                        root.send(json.dumps(answer).encode())
+
+        for target, args in ((serve, ()), (agent.command_loop, (self.client, network))):
+            threading.Thread(target=target, args=args, daemon=True).start()
+        for _ in range(50):
+            if json.loads(self.get("/api/lab")[1])["hosts"][0]["changeable"]:
+                return
+            time.sleep(0.1)
+        self.fail("the agent does not wait for changes")
+
+    def test_change(self):
+        done = []
+        with unittest.mock.patch.object(changes, "run", done.append):
+            self.start_agent(agent.make_change)
+            status, data = self.change(RESET)
+        self.assertEqual((status, json.loads(data)), (200, {"done": True, "message": ""}))
+        self.assertEqual(done, [RESET])
+        events = json.loads(self.get("/api/lab")[1])["history"]
+        self.assertEqual([(e["action"], e["what"], e["details"]) for e in events], [
+            ("done", "Reset 0-0 port 3", "by mika (127.0.0.1)"),
+            ("requested", "Reset 0-0 port 3", "by mika (127.0.0.1)"),
+        ])
+        logged = [json.loads(line) for line in self.store.change_log.read_text().splitlines()]
+        self.assertEqual([(e["who"], e["action"], e["command"]) for e in logged],
+                         [("mika (127.0.0.1)", a, RESET) for a in ("requested", "done")])
+
+    def test_change_fails(self):
+        with unittest.mock.patch.object(changes, "run", side_effect=OSError("broken")):
+            self.start_agent(agent.make_change)
+            self.assertEqual(json.loads(self.change(RESET)[1]), {"done": False, "message": "broken"})
+
+    def test_change_without_answer(self):
+        self.start_agent(lambda data: None)
+        with unittest.mock.patch.object(collector, "RESULT_TIMEOUT", 1):
+            self.assertIn("may have been done", json.loads(self.change(RESET)[1])["message"])
+
+    def test_change_not_started(self):
+        self.start_agent(agent.make_change)
+        with (unittest.mock.patch.object(collector, "START_TIMEOUT", 0.5),
+              unittest.mock.patch.object(self.server.collector, "take_request", lambda a: None)):
+            self.server.collector.polls.clear()
+            self.server.collector.polls[agent.agent_id(self.key)] = None
+            self.assertIn("nothing was done", json.loads(self.change(RESET)[1])["message"])
+        self.assertEqual(self.server.collector.requests, {})
+
+    def test_change_refused(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        self.send(self.client, host())
+        # The agent does not allow changes.
+        self.assertEqual(self.change(RESET)[0], 409)
+        self.assertEqual(self.change(RESET, host="other")[0], 409)
+        # Password of the page is not enough, and neither is the other one alone.
+        self.assertEqual(self.change(RESET, password=self.server.password)[0], 403)
+        self.assertEqual(self.change(RESET, password=b"")[0], 403)
+        self.assertEqual(self.change(RESET, viewer=b"wrong")[0], 401)
+        self.assertEqual(self.change({"operation": "write"})[0], 400)
+        self.assertEqual(self.change(RESET, headers={"Content-Length": "100000"})[0], 413)
+        self.assertFalse(self.store.change_log.exists())
+
     def test_queue(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
@@ -184,12 +274,11 @@ class Network(unittest.TestCase):
 
     def test_stuck_client(self):
         # One that connects but does not send anything must not stop the others.
-        import socket
         with socket.create_connection(("127.0.0.1", self.port)):
             self.assertEqual(self.client.post("/agent/ping"), 403)
 
     def test_files_are_private(self):
-        for path in (self.store.private_key, self.store.password, self.directory / "agent.key"):
+        for path in (self.store.private_key, self.store.password, self.store.change_password, self.directory / "agent.key"):
             self.assertEqual(path.stat().st_mode & 0o077, 0, path)
         with self.assertRaises(ValueError):
             agent.Client("http://127.0.0.1", self.store.certificate, self.key)

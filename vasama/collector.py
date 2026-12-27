@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.parse
 
-from . import history, lab, page
+from . import changes, history, lab, page
 
 MAX_STATE = 4 << 20
 MAX_PENDING = 100
@@ -31,6 +31,15 @@ PENDING_TIMEOUT = 600
 OFFLINE = 75  # Agents send something at least every 30 s
 LONG_POLL = 25
 SHOWN_EVENTS = 200
+
+MAX_CHANGE = 4096
+POLL_TIMEOUT = 10  # Agents that allow changes wait for them all the time
+START_TIMEOUT = 5  # Never do these late, something else can be connected then
+RESULT_TIMEOUT = 45
+
+
+class Refused(Exception):
+    pass
 
 
 class Store:
@@ -41,6 +50,8 @@ class Store:
         self.certificate = self.directory / "collector.pem"
         self.private_key = self.directory / "collector.key"
         self.password = self.directory / "password"
+        self.change_password = self.directory / "change-password"
+        self.change_log = self.directory / "changes.jsonl"
         self.agents = self.directory / "agents.json"
         self.pending = self.directory / "pending.json"
         self.history = self.directory / "history.jsonl"
@@ -89,6 +100,10 @@ class Store:
         )
         self.write(self.password, secrets.token_urlsafe(16) + "\n")
 
+    def create_change_password(self):
+        if not self.change_password.exists():
+            self.write(self.change_password, secrets.token_urlsafe(16) + "\n")
+
 
 class Collector:
     """State of all the hosts. This is used from many threads."""
@@ -103,6 +118,10 @@ class Collector:
         self.pending = {}
         self.agents = {}
         self.online = {}
+        self.polls = {}
+        self.polled = {}
+        self.changeable = set()  # Agents that allow changes
+        self.requests = {}
         self.modified = None
         # Not to be confused with the one before restart.
         self.instance = secrets.token_hex(4)
@@ -130,6 +149,11 @@ class Collector:
                     self.history.add(now if online[i] else self.seen[i], self.agents[i]["name"],
                                      [change])
             self.online = online
+            self.version += 1
+
+        changeable = {i for i, t in self.polled.items() if online.get(i) and now - t < POLL_TIMEOUT}
+        if changeable != self.changeable:
+            self.changeable = changeable
             self.version += 1
 
         pending = {
@@ -177,6 +201,79 @@ class Collector:
             self.refresh()
             self.changed.notify_all()
 
+    def take_request(self, agent):
+        """Waits until there is a change for the agent. Returns None if there is nothing."""
+        poll = object()
+        end = time.monotonic() + LONG_POLL
+        with self.changed:
+            self.polls[agent] = poll
+            # Only the last one gets it, the others can be from an agent that is not there any more.
+            while agent in self.agents and self.polls[agent] is poll:
+                self.polled[agent] = time.time()
+                self.refresh()
+                request = self.requests.get(agent)
+                if request and not request["started"]:
+                    request["started"] = True
+                    self.changed.notify_all()
+                    return {"id": request["id"], "command": request["command"]}
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                self.changed.wait(min(left, 1))
+        return None
+
+    def set_result(self, agent, result):
+        if not lab.matches(result, changes.RESULT):
+            raise ValueError("unexpected data")
+        with self.changed:
+            request = self.requests.get(agent)
+            if request and request["id"] == result["id"]:
+                request["result"] = result
+                self.changed.notify_all()
+
+    def log_change(self, name, action, command, who, message=""):
+        """Needs the lock."""
+        now = time.time()
+        what = changes.describe(command)
+        with open(self.store.change_log, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"time": round(now, 1), "host": name, "who": who, "action": action,
+                                "command": command, "message": message}) + "\n")
+        self.history.add(now, name, [(action, what, message or f"by {who}")])
+        self.version += 1
+        self.changed.notify_all()
+
+    def change(self, name, command, who):
+        """Makes a change on a host and waits for the result."""
+        changes.check(command)
+        with self.changed:
+            self.refresh()
+            agent = next((i for i, a in self.agents.items() if a["name"] == name), None)
+            if agent not in self.changeable:
+                raise Refused("changes are not allowed on this host")
+            if agent in self.requests:
+                raise Refused("there is another change going on")
+            request = {"id": secrets.token_hex(8), "command": command, "started": False,
+                       "result": None}
+            self.log_change(name, "requested", command, who)
+            self.requests[agent] = request
+            try:
+                begin = time.monotonic()
+                while not request["result"]:
+                    timeout = RESULT_TIMEOUT if request["started"] else START_TIMEOUT
+                    left = begin + timeout - time.monotonic()
+                    if left <= 0:
+                        break
+                    self.changed.wait(left)
+            finally:
+                del self.requests[agent]
+            result = request["result"]
+            if not result:
+                result = {"done": False, "message": "no result, it may have been done"
+                          if request["started"] else "the host did not answer, nothing was done"}
+            self.log_change(name, "done" if result["done"] else "failed", command, who,
+                            result["message"][:200])
+        return {"done": result["done"], "message": result["message"][:200]}
+
     def sequence(self):
         return f"{self.instance}-{self.version}"
 
@@ -189,6 +286,7 @@ class Collector:
                     **json.loads(json.dumps(self.hosts[i])),
                     "name": self.agents[i]["name"],
                     "online": online,
+                    "changeable": i in self.changeable,
                     "last_seen": int(self.seen.get(i, 0)),
                 }
                 for i, online in self.online.items()
@@ -248,14 +346,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(status, headers=[("Connection", "close"), *headers])
 
     def is_viewer(self):
+        """The user name can be anything, it is only for the log."""
         scheme, _, value = self.headers.get("Authorization", "").partition(" ")
         if scheme.lower() != "basic":
             return False
         try:
-            password = base64.b64decode(value, validate=True).partition(b":")[2]
+            user, _, password = base64.b64decode(value, validate=True).partition(b":")
         except binascii.Error:
             return False
+        self.user = re.sub(r"[^\w.@-]", "_", user.decode(errors="replace"))[:32]
         return hmac.compare_digest(password, self.server.password)
+
+    def read_body(self, limit):
+        length = self.headers.get("Content-Length", "")
+        if not re.fullmatch("[0-9]{1,10}", length) or int(length) > limit:
+            self.refuse(http.HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return None
+        return self.rfile.read(int(length))
+
+    def change(self):
+        if not self.is_viewer():
+            self.refuse(http.HTTPStatus.UNAUTHORIZED)
+            return
+        # Other sites cannot send this header, so they cannot make the browser do changes.
+        password = urllib.parse.unquote_to_bytes(self.headers.get("X-Change-Password", ""))
+        if not hmac.compare_digest(password, self.server.change_password):
+            print(f"Wrong password for changes from {self.client_address[0]}", file=sys.stderr)
+            time.sleep(1)
+            self.refuse(http.HTTPStatus.FORBIDDEN)
+            return
+        body = self.read_body(MAX_CHANGE)
+        if body is None:
+            return
+        who = f"{self.user or 'unknown'} ({self.client_address[0]})"
+        try:
+            request = json.loads(body)
+            if not lab.matches(request, {"host": str, "command": None}):
+                raise ValueError("unexpected data")
+            result = self.server.collector.change(request["host"], request["command"], who)
+        except (ValueError, RecursionError) as err:
+            self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
+        except Refused as err:
+            self.reply(http.HTTPStatus.CONFLICT, str(err).encode())
+        else:
+            self.reply(http.HTTPStatus.OK, json.dumps(result).encode(), "application/json")
 
     def do_GET(self):
         if not self.is_viewer():
@@ -277,6 +411,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.NOT_FOUND)
 
     def do_POST(self):
+        if self.path == "/api/change":
+            self.change()
+            return
         scheme, _, key = self.headers.get("Authorization", "").partition(" ")
         if scheme != "Bearer" or not re.fullmatch("[0-9a-f]{64}", key):
             self.refuse(http.HTTPStatus.UNAUTHORIZED)
@@ -288,11 +425,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(http.HTTPStatus.FORBIDDEN)
             return
 
-        length = self.headers.get("Content-Length", "")
-        if not re.fullmatch("[0-9]{1,10}", length) or int(length) > MAX_STATE:
-            self.refuse(http.HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        body = self.read_body(MAX_STATE)
+        if body is None:
             return
-        body = self.rfile.read(int(length))
 
         if self.path == "/agent/ping":
             has_state = collector.has_state(agent)
@@ -308,6 +443,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.reply(http.HTTPStatus.BAD_REQUEST)
                 return
             self.reply(http.HTTPStatus.NO_CONTENT)
+        elif self.path == "/agent/command":
+            request = collector.take_request(agent)
+            if request:
+                self.reply(http.HTTPStatus.OK, json.dumps(request).encode(), "application/json")
+            else:
+                self.reply(http.HTTPStatus.NO_CONTENT)
+        elif self.path == "/agent/result":
+            try:
+                collector.set_result(agent, json.loads(body))
+            except (ValueError, RecursionError) as err:
+                print(f"Invalid result from {agent[:16]}: {err}", file=sys.stderr)
+                self.reply(http.HTTPStatus.BAD_REQUEST)
+                return
+            self.reply(http.HTTPStatus.NO_CONTENT)
         else:
             self.reply(http.HTTPStatus.NOT_FOUND)
 
@@ -316,6 +465,8 @@ class Server(http.server.ThreadingHTTPServer):
     def __init__(self, address, store):
         self.collector = Collector(store)
         self.password = store.password.read_bytes().strip()
+        store.create_change_password()
+        self.change_password = store.change_password.read_bytes().strip()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         context.load_cert_chain(store.certificate, store.private_key)
@@ -350,8 +501,8 @@ def run(args):
         sys.exit("Error: use 'vasama collector init' first")
     except (OSError, ValueError) as err:
         sys.exit(f"Error: {err}")
-    print(f"Listening on port {args.port}, password for the page is in {store.password}",
-          file=sys.stderr)
+    print(f"Listening on port {args.port}, password for the page is in {store.password} "
+          f"and for making changes in {store.change_password}", file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

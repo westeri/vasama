@@ -37,9 +37,29 @@ Then open `https://192.168.1.10:8443` with a browser. The password is in
 The page also shows what has been connected, removed or changed. This is kept in
 `~/.local/share/vasama/history.jsonl`.
 
-The agent only reads. It does not listen on any port, and the process that uses
+The agent only reads unless changes are allowed, see below. It does not listen on any port, and the process that uses
 the network does not run as root. If `/var/lib/vasama/agent.key` is not kept over
 reboot, such as when booting from an image, the host needs to be approved again.
+
+## Changes
+
+By default nothing can be changed from the page. Start the agent with
+`--allow-changes` to allow these on that host:
+
+- Reset of a USB4 port
+- Authorize and de-authorize PCIe tunnel of a router
+
+Select a router or a link on the page to see them. Changes need another password
+that is in `~/.local/share/vasama/change-password`. The browser tab remembers it
+until it is closed.
+
+All changes are in the history on the page and in
+`~/.local/share/vasama/changes.jsonl`, with the user name given to the browser
+and the address. The name is not checked.
+
+The agent still does not listen on any port. It asks the changes from the
+collector, and checks that the device is still the same one before doing
+anything.
 
 ## Saved states
 

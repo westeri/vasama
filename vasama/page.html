@@ -89,7 +89,20 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; }
 .history { max-height: 360px; overflow-y: auto; }
 .history th { position: sticky; top: 0; background: var(--surface); }
-.history .removed { color: var(--bad); }
+.history .removed, .history .failed { color: var(--bad); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.actions:empty { display: none; }
+dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+         padding: 18px; width: min(420px, calc(100vw - 32px)); }
+dialog::backdrop { background: #07152580; }
+dialog p { margin: 0 0 12px; }
+dialog label { display: grid; gap: 4px; color: var(--ink-2); }
+dialog input { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--link);
+               border-radius: 6px; padding: 5px 8px; }
+dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+dialog .bad { color: var(--bad); }
+button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--focus); border-color: var(--focus); color: var(--surface); }
 .key { flex: none; }
 #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
        border-radius: 6px; padding: 6px 10px; box-shadow: 0 2px 10px #0003; max-width: 320px; font-size: 12px; }
@@ -115,6 +128,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
   <div class="card" id="details" aria-live="polite"></div>
 </main>
 <div id="tip" role="tooltip" hidden></div>
+<dialog id="change" aria-labelledby="change-title">
+  <form>
+    <h2 id="change-title"></h2>
+    <p id="change-text"></p>
+    <label id="change-login">Password for changes<input id="change-password" type="password" autocomplete="off" required></label>
+    <p id="change-status" role="status"></p>
+    <div class="buttons"><button type="button" id="change-cancel">Cancel</button><button class="main" id="change-ok"></button></div>
+  </form>
+</dialog>
 <script type="application/json" id="lab">@LAB@</script>
 <script>
 "use strict";
@@ -312,7 +334,7 @@ function mark(what, element) {
   if (!parts.has(what)) parts.set(what, []);
   parts.get(what).push(element);
 }
-function select(what, heading, rows, trace) {
+function select(what, heading, rows, trace, actions = []) {
   document.querySelectorAll(".selected, .traced").forEach(e => e.classList.remove("selected", "traced"));
   (parts.get(what) || []).forEach(e => e.classList.add("selected"));
   svg.classList.toggle("tracing", !!trace);
@@ -327,7 +349,93 @@ function select(what, heading, rows, trace) {
     add(list, "dt", {}, k);
     add(list, "dd", {}, v);
   }
+  const buttons = add(box, "div", { class: "actions" });
+  for (const a of actions) add(buttons, "button", { type: "button" }, a.label).addEventListener("click", () => change(a));
 }
+
+// Changes are possible only if the agent of the host allows them.
+let busy = false;  // The page is not updated when this is set
+function resetAction(host, n, adapter) {
+  if (!host.changeable || !n || !n.uuid || !n.usb4_version) return [];
+  return [{
+    label: `Reset ${host.name} ${n.id} port ${adapter}`, ok: "Reset", host: host.name,
+    text: "Everything behind this port is disconnected and connected again. PCIe tunnels may need to be " +
+          "authorized again. If there is another host behind it, the link may stay down until the port " +
+          "of that host is reset too.",
+    command: { operation: "reset-port", device: n.id, uuid: n.uuid, adapter },
+  }];
+}
+function authorizeAction(host, n) {
+  if (!host.changeable || !n.uuid || n.kind !== "router" || n.route === 0 || n.authorized === null) return [];
+  const authorized = !n.authorized;
+  return [{
+    label: authorized ? "Authorize PCIe" : "De-authorize PCIe",
+    title: `${authorized ? "Authorize" : "De-authorize"} PCIe of ${host.name} ${n.id}`, ok: authorized ? "Authorize" : "De-authorize",
+    host: host.name,
+    text: authorized
+      ? `Creates PCIe tunnel to ${title(n)} (${n.id}), and to the routers before it if they do not have it.`
+      : `Removes PCIe tunnel of ${title(n)} (${n.id}). All PCIe devices behind it are lost, also the ones in use.`,
+    command: { operation: "authorize", device: n.id, uuid: n.uuid, authorized },
+  }];
+}
+const portActions = (host, n) =>
+  n.ports.filter(p => !p.upstream).flatMap(p => resetAction(host, n, p.adapter));
+
+let current = null;
+function change(action) {
+  current = action;
+  busy = true;
+  $("change-title").textContent = action.title || action.label;
+  $("change-text").textContent = action.text;
+  $("change-status").textContent = "";
+  $("change-ok").textContent = action.ok;
+  $("change-ok").hidden = false;
+  $("change-ok").disabled = false;
+  $("change-cancel").textContent = "Cancel";
+  $("change-login").hidden = false;
+  try { $("change-password").value = sessionStorage.getItem("change-password") || ""; } catch { }
+  $("change").showModal();
+}
+$("change-cancel").addEventListener("click", () => $("change").close());
+$("change").addEventListener("close", () => { busy = false; });
+$("change").addEventListener("cancel", ev => { if ($("change-ok").disabled && !$("change-ok").hidden) ev.preventDefault(); });
+$("change").querySelector("form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const status = $("change-status"), password = $("change-password").value;
+  const show = (text, bad) => { status.textContent = text; status.className = bad ? "bad" : ""; };
+  $("change-ok").disabled = $("change-cancel").disabled = true;
+  show("Working…");
+  let again = false;
+  try {
+    const response = await fetch("/api/change", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Change-Password": encodeURIComponent(password) },
+      body: JSON.stringify({ host: current.host, command: current.command }),
+    });
+    if (response.status === 403) {
+      again = true;
+      show("Wrong password", true);
+      sessionStorage.removeItem("change-password");
+    } else {
+      sessionStorage.setItem("change-password", password);
+      if (response.status === 200) {
+        const result = await response.json();
+        show(result.done ? "Done" : `Failed: ${result.message}`, !result.done);
+      } else {
+        show(`Not done: ${await response.text() || response.status}`, true);
+      }
+    }
+  } catch {
+    show("No answer from the collector. It may have been done, see the history.", true);
+  }
+  $("change-cancel").disabled = false;
+  $("change-ok").disabled = false;
+  if (!again) {
+    $("change-ok").hidden = true;
+    $("change-login").hidden = true;
+    $("change-cancel").textContent = "Close";
+  }
+});
 
 for (const h of hosts) {
   add(svg, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
@@ -343,12 +451,16 @@ for (const h of hosts) {
 }
 
 const portName = (id, adapter) => `${id} port ${adapter}`;
-const linkName = e => `${portName(e.from.split("/")[1], e.node.parent_adapter)} – ` +
+const linkName = e => `${e.other ? `${e.host.name} ` : ""}${portName(e.from.split("/")[1], e.node.parent_adapter)} – ` +
   (e.other ? `${e.to.split("/")[0]} ${portName(e.other.parent, e.other.parent_adapter)}` : e.node.id);
+const linkActions = e => [
+  ...resetAction(e.host, index.get(e.from).node, e.node.parent_adapter),
+  ...(e.other ? resetAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter) : []),
+];
 const selectLink = e => select(e, "Link", [
   ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)],
   ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
-]);
+], null, linkActions(e));
 
 for (const e of edges) {
   const g = add(svg, "g", { class: "edge" });
@@ -433,7 +545,8 @@ for (const [key, p] of index) {
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
-      ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null], ["Ports", ports]]));
+      ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null], ["Ports", ports]],
+      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)]));
 }
 for (const p of index.values()) drawRetimers(p);
 
@@ -536,7 +649,11 @@ async function watch() {
   for (;;) {
     try {
       const response = await fetch(`/api/changes?after=${encodeURIComponent(lab.sequence)}`);
-      if (response.status === 200) { location.reload(); return; }
+      if (response.status === 200) {
+        while (busy) await new Promise(done => setTimeout(done, 200));
+        location.reload();
+        return;
+      }
       if (response.status !== 204) throw new Error(response.status);
       status.textContent = "";
     } catch {
