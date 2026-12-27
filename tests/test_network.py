@@ -115,6 +115,12 @@ class Network(unittest.TestCase):
             with self.assertRaises(ValueError):
                 agent.derive_key(self.store.image_secret, uuid)
 
+    def test_certificate(self):
+        self.assertFalse(self.store.signing_key.exists())
+        status, contents = self.get("/collector.crt", b"wrong")
+        self.assertEqual(status, 200)
+        self.assertEqual(contents.decode(), self.store.certificate.read_text())
+
     def test_first_run(self):
         directory = self.directory / "new"
         args = types.SimpleNamespace(directory=directory, address="127.0.0.1", port=0)
@@ -358,7 +364,7 @@ class Network(unittest.TestCase):
             self.assertEqual(self.client.post("/agent/ping"), 403)
 
     def test_files_are_private(self):
-        for path in (self.store.private_key, self.store.password, self.store.change_password, self.directory / "agent.key"):
+        for path in (self.store.server_certificate, self.store.password, self.store.change_password, self.directory / "agent.key"):
             self.assertEqual(path.stat().st_mode & 0o077, 0, path)
         with self.assertRaises(ValueError):
             agent.Client("http://127.0.0.1", self.store.certificate, self.key)

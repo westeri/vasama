@@ -50,7 +50,8 @@ class Store:
     def __init__(self, directory):
         self.directory = pathlib.Path(directory)
         self.certificate = self.directory / "collector.pem"
-        self.private_key = self.directory / "collector.key"
+        self.signing_key = self.directory / "collector.key"  # Removed after it is used
+        self.server_certificate = self.directory / "server.pem"  # Has the private key too
         self.password = self.directory / "password"
         self.change_password = self.directory / "change-password"
         self.change_log = self.directory / "changes.jsonl"
@@ -96,12 +97,40 @@ class Store:
                 "-noenc", "-not_before", f"{start:%Y%m%d%H%M%SZ}",
                 "-not_after", f"{end:%Y%m%d%H%M%SZ}", "-subj", "/CN=vasama collector",
                 "-addext", f"subjectAltName={','.join(alternatives)}",
+                "-addext", "keyUsage=critical,keyCertSign",
                 "-addext", "extendedKeyUsage=serverAuth",
-                "-keyout", self.private_key, "-out", self.certificate,
+                "-keyout", self.signing_key, "-out", self.certificate,
             ],
             check=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, umask=0o077,
         )
+        self.create_server_certificate(alternatives, start, end)
         self.write(self.password, secrets.token_urlsafe(16) + "\n")
+
+    def create_server_certificate(self, alternatives, start, end):
+        """Creates the certificate that the server uses.
+
+        Browsers do not accept the same certificate both as an authority and for the server. The
+        key that signs this is removed, so the certificate that is imported to the browsers and
+        given to the agents cannot be used to create certificates for other sites.
+        """
+        with tempfile.TemporaryDirectory(dir=self.directory) as directory:
+            key, certificate = (pathlib.Path(directory) / n for n in ("key", "certificate"))
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-CA", self.certificate, "-CAkey", self.signing_key,
+                    "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc",
+                    "-not_before", f"{start:%Y%m%d%H%M%SZ}", "-not_after", f"{end:%Y%m%d%H%M%SZ}",
+                    "-subj", "/CN=vasama",
+                    "-addext", f"subjectAltName={','.join(alternatives)}",
+                    "-addext", "basicConstraints=critical,CA:FALSE",
+                    "-addext", "keyUsage=critical,digitalSignature",
+                    "-addext", "extendedKeyUsage=serverAuth",
+                    "-keyout", key, "-out", certificate,
+                ],
+                check=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, umask=0o077,
+            )
+            self.write(self.server_certificate, key.read_text() + certificate.read_text())
+        self.signing_key.unlink()
 
     def create_change_password(self):
         if not self.change_password.exists():
@@ -405,6 +434,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.OK, json.dumps(result).encode(), "application/json")
 
     def do_GET(self):
+        if self.path == "/collector.crt":
+            # This is not a secret. Firefox asks to import it.
+            self.reply(http.HTTPStatus.OK, self.server.certificate, "application/x-x509-ca-cert")
+            return
         if not self.is_viewer():
             self.refuse(http.HTTPStatus.UNAUTHORIZED,
                         [("WWW-Authenticate", 'Basic realm="vasama", charset="UTF-8"')])
@@ -477,12 +510,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     def __init__(self, address, store):
         self.collector = Collector(store)
+        self.certificate = store.certificate.read_bytes()
         self.password = store.password.read_bytes().strip()
         store.create_change_password()
         self.change_password = store.change_password.read_bytes().strip()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
-        context.load_cert_chain(store.certificate, store.private_key)
+        context.load_cert_chain(store.server_certificate)
         super().__init__(address, Handler)
         self.socket = context.wrap_socket(
             self.socket, server_side=True, do_handshake_on_connect=False
@@ -525,7 +559,10 @@ def run(args):
         server = Server((args.address, args.port), store)
     except (OSError, ValueError) as err:
         sys.exit(f"Error: {err}")
-    print(f"Open {certificate_url(store.certificate, args.port)} with a browser\n"
+    url = certificate_url(store.certificate, args.port)
+    print(f"Open {url} with a browser\n"
+          f"Certificate to import: {url}/collector.crt\n"
+          f"SHA-256 of it: {fingerprint(store.certificate)}\n"
           f"Password for the page: {store.password}\n"
           f"Password for changes:  {store.change_password}", file=sys.stderr)
     try:
@@ -566,6 +603,11 @@ def remove(args):
     store.write(store.agents, approved)
 
 
+def fingerprint(certificate):
+    der = ssl.PEM_cert_to_DER_cert(certificate.read_text(encoding="ascii"))
+    return hashlib.sha256(der).digest().hex(":").upper()
+
+
 def certificate_url(certificate, port=8443):
     """Returns address of the collector, the first one that was given when it was created."""
     output = subprocess.run(
@@ -590,3 +632,32 @@ def install(args):
     except (OSError, subprocess.CalledProcessError) as err:
         sys.exit(f"Error: {err}")
     print(f"Installed to {args.output}, using collector {url}")
+
+
+def trust(args):
+    """Adds the certificate to the browsers of the current user."""
+    store = Store(args.directory)
+    if not store.certificate.exists():
+        sys.exit("Error: use 'vasama collector run' first")
+    home = pathlib.Path.home()
+    databases = [
+        path.parent
+        for pattern in (".mozilla/firefox/*/cert9.db", ".config/mozilla/firefox/*/cert9.db",
+                        "snap/firefox/common/.mozilla/firefox/*/cert9.db",
+                        ".pki/nssdb/cert9.db", "snap/chromium/current/.pki/nssdb/cert9.db")
+        for path in sorted(home.glob(pattern))
+    ]
+    if not databases:
+        sys.exit("Error: no browsers found")
+    for database in databases:
+        try:
+            subprocess.run(
+                ["certutil", "-A", "-d", f"sql:{database}", "-n", "vasama collector", "-t", "C,,",
+                 "-i", store.certificate],
+                check=True, stdin=subprocess.DEVNULL)
+        except FileNotFoundError:
+            sys.exit("Error: certutil is needed, it is in libnss3-tools or nss-tools")
+        except subprocess.CalledProcessError:
+            sys.exit(f"Error: failed to add the certificate to {database}")
+        print(f"Added to {database}")
+    print("Restart the browser if it is running")

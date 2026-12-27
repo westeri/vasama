@@ -21,6 +21,19 @@ agents or browsers use something else, create it before with all the addresses:
 $ python3 -m vasama collector init 192.168.1.10 lab.example.com
 ```
 
+To get rid of the warning in the browsers of the same system, run this once and
+restart the browser. It needs `certutil`:
+
+```
+$ make trust
+```
+
+On other systems open `https://192.168.1.10:8443/collector.crt`. Firefox asks to
+import it, select that it can identify websites. In other browsers import the
+file as an authority. Compare the SHA-256 fingerprint to the one that the
+collector shows when it is started. The key that signed the certificate of the
+server is not kept, so this one cannot be used for any other site.
+
 Copy `~/.local/share/vasama/collector.pem` to each host and run the agent there
 as root:
 
