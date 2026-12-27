@@ -159,7 +159,8 @@ By default nothing can be changed from the page. Start the agent with
   Software margining takes longer. Needs a kernel with
   `CONFIG_USB4_DEBUGFS_MARGINING=y`. The results are drawn with what the receiver
   can measure, and with the earlier results of the same receiver at the same speed.
-  The USB4 spec does not tell what is enough
+  The USB4 spec does not tell what is enough. Margins can depend on how the link was
+  trained, so it is also possible to train it many times and see how much they vary
 
 Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it
