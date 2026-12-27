@@ -87,6 +87,7 @@ MAX_READS = 5000  # Less than 100 MB
 SHOWN_READS = 100
 MAX_TRACES = 500
 SHOWN_TRACES = 50
+SHOWN_STATES = 1000
 MAX_TOPOLOGIES = 20000  # Around 60 MB
 MAX_STATES = 5000  # Around 150 MB, only the ones that were saved because of a change
 NEAR_STATE = 15  # Seconds, it is read after everything has settled
@@ -202,7 +203,7 @@ class Database:
         with self.lock:
             row = self.connection.execute(
                 "SELECT time, action, what FROM events WHERE host = ? AND time <= ? "
-                "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
+                "AND action != 'note' ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
         return row[0] if row and row[1:] == ("removed", "Agent") else None
 
     def save_topology(self, time, host, topology, replace=None):
@@ -276,6 +277,14 @@ class Database:
                     "SELECT id, time, reason FROM states WHERE host = ? AND time BETWEEN ? AND ? "
                     "ORDER BY time, id LIMIT 1", (host, time, time + NEAR_STATE)).fetchone()
         return dict(zip(("id", "time", "reason"), found)) if found else None
+
+    def states(self, host):
+        """Returns states of the host without the contents, the newest first."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT id, time, reason FROM states WHERE host = ? ORDER BY time DESC, id DESC LIMIT ?",
+                (host, SHOWN_STATES)).fetchall()
+        return [dict(zip(("id", "time", "reason"), row)) for row in rows]
 
     def find_state(self, number):
         """Returns name of the host, time and the contents. None if it is not there any more."""

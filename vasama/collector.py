@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, database, history, image, kernellog, lab, page, registers,
+from . import (certificates, changes, compare, database, history, image, kernellog, lab, page, registers,
                states, streams, traces)
 
 MAX_STATE = 4 << 20
@@ -39,6 +39,7 @@ SHOWN_EVENTS = 200
 
 MAX_CHANGE = 4096
 MAX_REGISTERS = 20000
+MAX_NOTE = 500
 READ_WAIT = 10  # For the previous one to complete
 POLL_TIMEOUT = 10  # Agents that allow changes wait for them all the time
 START_TIMEOUT = 5  # Never do these late, something else can be connected then
@@ -393,6 +394,8 @@ class Collector:
         """Is this something that needs to be investigated."""
         if changes.is_trace(command) or registers.is_write(command) or result["message"] == streams.IN_USE:
             return False
+        if "not supported" in result["message"]:
+            return False
         return not result["done"] or any(
             d["errors"] or d["lost"] or d["wrong"] or d["problem"] for d in result.get("data", []))
 
@@ -471,6 +474,29 @@ class Collector:
             self.version += 1
             self.changed.notify_all()
         return {"id": number}
+
+    def add_note(self, name, text, who):
+        """Adds a note to the history. The name is empty if it is not about one host."""
+        text = " ".join(text.split())
+        if not text or len(text) > MAX_NOTE or not text.isprintable():
+            raise ValueError("invalid note")
+        with self.changed:
+            self.refresh()
+            if name and self.find_agent(name) is None:
+                raise ValueError("no such host")
+            self.database.add_events(time.time(), name, [("note", text, f"by {who}")])
+            self.version += 1
+            self.changed.notify_all()
+        return {}
+
+    def compare_states(self, before, after, everything):
+        """Returns None if either is not there any more."""
+        found = [self.database.find_state(number) for number in (before, after)]
+        if None in found:
+            return None
+        if found[0][0] != found[1][0]:
+            raise ValueError("these are from different hosts")
+        return compare.compare(found[0][2], found[1][2], everything)
 
     def saved_registers(self, number, place):
         """Returns registers from a saved state, None if it is not there any more."""
@@ -762,7 +788,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    [("Content-Disposition", f'attachment; filename="{ascii(name)[1:-1]}"')])
 
     def find_state(self, query):
-        """Gives a saved state as a file, tbdump --input and others can read it."""
+        """Lists the saved states of a host, or gives one as a file for tbdump --input."""
+        if "host" in query:
+            found = self.server.collector.database.states(query["host"][0])
+            self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+            return
         number = query.get("id", [""])[0]
         if not re.fullmatch("[0-9]{1,18}", number):
             self.reply(http.HTTPStatus.BAD_REQUEST)
@@ -773,6 +803,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         host, created, contents = found
         self.download(contents, host, created, "json", "application/json")
+
+    def compare_states(self, query):
+        numbers = [query.get(k, [""])[0] for k in ("before", "after")]
+        if not all(re.fullmatch("[0-9]{1,18}", n) for n in numbers):
+            self.reply(http.HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            found = self.server.collector.compare_states(*map(int, numbers), "all" in query)
+        except ValueError as err:
+            self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
+            return
+        if found is None:
+            self.reply(http.HTTPStatus.NOT_FOUND)
+        else:
+            self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
 
     def find_traces(self, query):
         """Finds the traces of a host, or contents of one of them."""
@@ -865,6 +910,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_reads(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/state":
             self.find_state(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/compare":
+            self.compare_states(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/latency":
             self.find_latency(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/margins":
@@ -884,6 +931,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/state":
             self.read_host({"host": str, "sideband": bool, "trace": bool, "log": bool},
                            lambda **values: self.server.collector.save_state(who=self.who(), **values))
+            return
+        if self.path == "/api/note":
+            self.read_host({"host": str, "text": str},
+                           lambda **values: self.server.collector.add_note(who=self.who(), **values))
             return
         if self.path == "/api/refresh":
             self.read_host({"host": str}, self.server.collector.read_topology)

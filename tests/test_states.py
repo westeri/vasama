@@ -120,6 +120,8 @@ class States(test_network.Network):
             self.start_agent()
             result = json.loads(self.change(RESET)[1])
         self.assertEqual((result["done"], result["message"]), (False, "no link"))
+        self.assertFalse(self.server.collector.is_failure(
+            RESET, {"done": False, "message": "time margining is not supported"}))
         self.assertEqual([r[1] for r in self.database_rows()], ["failed"])
         event = json.loads(self.get("/api/lab")[1])["history"][0]
         self.assertEqual(event["action"], "failed")
@@ -144,6 +146,63 @@ class States(test_network.Network):
             status, data = self.get(f"/api/registers?state={number}&{place}")
             self.assertEqual(status, 400)
             self.assertIn(b"tbtools", data)
+
+    def test_note(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        found = self.server.collector.database
+        found.add_events(1, "lab2", [("removed", "Agent", "offline")])
+        self.assertEqual(self.post("/api/note", {"host": "lab2", "text": " swapped\n the cable "})[0], 200)
+        self.assertEqual(self.post("/api/note", {"host": "", "text": "all"})[0], 200)
+        self.assertEqual([(e["host"], e["action"], e["what"]) for e in found.events(2)],
+                         [("", "note", "all"), ("lab2", "note", "swapped the cable")])
+        # The host is still offline.
+        self.assertEqual(found.offline_since("lab2", time.time() + 1), 1)
+        for host_name, text in (("lab2", " "), ("lab2", "x" * 501), ("lab2", "a\0"), ("other", "x"), ("lab2", 1)):
+            self.assertEqual(self.post("/api/note", {"host": host_name, "text": text})[0], 400)
+
+    def test_compare(self):
+        def register(name, offset, value, field="Field", place=None):
+            return {"offset": offset, "name": name, "place": place, "values": [value],
+                    "fields": [{"name": field, "value": value, "text": None}] if name else []}
+
+        def place(device, space, *found, adapter=1):
+            return {"device": device, "uuid": device, "adapter": adapter, "retimer": None, "space": space,
+                    "registers": list(found)}
+
+        saved = {
+            "a": [place("0-0", "config", register("A", 0, 1), register("B", 1, 1), register(None, 2, 1),
+                        register("T", 3, 1, "LocalTime Low"), register("L", 4, 2, "Adapter State")),
+                  place("0-0", "path", register("P", 2, 1, place="HopID 1")),
+                  place("0-0", "counters", register("C", 0, 1)), place("0-1", "config", register("A", 0, 1))],
+            "b": [place("0-0", "config", register("A", 0, 1), register("B", 1, 2), register(None, 2, 2),
+                        register("T", 3, 2, "LocalTime Low"), register("L", 4, 5, "Adapter State")),
+                  place("0-0", "counters", register("C", 0, 2)), place("0-3", "config", register("A", 0, 1)),
+                  place("0-0", "sideband", register("S", 0, 2))],
+        }
+
+        def parse(contents):
+            devices = [types.SimpleNamespace(kernel_name=d, unique_id=d, device_name="Hub", is_router=True)
+                       for d in sorted({p["device"] for p in saved[contents]})]
+            return types.SimpleNamespace(contents=contents, find_devices=lambda: devices)
+
+        found = self.server.collector.database
+        for name, contents in (("lab2", b"a"), ("lab2", b"b"), ("lab1", b"b")):
+            found.add_state(1, name, None, "saved", contents)
+        module = types.SimpleNamespace(State=types.SimpleNamespace(parse=parse))
+        with unittest.mock.patch.dict(sys.modules, tbtools=module), \
+                unittest.mock.patch.object(registers, "from_state", lambda name, state: saved[state.contents]):
+            result = json.loads(self.get("/api/compare?before=1&after=2")[1])
+            everything = json.loads(self.get("/api/compare?before=1&after=2&all=1")[1])
+            self.assertEqual(self.get("/api/compare?before=1&after=3")[0], 400)
+            self.assertEqual(self.get("/api/compare?before=1&after=9")[0], 404)
+            self.assertEqual(self.get("/api/compare?before=1")[0], 400)
+        self.assertEqual([(r["name"], r["before"], r["after"]) for r in result["registers"]],
+                         [("B", [1], [2]), ("P", [1], None)])
+        self.assertEqual((result["added"], result["removed"], result["hidden"]),
+                         ([{"device": "0-3", "name": "Hub"}], [{"device": "0-1", "name": "Hub"}], 3))
+        self.assertEqual({r["name"] for r in everything["registers"]}, {"B", None, "T", "L", "C", "P"})
+        self.assertEqual([s["id"] for s in json.loads(self.get("/api/state?host=lab2")[1])], [2, 1])
 
     def test_limit(self):
         found = self.server.collector.database

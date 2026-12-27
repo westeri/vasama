@@ -65,7 +65,7 @@ everything was after it, or give any other time. The kernel log starts from the 
 time then, and Log on the line opens it directly.
 
 Everything `tbdump --export` reads is saved at the same time, and also when a test or
-any other change fails. Registers of that moment can be seen in the page, and state of
+any other change fails. Registers of that moment can be seen in the page, two states compared to each other, and state of
 the host downloaded for `tbdump --input` and `tbman --input`. It can be saved at any
 other time too, with the sideband registers, trace and kernel log if needed. Last 5000
 of the automatic ones are kept, that is around 150 MB, and all the others. To show the

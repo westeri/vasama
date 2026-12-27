@@ -151,8 +151,13 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 #change-form:not(:empty) { margin: 10px 0; }
 #change-status:not(:empty) { margin-top: 10px; }
 #change-form label { font-size: 13px; }
-#change-form input[type="text"] { font: 13px ui-monospace, monospace; }
+#change-form input[type="text"]:not(#note-text) { font: 13px ui-monospace, monospace; }
 #change-form .hint { color: var(--good); }
+.compare { max-height: 55vh; overflow: auto; }
+.compare h3 { margin: 14px 0 4px; font-size: 13px; }
+.compare table { width: 100%; table-layout: fixed; }
+.compare td { overflow-wrap: anywhere; }
+.compare .field td:first-child { padding-left: 16px; color: var(--ink-2); }
 .write-fields { max-height: 40vh; overflow: auto; margin: 10px -4px; padding: 4px 6px 4px 4px; }
 .write-fields label { grid-template-columns: minmax(0, 1fr) 120px; align-items: center; }
 .write-fields label + label { margin-top: 4px; }
@@ -325,6 +330,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
           <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
         </div>
         <form class="log-tools" id="history-tools" hidden>
+          <button type="button" id="history-note">Add note</button>
           <label for="history-time">Show topology at</label>
           <input id="history-time" type="datetime-local" step="1" required>
           <button>Show</button>
@@ -773,10 +779,84 @@ function download(url) {
   link.click();
   link.remove();
 }
+const stateRow = h => `State saved ${regClock(h.state.time)}${STATE_REASONS[h.state.reason] || ""}`;
+// Everything that is different in two saved states of a host.
+function compareAction(h) {
+  return {
+    where: stateRow(h), title: `Compare state of ${h.name}`, ok: "Compare", button: "Compare", noLogin: true, wide: true,
+    text: `What is different from the state that was saved ${regClock(h.state.time)}.`,
+    form: async box => {
+      $("change-ok").hidden = true;
+      $("change-cancel").textContent = "Close";
+      const list = add(add(box, "label", {}, "Compare to"), "select");
+      const label = add(box, "label", { class: "check" });
+      const all = add(label, "input", { type: "checkbox" });
+      label.append("Unknown registers, counters and times too");
+      const results = $("change-margins"), action = current;
+      let asked = 0;
+      const get = async query => {
+        const response = await fetch(query);
+        if (response.status !== 200) throw new Error(await response.text() || `error ${response.status}`);
+        return response.json();
+      };
+      const show = async () => {
+        const mine = ++asked, other = states.find(s => s.id === +list.value);
+        const [before, after] = other.time < h.state.time ? [other, h.state] : [h.state, other];
+        try {
+          const found = await get(`/api/compare?before=${before.id}&after=${after.id}${all.checked ? "&all=1" : ""}`);
+          if (mine === asked && current === action) drawCompare(results, found, before, after);
+        } catch (err) { if (mine === asked && current === action) results.replaceChildren(`Could not compare: ${err.message}`); }
+      };
+      let states = [];
+      try { states = (await get(`/api/state?${new URLSearchParams({ host: h.name })}`)).filter(s => s.id !== h.state.id); }
+      catch (err) { results.replaceChildren(`Could not get the states: ${err.message}`); return; }
+      if (current !== action) return;
+      if (!states.length) { results.replaceChildren("There are no other states of this host yet."); return; }
+      for (const s of states) add(list, "option", { value: s.id }, `${regClock(s.time)}${STATE_REASONS[s.reason] || ""}`);
+      // The one before this if there is any.
+      list.value = (states.find(s => s.time <= h.state.time) || states[states.length - 1]).id;
+      list.addEventListener("change", show);
+      all.addEventListener("change", show);
+      show();
+    },
+  };
+}
+function drawCompare(results, { registers, added, removed, hidden }, before, after) {
+  results.replaceChildren();
+  const box = add(results, "div", { class: "compare", tabindex: 0 });
+  for (const [list, text] of [[added, "was added"], [removed, "was removed"]]) {
+    for (const r of list) add(box, "p", {}, `${r.name || "Router"} (${r.device}) ${text}`);
+  }
+  let place = null, body = null;
+  const value = values => values ? hex32(values) : "not there";
+  const field = f => f ? `0x${hex(f.value)}${f.text ? ` ${f.text}` : ""}` : "not there";
+  for (const r of registers) {
+    const name = `${r.device}${r.adapter ? ` adapter ${r.adapter}` : ""}${r.retimer ? ` retimer ${r.retimer}` : ""}${r.space === "config" ? "" : ` · ${SPACES[r.space]}`}`;
+    if (name !== place) {
+      place = name;
+      add(box, "h3", {}, name);
+      const t = add(box, "table");
+      const head = add(add(t, "thead"), "tr");
+      for (const c of ["Register", regClock(before.time), regClock(after.time)]) add(head, "th", { scope: "col" }, c);
+      body = add(t, "tbody");
+    }
+    const row = add(body, "tr");
+    const known = r.space === "path" || r.space === "counters" ? `${r.place} ${r.name || ""}` : r.name || r.place;
+    for (const c of [known || `0x${hex(r.offset, 4)}`, value(r.before), value(r.after)]) add(row, "td", {}, c);
+    // All of them are different if the register was not there.
+    if (!r.before || !r.after) continue;
+    for (const f of r.fields) {
+      const line = add(body, "tr", { class: "field" });
+      for (const c of [f.name, field(f.before), field(f.after)]) add(line, "td", {}, c);
+    }
+  }
+  if (!registers.length && !added.length && !removed.length) add(box, "p", {}, "Nothing is different.");
+  if (hidden) add(results, "p", {}, `${count(hidden, "register")} that can change all the time or ${hidden === 1 ? "is" : "are"} not known ${hidden === 1 ? "is" : "are"} not shown.`);
+}
 const STATE_REASONS = { change: "", failed: " because of the failure", saved: " by user" };
 function stateActions(h) {
   if (past !== null) {
-    return !h.state ? [] : [{ where: `State saved ${regClock(h.state.time)}${STATE_REASONS[h.state.reason] || ""}`, title: `Download state of ${h.name}`, button: "Download",
+    return !h.state ? [] : [compareAction(h), { where: stateRow(h), title: `Download state of ${h.name}`, button: "Download",
                               go: () => download(`/api/state?id=${h.state.id}`) }];
   }
   if (!h.saveable) return [];
@@ -986,7 +1066,7 @@ function change(action) {
   }
   $("change-margins").replaceChildren();
   $("change-form").replaceChildren();
-  $("change").classList.toggle("wide", !!action.margining);
+  $("change").classList.toggle("wide", !!(action.margining || action.wide));
   trainedAfter = null;
   $("change").classList.toggle("whole", !!action.receivers);
   if (action.draw) action.draw();
@@ -1874,9 +1954,11 @@ table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: () => selectLink(e),
 })), "Nothing is connected");
 
+const hostsOf = e => e.host ? [e.host] : [];  // Notes can be about all of them
 function showEvent(e) {
   $("log-text").value = $("log-level").value = "";
-  selectHost(e.host, e.time);
+  if (e.host) selectHost(e.host, e.time);
+  else logOf([], e.time);
   openTab("log");
 }
 if (lab.history) {
@@ -1889,13 +1971,13 @@ if (lab.history) {
     const body = add(t, "tbody");
     for (const e of lab.history) {
       const saved = hasSaved && e.time >= lab.saved_since;
-      const run = () => saved ? goTo(e.time, [e.host]) : showEvent(e);
+      const run = () => saved ? goTo(e.time, hostsOf(e)) : showEvent(e);
       const tr = add(body, "tr", { tabindex: 0, class: e.time === past ? "now" : "",
         title: saved ? "Show the topology after this" : "Show the kernel log around this" });
       tr.addEventListener("click", run);
       tr.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target === tr) run(); });
       add(tr, "td", { class: "num" }, new Date(e.time * 1000).toLocaleString());
-      add(tr, "td", {}, e.host);
+      add(tr, "td", {}, e.host || "All");
       add(tr, "td", { class: e.action }, e.action);
       add(tr, "td", {}, e.what);
       add(tr, "td", {}, e.details);
@@ -1914,6 +1996,27 @@ if (hasSaved) {
     goTo(new Date($("history-time").value).getTime() / 1000);
   });
 }
+$("history-note").hidden = past !== null;
+$("history-note").addEventListener("click", () => change({
+  title: "Add note", ok: "Add", noLogin: true, text: "It is shown in the history with everything that has changed.",
+  form: box => {
+    add(add(box, "label", {}, "Note"), "input", { type: "text", id: "note-text", maxlength: 500, required: "", autocomplete: "off" });
+    const list = add(add(box, "label", {}, "Host"), "select", { id: "note-host" });
+    for (const [value, text] of [["", "All"], ...hosts.map(h => [h.name, h.name])]) add(list, "option", { value }, text);
+    if (logHosts.length === 1 && hosts.some(h => h.name === logHosts[0])) list.value = logHosts[0];
+    setTimeout(() => $("note-text").focus());
+  },
+  run: async () => {
+    try {
+      const response = await fetch("/api/note", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: $("note-host").value, text: $("note-text").value }),
+      });
+      if (response.status === 200) return { done: true, message: "", margins: [] };
+      return { again: true, done: false, message: `Not added: ${await response.text() || response.status}`, margins: [] };
+    } catch { return { again: true, done: false, message: "No answer from the collector", margins: [] }; }
+  },
+}));
 if (past !== null) {
   $("past").hidden = false;
   $("past-text").textContent = hosts.length ? `This is how it was on ${new Date(past * 1000).toLocaleString()}`
