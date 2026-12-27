@@ -144,7 +144,8 @@ until it is closed.
 Retraining and changing the lanes reset the port, so what is behind it is
 disconnected for a while. This is done from the end that is closer to the host. The
 speed and the disabled lanes stay until they are changed again or the host router
-is reset. Gen 4 needs both lanes, and the driver enables lane 1 by itself if there
+is reset. Links behind a hub can follow its speed.
+Gen 4 needs both lanes, and the driver enables lane 1 by itself if there
 is another host.
 
 All changes are in the history on the page and in the database, with the user name given to the browser

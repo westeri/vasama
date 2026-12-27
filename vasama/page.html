@@ -692,7 +692,7 @@ function laneActions(host, n, adapter) {
   const again = "Everything behind this port is disconnected and connected again. PCIe tunnels may need to be authorized again.";
   return [...(p.lanes ? [{
     ...common, title: `Retrain ${what}`, ok: "Retrain",
-    text: `${again} The speed is used as long as the host is up. If the other end or the cable does not support it, the link will be slower.`,
+    text: `${again} The speed is used as long as the host is up. If the other end or the cable does not support it, the link will be slower. Links behind it can get slower too.`,
     choice: { key: "speed", label: "Highest speed", value: p.target_speed,
               options: p.speeds.filter(s => s < 4 || p.lanes === 2).map(s => [s, SPEED_NAMES[s]]) },
     command: { ...target, operation: "retrain" },
