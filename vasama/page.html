@@ -1971,7 +1971,9 @@ function showChanges() {
   if (before) {
     for (const [key, { names, is, what }] of Object.entries(items)) {
       if (!bothKnow(names) || (tunnels.includes(what) && !before.complete[names[0]])) continue;
-      if (before.items[key]?.is !== is) changed.set(key, now);
+      // The adapters are read after the router is there. Only a monitor is news then.
+      const was = before.items[key]?.is ?? (isDp(what) ? "false" : undefined);
+      if (was !== is) changed.set(key, now);
     }
     for (const [key, { names, shape }] of Object.entries(before.items)) {
       if (!items[key] && shape && !shape.id && bothKnow(names)) gone.push({ key, time: now, host: names[0], shape });
