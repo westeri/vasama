@@ -203,7 +203,13 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         border-color: var(--busy); border-left-width: 5px; }
 .past b { margin-right: auto; }
 .past[hidden] { display: none; }
-#split { display: none; }
+#split, #side { display: none; }
+@media (min-width: 1101px) {
+  main { grid-template-columns: minmax(0, 1fr) 24px var(--side, 440px); column-gap: 0; }
+  #side { display: flex; align-self: stretch; align-items: center; justify-content: center; cursor: col-resize; touch-action: none; }
+  #side::before { content: ""; width: 4px; height: 48px; border-radius: 2px; background: var(--link); }
+  #side:hover::before, #side:focus-visible::before { background: var(--focus); }
+}
 /* The page itself does not scroll if there is enough room, only what is inside the cards. */
 @media (min-width: 1101px) and (min-height: 600px) {
   body { height: 100vh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
@@ -292,6 +298,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
       <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
     </div>
   </div>
+  <div id="side" role="separator" aria-orientation="vertical" aria-label="Width of the details" tabindex="0" title="Drag to resize, double click to reset"></div>
   <div class="card" id="details" aria-live="polite"></div>
 </main>
 <div id="tip" role="tooltip" hidden></div>
@@ -1746,33 +1753,47 @@ $("tab-links").textContent = `Links (${edges.length})`;
   if (showSavedTrace) showSavedTrace();
 }
 
-// Divides the height between the topology and what is below it.
-{
-  const split = $("split"), stack = split.parentElement;
-  const resize = share => {
-    if (share === null) stack.style.removeProperty("--map");
-    else stack.style.setProperty("--map", `${share = Math.min(65, Math.max(15, share))}%`);
-    split.setAttribute("aria-valuenow", Math.round(share === null ? 55 : share));
-    try { sessionStorage.setItem("split", JSON.stringify(share)); } catch { }
+// Divides the space between two cards. The size is remembered as long as the tab is open.
+function divider(id, { box, variable, unit, limits, now, move, keys }) {
+  const line = $(id);
+  const resize = size => {
+    if (size === null) box.style.removeProperty(variable);
+    else {
+      const [min, max] = limits();
+      size = Math.max(min, Math.min(max, size));
+      box.style.setProperty(variable, `${size}${unit}`);
+    }
+    line.setAttribute("aria-valuenow", Math.round(now()));
+    try { sessionStorage.setItem(id, JSON.stringify(size)); } catch { }
   };
-  const now = () => 100 * $("map").offsetHeight / stack.clientHeight;
-  let grabbed = 0;
-  split.addEventListener("pointerdown", ev => {
-    grabbed = ev.clientY - $("map").offsetHeight;
-    split.setPointerCapture(ev.pointerId);
+  let grabbed = null;
+  line.addEventListener("pointerdown", ev => {
+    grabbed = move(ev) - now();
+    line.setPointerCapture(ev.pointerId);
     ev.preventDefault();
   });
-  split.addEventListener("pointermove", ev => {
-    if (split.hasPointerCapture(ev.pointerId)) resize(100 * (ev.clientY - grabbed) / stack.clientHeight);
+  line.addEventListener("pointermove", ev => {
+    if (line.hasPointerCapture(ev.pointerId)) resize(move(ev) - grabbed);
   });
-  split.addEventListener("dblclick", () => resize(null));
-  split.addEventListener("keydown", ev => {
-    const step = { ArrowUp: -5, ArrowDown: 5 }[ev.key];
-    if (step) { ev.preventDefault(); resize(now() + step); }
+  line.addEventListener("dblclick", () => resize(null));
+  line.addEventListener("keydown", ev => {
+    if (keys[ev.key]) { ev.preventDefault(); resize(now() + keys[ev.key]); }
   });
   let saved = null;
-  try { saved = JSON.parse(sessionStorage.getItem("split")); } catch { }
+  try { saved = JSON.parse(sessionStorage.getItem(id)); } catch { }
   resize(typeof saved === "number" ? saved : null);
+}
+{
+  const stack = $("split").parentElement;
+  divider("split", {
+    box: stack, variable: "--map", unit: "%", limits: () => [15, 65], keys: { ArrowUp: -5, ArrowDown: 5 },
+    now: () => 100 * $("map").offsetHeight / stack.clientHeight, move: ev => 100 * ev.clientY / stack.clientHeight,
+  });
+  // The other side must have room too.
+  divider("side", {
+    box: document.querySelector("main"), variable: "--side", unit: "px", keys: { ArrowLeft: 20, ArrowRight: -20 },
+    limits: () => [260, Math.max(260, innerWidth * .6)], now: () => $("details").offsetWidth, move: ev => -ev.clientX,
+  });
 }
 
 // These stay where they are when the page is loaded again.
