@@ -773,6 +773,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         found = self.server.collector.database.latencies(*place)
         self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
 
+    def find_speeds(self, query):
+        """Finds speeds of the latest data tests of a link."""
+        try:
+            place = [query[k][0] for k in ("host", "device", "uuid")]
+        except KeyError:
+            self.reply(http.HTTPStatus.BAD_REQUEST)
+            return
+        found = self.server.collector.database.speeds(*place, query.get("both") == ["1"])
+        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+
     def find_margins(self, query):
         """Finds the latest margins of a receiver."""
         uuid, adapter, retimer = (query.get(k, [""])[0] for k in ("uuid", "adapter", "retimer"))
@@ -915,6 +925,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.compare_states(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/latency":
             self.find_latency(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/speeds":
+            self.find_speeds(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/margins":
             self.find_margins(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/trace":

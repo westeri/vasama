@@ -194,6 +194,9 @@ dialog .bad { color: var(--bad); }
 #change-margins .varies { fill: var(--focus); opacity: .4; }
 #change-margins .usual { stroke: var(--ink); stroke-width: 2; }
 #change-margins .earlier { fill: var(--surface); stroke: var(--ink-2); stroke-width: 1.5; }
+#change-margins .point { fill: var(--focus); stroke: var(--surface); stroke-width: 2; }
+#change-margins .over-time { fill: none; stroke: var(--focus); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#change-margins .wash { fill: var(--focus); opacity: .1; }
 #change-margins p { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); }
 #change-margins p.lower { color: var(--busy); }
 #change-margins details { margin-top: 8px; font-size: 13px; }
@@ -203,6 +206,7 @@ dialog .bad { color: var(--bad); }
 .margin-legend .result { background: var(--focus); }
 .margin-legend .varies { background: var(--focus); opacity: .4; }
 .margin-legend .usual { width: 2px; height: 12px; border-radius: 0; background: var(--ink); margin: 0 9px 0 6px; }
+.margin-legend .point { width: 10px; border-radius: 50%; background: var(--focus); }
 .margin-legend .earlier { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--ink-2); }
 button:disabled { opacity: .5; cursor: default; }
 button.main { background: var(--focus); border-color: var(--focus); color: var(--surface); }
@@ -1663,13 +1667,15 @@ function dataAction(e) {
   const ends = places.map(([host, n], i) => ({ host: host.name, device: n.id, uuid: n.uuid,
     // Where the data that it receives comes from.
     name: places.length > 1 ? `${host.name} ${portName(n.parent, n.parent_adapter)}` : null, i }));
-  const lanes = e.node.link && Math.min(e.node.link.rx_lanes, e.node.link.tx_lanes);
+  const l = e.node.link, lanes = l && Math.min(l.rx_lanes, l.tx_lanes);
+  // Only if it is the same to both directions.
+  const link = l && l.rx_speed * l.rx_lanes === l.tx_speed * l.tx_lanes ? l.rx_speed * l.rx_lanes * 1e9 : null;
   return [{
     title: `Test data of link ${linkName(e)}`, ok: "Run", button: "Test data", margining: true, device: "", where: " Link",
     text: "Sends data through the link with USB4STREAM and checks all of it. The link stays up, but everything else that uses it is slower. " +
           "The streams are kept open after this until the link is disconnected.",
     choice: { key: "time", label: "Time", value: 10, options: [[10, "10 seconds"], [60, "1 minute"], [600, "10 minutes"]] },
-    command: {}, ends, lanes, results: [], form: ends.length > 1 && directionForm, run: runData, draw: drawData,
+    command: {}, ends, lanes, link, results: [], form: ends.length > 1 && directionForm, run: runData, draw: drawData,
   }];
 }
 function directionForm(box) {
@@ -1697,6 +1703,13 @@ async function runData(show) {
   stop.textContent = "Stop";
   stop.disabled = false;
   show("Opening the streams…");
+  action.piece = piece;
+  const earlier = await Promise.all(ends.map(async ({ host, device, uuid }) => {
+    try {
+      const response = await fetch(`/api/speeds?${new URLSearchParams({ host, device, uuid, both: oneAtATime ? 0 : 1 })}`);
+      return response.status === 200 ? await response.json() : [];
+    } catch { return []; }
+  }));
   let result, hops;
   // The network driver can have some of these. Both ends must be free before anything is opened.
   // If the streams are open already it has to be the same pair, and that can be either way.
@@ -1722,7 +1735,7 @@ async function runData(show) {
     if (action.latencyProblem) result = { ...found, done: false, message: `Latency could not be measured: ${action.latencyProblem}` };
   }
   const phases = oneAtATime ? [[0], [1]] : [[0, 1]];
-  if (result.done) action.results = ends.map(e => ({ ...e, seconds: 0, received: 0, errors: 0, lost: 0, wrong: 0, rates: [], problems: [] }));
+  if (result.done) action.results = ends.map(e => ({ ...e, earlier: earlier[e.i], seconds: 0, received: 0, errors: 0, lost: 0, wrong: 0, rates: [], problems: [] }));
   const all = total * phases.length;
   let past = 0;
   for (const senders of phases) {
@@ -1751,38 +1764,140 @@ async function runData(show) {
   lists.forEach(e => { e.disabled = false; });
   return { again: result.again, done: result.done, margins: [], message: result.done && stopped ? `Stopped after ${past} seconds` : result.message };
 }
+const gbits = v => `${(v / 1e9).toFixed(1)} Gb/s`;
+const micros = v => v < 1000 ? `${v.toFixed(v < 100 ? 1 : 0)} µs` : `${(v / 1000).toFixed(1)} ms`;
+const meanOf = values => values.reduce((a, b) => a + b, 0) / values.length;
+const earlierDot = (svg, x, y, text) => add(add(svg, "circle", { class: "earlier", cx: x, cy: y, r: 3.5 }), "title", {}, text);
+// Speeds are compared to what the link can carry, and to the earlier tests.
+function drawSpeeds(box, rows, link) {
+  const W = 600, RIGHT = 24, ROW = 66, H = rows.length * ROW + 24, bottom = H - 20;
+  const top = Math.max(link || 0, ...rows.flatMap(r => [r.mean, ...r.earlier.map(o => o.rate)]));
+  const scale = (W - RIGHT) / top, step = [1e9, 2e9, 5e9, 10e9, 20e9].find(s => top / s <= 5) || 50e9;
+  const svg = add(box, "svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Speeds, the values are in the table" });
+  for (let v = 0; v <= top * 1.001; v += step) {
+    add(svg, "line", { class: v ? "grid" : "center", x1: v * scale, x2: v * scale, y1: 4, y2: bottom });
+    add(svg, "text", { x: v * scale, y: H - 6, "text-anchor": v ? "middle" : "start" }, `${v / 1e9}${v ? "" : " Gb/s"}`);
+  }
+  rows.forEach((r, i) => {
+    const y = i * ROW + 34, x = r.mean * scale;
+    add(svg, "text", { x: 0, y: y - 20, class: "value" }, r.name);
+    add(svg, "text", { x: W - RIGHT, y: y - 20, "text-anchor": "end", class: "value" }, r.note);
+    if (link) add(add(svg, "rect", { class: "range", x: 0, y, width: link * scale, height: 14, rx: 4 }), "title", {}, `Speed of the link: ${gbits(link)}`);
+    add(add(svg, "rect", { class: "result", x: 0, y, width: Math.max(x, 1), height: 14, rx: 4 }), "title", {}, `${r.name}: ${gbits(r.mean)}`);
+    add(svg, "text", { class: "value", x: Math.min(Math.max(x, 28), W - RIGHT - 28), y: y - 4, "text-anchor": "middle" }, gbits(r.mean));
+    for (const o of r.earlier) earlierDot(svg, o.rate * scale, y + 22, `${marginTime(o.time)}: ${gbits(o.rate)}`);
+  });
+}
+// How the speed changed during a longer test, each direction in its own strip.
+function drawSpeedTimes(box, rows, link, piece) {
+  const W = 600, LEFT = 34, RIGHT = 24, STRIP = 56, ROW = STRIP + 36, H = rows.length * ROW + 20;
+  const top = link || Math.max(...rows.flatMap(r => r.rates)) * 1.1, total = Math.max(...rows.map(r => r.rates.length)) * piece;
+  const at = t => LEFT + t / total * (W - LEFT - RIGHT);
+  const svg = add(box, "svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Speed during the test, the lowest is in the table" });
+  const step = [10, 30, 60, 120, 300].find(s => total / s <= 6) || 600;
+  for (let t = 0; t <= total; t += step) {
+    add(svg, "text", { x: at(t), y: H - 6, "text-anchor": "middle" }, t < 60 ? `${t} s` : `${+(t / 60).toFixed(1)} min`);
+  }
+  rows.forEach((r, i) => {
+    const base = i * ROW + 28 + STRIP, y = v => base - v / top * STRIP;
+    add(svg, "text", { x: 0, y: base - STRIP - 13, class: "value" }, r.name);
+    for (const v of [0, top / 2, top]) {
+      add(svg, "line", { class: "grid", x1: LEFT, x2: W - RIGHT, y1: y(v), y2: y(v) });
+      add(svg, "text", { x: LEFT - 6, y: y(v) + 4, "text-anchor": "end" }, +(v / 1e9).toFixed(0));
+    }
+    const points = r.rates.map((v, j) => [at((j + .5) * piece), y(v)]), d = `M${points.map(p => p.join(" ")).join("L")}`;
+    add(svg, "path", { class: "wash", d: `${d}V${base}H${points[0][0]}Z` });
+    add(svg, "path", { class: "over-time", d });
+    points.forEach(([x, cy], j) => {
+      if (points.length <= 12) add(svg, "circle", { class: "point", cx: x, cy, r: 4 });
+      add(add(svg, "rect", { x: at(j * piece), y: base - STRIP, width: at(piece) - at(0), height: STRIP, fill: "transparent" }),
+          "title", {}, `${j * piece} – ${(j + 1) * piece} s: ${gbits(r.rates[j])}`);
+    });
+  });
+}
+// The worst ones can be a hundred times longer than the usual ones.
+const LATENCIES = [["typical", "Typical"], ["slow", "1 % is over"], ["worst", "Worst"], ["pause", "After a pause"]];
+function drawLatency(box, latency, earlier) {
+  const W = 600, LEFT = 100, RIGHT = 24, ROW = 40, TOP = 4, H = LATENCIES.length * ROW + TOP + 22;
+  const values = [latency, ...earlier].flatMap(l => LATENCIES.map(([key]) => l[key])).filter(v => v > 0);
+  const steps = [-1, 0, 1, 2, 3, 4, 5, 6].flatMap(e => [1, 2, 5].map(m => m * 10 ** e));
+  const low = steps.findLast(s => s <= Math.min(...values) * .9) || steps[0], high = steps.find(s => s >= Math.max(...values) * 1.1) || steps.at(-1);
+  const at = v => LEFT + Math.log(Math.max(v, low) / low) / Math.log(high / low) * (W - LEFT - RIGHT);
+  const svg = add(box, "svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Latency, the values are in the table" });
+  const ticks = steps.filter(s => s >= low && s <= high);
+  for (const v of ticks) {
+    add(svg, "line", { class: "grid", x1: at(v), x2: at(v), y1: TOP, y2: H - 20 });
+    if (ticks.length <= 10 || Number.isInteger(Math.log10(v))) {
+      add(svg, "text", { x: at(v), y: H - 6, "text-anchor": "middle" }, v < 1000 ? `${+v.toFixed(1)} µs` : `${v / 1000} ms`);
+    }
+  }
+  LATENCIES.forEach(([key, name], i) => {
+    const y = TOP + i * ROW + 14, x = at(latency[key]), end = x > W - RIGHT - 70;
+    add(svg, "text", { x: 0, y: y + 4, class: "value" }, name);
+    for (const o of earlier) earlierDot(svg, at(o[key]), y + 14, `${marginTime(o.time)}: ${micros(o[key])}`);
+    add(add(svg, "circle", { class: "point", cx: x, cy: y, r: 6 }), "title", {}, `${name}: ${micros(latency[key])}`);
+    add(svg, "text", { class: "value", x: end ? x - 11 : x + 11, y: y + 4, "text-anchor": end ? "end" : "start" }, micros(latency[key]));
+  });
+}
 function drawData() {
-  const box = $("change-margins"), { results, ends, lanes, latency } = current;
+  const box = $("change-margins"), { results, ends, lanes, latency, link } = current;
   box.replaceChildren();
   if (!results.length) return;
-  const gb = v => `${(v / 1e9).toFixed(1)}`;
-  add(box, "div", { id: "data-results" });
-  table("data-results", ["Direction", "Speed", "Lowest", "Received", "Errors"], results.filter(r => r.seconds).map(r => {
-    const from = ends.length > 1 ? ends[1 - r.i].name : "Through the dongle";
-    const mean = r.rates.length ? r.rates.reduce((a, b) => a + b) / r.rates.length : null;
-    return { cells: [ends.length > 1 ? `${from} → ${r.name}` : from, mean === null ? "–" : `${gb(mean)} Gb/s`,
-                     r.rates.length ? `${gb(Math.min(...r.rates))} Gb/s` : "–", `${gb(r.received)} GB`, r.errors + r.lost + r.wrong ? "yes" : "none"] };
-  }), "");
+  const rows = results.filter(r => r.seconds && r.rates.length).map(r => ({
+    ...r, name: ends.length > 1 ? `${ends[1 - r.i].name} → ${r.name}` : "Through the dongle", mean: meanOf(r.rates),
+    note: `${(r.received / 1e9).toFixed(1)} GB, ${r.errors + r.lost + r.wrong ? "⚠ errors" : "no errors"}`,
+  }));
+  if (rows.length) {
+    add(box, "p", {}, "Speed");
+    drawSpeeds(box, rows, link);
+    const count = Math.max(...rows.map(r => r.earlier.length));
+    marginLegend(box, [["result", "Result"], ...(link ? [["range", "Speed of the link"]] : []),
+                       ...(count ? [["earlier", `Earlier results (${count})`]] : [])]);
+    if (rows.some(r => r.rates.length > 2)) {
+      add(box, "p", {}, "Speed during the test, Gb/s");
+      drawSpeedTimes(box, rows, link, current.piece);
+    }
+  }
   for (const r of results) {
     const where = r.name ? `${r.name}: ` : "";
     const found = [r.errors && `${r.errors} damaged packets`, r.lost && `${r.lost} lost`, r.wrong && `${r.wrong} with wrong data`].filter(Boolean);
     if (found.length) add(box, "p", { class: "lower" }, `⚠ ${where}${found.join(", ")}.`);
     for (const p of r.problems) add(box, "p", { class: "lower" }, `⚠ ${where}${p}.`);
   }
-  if (latency) {
-    const us = v => `${v.toFixed(v < 100 ? 1 : 0)} µs`, before = current.earlier.map(r => r.typical);
-    add(box, "div", { id: "latency-results" });
-    table("latency-results", ["Round trip", "Typical", "1 % is over", "Worst", "After a pause", "Earlier"], [{
-      cells: [ends[0].name ? `From ${ends[0].name}` : "Through the dongle", us(latency.typical), us(latency.slow), us(latency.worst), us(latency.pause),
-              before.length ? `${us(Math.min(...before))} – ${us(Math.max(...before))}` : "–"],
-    }], "");
-    if (before.length >= 3 && latency.typical > 1.3 * usual(before)) {
-      add(box, "p", { class: "lower" }, `⚠ Latency is clearly higher than before, ${us(latency.typical)} when it is usually ${us(usual(before))}.`);
+  for (const r of rows) {
+    const before = r.earlier.map(o => o.rate);
+    if (before.length >= 3 && r.mean < .8 * usual(before)) {
+      add(box, "p", { class: "lower" }, `⚠ ${r.name}: clearly slower than before, ${gbits(r.mean)} when it is usually ${gbits(usual(before))}.`);
     }
-    add(box, "p", {}, "Latency depends mostly on the hosts, such as power saving of the CPU, and not on the cable.");
   }
-  add(box, "p", {}, "The speed is not always from the link. The host controller can be slower than that, and so can the CPU because all the data is checked.");
+  if (latency) {
+    const before = current.earlier.map(r => r.typical);
+    add(box, "p", {}, `Round trip latency${ends[0].name ? ` from ${ends[0].name}` : ""}`);
+    drawLatency(box, latency, current.earlier);
+    marginLegend(box, [["point", "Result"], ...(before.length ? [["earlier", `Earlier results (${before.length})`]] : [])]);
+    if (before.length >= 3 && latency.typical > 1.3 * usual(before)) {
+      add(box, "p", { class: "lower" }, `⚠ Latency is clearly higher than before, ${micros(latency.typical)} when it is usually ${micros(usual(before))}.`);
+    }
+  }
   if (lanes === 1) add(box, "p", { class: "lower" }, "⚠ The link uses only one lane, so the other one was not tested.");
+  add(box, "p", {}, "The speed is not always from the link. The host controller can be slower than that, and so can the CPU because all the data is checked." +
+                    (latency ? " Latency depends mostly on the hosts, such as power saving of the CPU, and not on the cable." : ""));
+  const details = add(box, "details");
+  // It is drawn again during the test.
+  details.open = !!current.valuesOpen;
+  details.addEventListener("toggle", () => { current.valuesOpen = details.open; });
+  add(details, "summary", {}, "Values");
+  const range = (values, text) => values.length ? `${text(Math.min(...values))} – ${text(Math.max(...values))}` : "–";
+  add(details, "div", { id: "data-results" });
+  table("data-results", ["Direction", "Speed", "Lowest", "Received", "Errors", "Earlier"], rows.map(r => ({
+    cells: [r.name, gbits(r.mean), gbits(Math.min(...r.rates)), `${(r.received / 1e9).toFixed(1)} GB`, r.errors + r.lost + r.wrong ? "yes" : "none",
+            range(r.earlier.map(o => o.rate), gbits)],
+  })), "");
+  if (!latency) return;
+  add(details, "div", { id: "latency-results" });
+  table("latency-results", ["Round trip", "Result", "Earlier"], LATENCIES.map(([key, name]) => ({
+    cells: [name, micros(latency[key]), range(current.earlier.map(o => o[key]), micros)],
+  })), "");
 }
 
 // It is the same if the collector is restarted after an update and the agent is copied again.

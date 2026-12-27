@@ -85,6 +85,24 @@ class Database(unittest.TestCase):
         with self.assertRaises(ValueError):
             database.Database(self.directory / "vasama.db")
 
+    def test_speeds(self):
+        def add(time, seconds, rate, send=True, uuid="1", problem=""):
+            ends = [{"device": "0-1", "uuid": uuid, "send": send, "receive": True}]
+            self.database.add_change(time, "a", "", "done",
+                                     {"operation": "test-data", "step": "run", "seconds": seconds, "ends": ends},
+                                     "", [], [{"device": "0-1", "rate": rate, "problem": problem}])
+        add(100, 10, 10)
+        add(120, 10, 20)
+        add(125.2, 5, 50)  # The same test
+        add(150, 10, 7, send=False)
+        add(170, 10, 8, uuid="2")
+        add(190, 10, 9, problem="closed")
+        self.assertEqual(self.database.speeds("a", "0-1", "1", True), [
+            {"time": 125.2, "rate": 30, "seconds": 15}, {"time": 100, "rate": 10, "seconds": 10}])
+        self.assertEqual(len(self.database.speeds("a", "0-1", "1", True, 1)), 1)
+        self.assertEqual([r["rate"] for r in self.database.speeds("a", "0-1", "1", False)], [7])
+        self.assertEqual(self.database.speeds("b", "0-1", "1", True), [])
+
     def test_latencies(self):
         latency = {"count": 5, "typical": 20.5, "slow": 30, "worst": 40, "pause": 80}
         for i, (host, device, uuid, value) in enumerate((

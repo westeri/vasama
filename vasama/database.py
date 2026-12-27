@@ -85,6 +85,7 @@ MAX_LOG = 1000000
 PRUNE = 10000
 MAX_FOUND = 1000
 MAX_READS = 5000  # Less than 100 MB
+SAME_TEST = 2  # Seconds between the parts of a data test
 SHOWN_READS = 100
 MAX_TRACES = 500
 SHOWN_TRACES = 50
@@ -350,6 +351,39 @@ class Database:
                           if d["device"] == device and d["latency"]]
             if len(found) >= limit:
                 break
+        return found
+
+    def speeds(self, host, device, uuid, both, limit=20):
+        """Returns speeds of the latest data tests of a link to the given host, the newest first.
+        If both is set, data was sent to the other direction at the same time."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT time, command, data FROM changes WHERE host = ? AND action = 'done' "
+                "AND command LIKE '%test-data%' AND instr(command, ?) ORDER BY id DESC LIMIT 1000",
+                (host, uuid)).fetchall()
+        found, begin = [], None
+        for time, command, data in rows:
+            command = json.loads(command)
+            if command["step"] != "run" or not any(
+                    (e["device"], e["uuid"], e["receive"], e["send"]) == (device, uuid, True, both)
+                    for e in command["ends"]):
+                continue
+            rate = next((d["rate"] for d in json.loads(data)
+                         if d["device"] == device and not d["problem"]), None)
+            if rate is None:
+                continue
+            seconds = command["seconds"]
+            # Longer tests are made in parts. There is always the latency between two tests.
+            if begin is not None and begin - time < SAME_TEST:
+                last = found[-1]
+                total = last["seconds"] + seconds
+                last["rate"] = (last["rate"] * last["seconds"] + rate * seconds) / total
+                last["seconds"] = total
+            elif len(found) == limit:
+                break
+            else:
+                found.append({"time": time, "rate": rate, "seconds": seconds})
+            begin = time - seconds
         return found
 
     def add_read(self, time, place, registers):
