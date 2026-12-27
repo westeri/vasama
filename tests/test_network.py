@@ -265,6 +265,63 @@ class Network(unittest.TestCase):
         self.addCleanup(again.close)
         self.assertEqual(again.events(10), events)
 
+    def test_past(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        hub = {**host("hub")["nodes"][0], "id": "0-1", "route": 1, "parent": "0-0", "name": "Hub"}
+        port = {"adapter": 1, "state": "CL0", "upstream": False, "route": None, "speeds": [],
+                "target_speed": None, "lanes": None}
+        tunnel = {"kind": "PCIe", "src": "0-0:9", "dst": "0-1:9", "route": [], "details": None,
+                  "paths": []}
+        with_ports = host(nodes=[{**host()["nodes"][0], "ports": [port]}])
+
+        def send(state, age):
+            self.client.post("/agent/state", json.dumps(state).encode(), age)
+
+        def count():
+            return self.server.collector.database.connection.execute(
+                "SELECT COUNT(*) FROM topologies").fetchone()[0]
+
+        def past(age):
+            status, data = self.get(f"/api/lab?time={time.time() - age:.1f}")
+            self.assertEqual(status, 200)
+            return json.loads(data)
+
+        send({**host(), "complete": False}, 500)
+        # The ports were read, this is not a change.
+        send(with_ports, 490)
+        send({**with_ports, "time": 2}, 480)
+        self.assertEqual(count(), 1)
+        send({**with_ports, "nodes": [*with_ports["nodes"], hub], "complete": False}, 400)
+        send({**with_ports, "nodes": [*with_ports["nodes"], hub], "tunnels": [tunnel]}, 390)
+        send(with_ports, 300)
+        self.assertEqual(count(), 4)
+
+        self.assertEqual(past(600)["hosts"], [])
+        for age, nodes, tunnels in ((495, 1, 0), (395, 2, 0), (350, 2, 1), (200, 1, 0)):
+            found = past(age)
+            self.assertEqual((len(found["hosts"][0]["nodes"]), len(found["hosts"][0]["tunnels"])),
+                             (nodes, tunnels))
+            self.assertEqual(found["hosts"][0]["nodes"][0]["ports"], [port])
+        self.assertEqual(found["hosts"][0]["name"], "lab2")
+        self.assertNotIn("changeable", found["hosts"][0])
+        self.assertAlmostEqual(found["saved_since"], time.time() - 500, delta=2)
+        # Time of each event gives what was there after it.
+        for e in found["history"]:
+            if e["what"] == "Hub (0-1)":
+                nodes = json.loads(self.get(f"/api/lab?time={e['time']}")[1])["hosts"][0]["nodes"]
+                self.assertEqual(len(nodes), 2 if e["action"] == "added" else 1)
+        self.assertEqual(self.get("/?time=1")[0], 200)
+        for wrong in ("", "nan", "-1", "1e3", "x"):
+            self.assertEqual(self.get(f"/?time={wrong}")[0], 200 if not wrong else 400)
+
+        # It is not saved again after restart.
+        other = collector.Collector(self.store)
+        self.addCleanup(other.database.close)
+        other.refresh()
+        other.update(agent.agent_id(self.key), json.loads(json.dumps(with_ports)))
+        self.assertEqual(count(), 4)
+
     def test_monitor(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")

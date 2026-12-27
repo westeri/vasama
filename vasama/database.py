@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import zlib
 
-VERSION = 3
+VERSION = 4
 SCHEMA = """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, action TEXT NOT NULL,
@@ -49,6 +49,14 @@ CREATE TABLE traces (
 );
 CREATE INDEX traces_host ON traces (host, id);
 """
+# Added in version 4. What a host sent, compressed JSON.
+TOPOLOGIES = """
+CREATE TABLE topologies (
+    id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, topology BLOB NOT NULL
+);
+CREATE INDEX topologies_host ON topologies (host, time, id);
+"""
+ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES}
 PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
@@ -59,6 +67,7 @@ MAX_READS = 5000  # Less than 100 MB
 SHOWN_READS = 100
 MAX_TRACES = 500
 SHOWN_TRACES = 50
+MAX_TOPOLOGIES = 20000  # Around 60 MB
 
 
 def read_lines(path):
@@ -82,15 +91,13 @@ class Database:
         self.connection.execute("PRAGMA journal_mode = WAL")
         self.connection.execute("PRAGMA synchronous = NORMAL")
         version = self.connection.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            self.connection.executescript(
-                f"BEGIN; {SCHEMA} {READS} {TRACES} PRAGMA user_version = {VERSION}; COMMIT;")
-        elif version in (1, 2):
-            missing = TRACES if version == 2 else READS + TRACES
+        if not 0 <= version <= VERSION:
+            raise ValueError(f"{self.path} is from another version of vasama")
+        if version != VERSION:
+            missing = "" if version else SCHEMA
+            missing += "".join(tables for added, tables in ADDED.items() if added > version)
             self.connection.executescript(
                 f"BEGIN; {missing} PRAGMA user_version = {VERSION}; COMMIT;")
-        elif version != VERSION:
-            raise ValueError(f"{self.path} is from another version of vasama")
         self.added = PRUNE
 
     def close(self):
@@ -123,6 +130,63 @@ class Database:
                 "SELECT time, host, action, what, details FROM events ORDER BY id DESC LIMIT ?",
                 (count,)).fetchall()
         return [dict(zip(("time", "host", "action", "what", "details"), row)) for row in rows]
+
+    def events_around(self, time, count):
+        """Returns events before and after the given time, the newest first."""
+        columns = "id, time, host, action, what, details"
+        with self.lock:
+            rows = self.connection.execute(
+                f"SELECT * FROM (SELECT {columns} FROM events WHERE time <= ? "
+                "ORDER BY time DESC, id DESC LIMIT ?) UNION ALL "
+                f"SELECT * FROM (SELECT {columns} FROM events WHERE time > ? "
+                "ORDER BY time, id LIMIT ?)", (time, count // 2, time, count // 2)).fetchall()
+        rows.sort(key=lambda row: (row[1], row[0]), reverse=True)
+        return [dict(zip(("time", "host", "action", "what", "details"), row[1:])) for row in rows]
+
+    def last_event(self, host, what, time):
+        """Returns time and action of the last one before the given time, None if there is none."""
+        with self.lock:
+            return self.connection.execute(
+                "SELECT time, action FROM events WHERE host = ? AND what = ? AND time <= ? "
+                "ORDER BY time DESC, id DESC LIMIT 1", (host, what, time)).fetchone()
+
+    def save_topology(self, time, host, topology, replace=None):
+        """Adds topology of the host, or replaces an earlier one. Returns ID of it."""
+        data = zlib.compress(json.dumps(topology, separators=(",", ":")).encode())
+        with self.lock, self.connection as db:
+            if replace is not None:
+                db.execute("UPDATE topologies SET topology = ? WHERE id = ?", (data, replace))
+                return replace
+            # Precision is the same as in the events.
+            number = db.execute("INSERT INTO topologies (time, host, topology) VALUES (?, ?, ?)",
+                                (round(time, 1), host, data)).lastrowid
+            # Keep the last one of each host, it may not have changed for a long time.
+            db.execute("DELETE FROM topologies WHERE id <= ? AND id NOT IN "
+                       "(SELECT MAX(id) FROM topologies GROUP BY host)", (number - MAX_TOPOLOGIES,))
+        return number
+
+    def last_topology(self, host):
+        """Returns ID and the topology, None if there is nothing."""
+        with self.lock:
+            row = self.connection.execute(
+                "SELECT id, topology FROM topologies WHERE host = ? ORDER BY id DESC LIMIT 1",
+                (host,)).fetchone()
+        return row and (row[0], json.loads(zlib.decompress(row[1])))
+
+    def find_topologies(self, time):
+        """Returns topology of each host as it was at the given time."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT host, topology FROM topologies WHERE id IN (SELECT ("
+                "SELECT id FROM topologies t WHERE t.host = hosts.host AND t.time <= ? "
+                "ORDER BY t.time DESC, t.id DESC LIMIT 1) FROM "
+                "(SELECT DISTINCT host FROM topologies) hosts) ORDER BY host", (time,)).fetchall()
+        return {host: json.loads(zlib.decompress(data)) for host, data in rows}
+
+    def first_topology(self):
+        """Returns when the oldest one was saved."""
+        with self.lock:
+            return self.connection.execute("SELECT MIN(time) FROM topologies").fetchone()[0]
 
     @staticmethod
     def insert_change(db, time, host, who, action, command, message, margins):

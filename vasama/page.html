@@ -194,6 +194,15 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .trace .status { padding: 6px 0; color: var(--ink-2); }
 .tracing-on::before { content: "●"; color: var(--bad); margin-right: 5px; }
 .history tr[tabindex] { cursor: pointer; }
+.history td:last-child { text-align: right; padding: 2px 4px; }
+.history td button { padding: 1px 8px; }
+.history .now td { background: var(--hover); box-shadow: inset 0 1px var(--focus), inset 0 -1px var(--focus); }
+#history-tools { align-items: center; }
+#history-tools label { color: var(--ink-2); }
+.past { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 14px; margin-bottom: 12px;
+        border-color: var(--busy); border-left-width: 5px; }
+.past b { margin-right: auto; }
+.past[hidden] { display: none; }
 #split { display: none; }
 /* The page itself does not scroll if there is enough room, only what is inside the cards. */
 @media (min-width: 1101px) and (min-height: 600px) {
@@ -227,6 +236,12 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 </header>
 <main>
   <div class="stack">
+    <div class="card past" id="past" role="status" hidden>
+      <b id="past-text"></b>
+      <button type="button" id="past-earlier">Previous change</button>
+      <button type="button" id="past-later">Next change</button>
+      <button type="button" class="main" id="past-now">Back to now</button>
+    </div>
     <div class="card map" id="map"><div class="kinds" id="kinds"></div></div>
     <div id="split" role="separator" aria-orientation="horizontal" aria-label="Height of the topology" tabindex="0" title="Drag to resize, double click to reset"></div>
     <div class="card panel">
@@ -244,6 +259,11 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
           <select id="log-level" aria-label="Level"><option value="">All levels</option><option value="4">Warnings</option><option value="3">Errors</option></select>
           <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
         </div>
+        <form class="log-tools" id="history-tools" hidden>
+          <label for="history-time">Show topology at</label>
+          <input id="history-time" type="datetime-local" step="1" required>
+          <button>Show</button>
+        </form>
       </div>
       <div class="log-tools" id="reg-tools" hidden>
         <span id="reg-place"></span>
@@ -497,10 +517,20 @@ function interactive(e, name, tip, select) {
 }
 
 const live = lab.sequence !== undefined;
+const past = typeof lab.past === "number" ? lab.past : null;  // This is how it was then
 const hasLog = live || (lab.log && lab.log.length > 0);
 const hasTrace = live || (lab.traces && lab.traces.length > 0);
 let traceHosts = [], traceId = null;
 let logHosts = [], logTime = null;  // Where to open the log
+const hasSaved = live && typeof lab.saved_since === "number";
+let leaving = false;
+// Shows how it was at the given time, null is now. The log is opened from the same place.
+function goTo(time, names = logHosts) {
+  leaving = true;
+  logHosts = names;
+  logTime = time;
+  location.href = time === null ? "/" : `/?time=${+time.toFixed(1)}`;
+}
 let tab = null;
 function openTab(name) {
   if (tab === name) return;
@@ -513,6 +543,7 @@ function openTab(name) {
     $(button.getAttribute("aria-controls")).hidden = !selected;
   }
   $("log-tools").hidden = name !== "log";
+  $("history-tools").hidden = name !== "history" || !hasSaved;
   $("reg-tools").hidden = name !== "registers";
   if (name === "registers") showRegisters();
   $("trace-tools").hidden = name !== "trace";
@@ -530,6 +561,7 @@ function logOf(names, time = null) {
   $("tab-log").textContent = names.length ? `Kernel log of ${names.join(" and ")}` : "Kernel log";
   // Selecting something else in the same host does not move the log.
   if (time === null && names.join() === logHosts.join()) return;
+  if (time === null) time = past;
   logHosts = names;
   logTime = time;
   if (tab === "log") showLog(time);
@@ -818,7 +850,7 @@ for (const h of hosts) {
   const offline = h.online === false
     ? ` · ⚠ offline since ${new Date(h.last_seen * 1000).toLocaleString()}` : "";
   const text = add(group, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
-                   `kernel ${h.kernel}${h.tracing ? " · tracing" : h.complete ? "" : " · reading ports and tunnels…"}`);
+                   `kernel ${h.kernel}${h.tracing ? " · tracing" : h.complete ? "" : past === null ? " · reading ports and tunnels…" : " · ports and tunnels were not read yet"}`);
   if (offline || problems) add(text, "tspan", { class: "bad" }, `${offline}${problems}`);
   if (problems) add(text, "title", {}, h.errors.join("\n"));
 }
@@ -1039,19 +1071,47 @@ if (lab.history) {
   else {
     const t = add($("history"), "table");
     const head = add(add(t, "thead"), "tr");
-    for (const c of ["Time", "Host", "Change", "What", "Details"]) add(head, "th", { scope: "col" }, c);
+    for (const c of ["Time", "Host", "Change", "What", "Details", ""]) add(head, "th", { scope: "col" }, c);
     const body = add(t, "tbody");
     for (const e of lab.history) {
-      const tr = add(body, "tr", { tabindex: 0, title: "Show the kernel log around this" });
-      tr.addEventListener("click", () => showEvent(e));
-      tr.addEventListener("keydown", ev => { if (ev.key === "Enter") showEvent(e); });
+      const saved = hasSaved && e.time >= lab.saved_since;
+      const run = () => saved ? goTo(e.time, [e.host]) : showEvent(e);
+      const tr = add(body, "tr", { tabindex: 0, class: e.time === past ? "now" : "",
+        title: saved ? "Show the topology after this" : "Show the kernel log around this" });
+      tr.addEventListener("click", run);
+      tr.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target === tr) run(); });
       add(tr, "td", { class: "num" }, new Date(e.time * 1000).toLocaleString());
       add(tr, "td", {}, e.host);
       add(tr, "td", { class: e.action }, e.action);
       add(tr, "td", {}, e.what);
       add(tr, "td", {}, e.details);
+      add(add(tr, "td"), "button", { type: "button", title: "Show the kernel log around this" }, "Log")
+        .addEventListener("click", ev => { ev.stopPropagation(); showEvent(e); });
     }
   }
+}
+
+if (hasSaved) {
+  const local = time => new Date(time * 1000 - new Date(time * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  $("history-time").value = local(past === null ? Date.now() / 1000 : past);
+  $("history-time").min = local(lab.saved_since);
+  $("history-tools").addEventListener("submit", ev => {
+    ev.preventDefault();
+    goTo(new Date($("history-time").value).getTime() / 1000);
+  });
+}
+if (past !== null) {
+  $("past").hidden = false;
+  $("past-text").textContent = hosts.length ? `This is how it was on ${new Date(past * 1000).toLocaleString()}`
+    : `Nothing was saved before ${new Date(past * 1000).toLocaleString()}`;
+  // The newest is first.
+  const times = lab.history.map(e => e.time);
+  const before = times.find(t => t < past && t >= lab.saved_since), after = times.filter(t => t > past).pop();
+  for (const [id, time] of [["past-earlier", before], ["past-later", after]]) {
+    $(id).disabled = time === undefined;
+    $(id).addEventListener("click", () => goTo(time));
+  }
+  $("past-now").addEventListener("click", () => goTo(null));
 }
 
 for (const kind of [...KINDS, OTHER].filter(k => tunnels.some(t => t.kind_ === k))) {
@@ -1212,7 +1272,7 @@ if (hasLog) {
     // The page is loaded again when something changes.
     addEventListener("pagehide", () => {
       try {
-        sessionStorage.setItem("log", JSON.stringify({ hosts: logHosts, level: $("log-level").value, text: $("log-text").value, time: tab === "log" ? logPlace() : logTime }));
+        sessionStorage.setItem("log", JSON.stringify({ hosts: logHosts, level: $("log-level").value, text: $("log-text").value, time: tab === "log" && !leaving ? logPlace() : logTime }));
       } catch { }
     });
     try {
@@ -1283,7 +1343,7 @@ async function showRegisters({ id = null, read = null } = {}) {
   }
   options("reg-space", spacesOf(p).map(s => [s, SPACES[s]]), p.space);
   $("reg-space").hidden = spacesOf(p).length < 2;
-  $("reg-read").hidden = !live;
+  $("reg-read").hidden = !live || past !== null;
   $("reg-read").disabled = !canRead(p);
   if (read === null) read = regShown !== placeKey(p) && canRead(p);
   if (regShown !== placeKey(p)) {
@@ -1310,7 +1370,7 @@ async function showRegisters({ id = null, read = null } = {}) {
     const at = Math.max(0, times.findIndex(t => t.id === id));
     if (!times.length) {
       regRead = null;
-      regStatus(error || (!live ? "These are not in the saved state." : canRead(p) ? "Not read yet."
+      regStatus(error || (!live ? "These are not in the saved state." : canRead(p) ? "Not read yet." : past !== null ? "These have not been read."
         : "These have not been read, and the host cannot do it now. It may be offline, or have an older agent."));
       return;
     }
@@ -1479,7 +1539,7 @@ function traceControls(times) {
   const hosts = tracedHosts(), on = hosts.filter(h => h.tracing);
   $("trace-info").textContent = on.length ? `Tracing ${on.map(h => h.name).join(" and ")}` : "";
   $("trace-info").classList.toggle("tracing-on", on.length > 0);
-  $("trace-run").hidden = !live || !hosts.length;
+  $("trace-run").hidden = !live || past !== null || !hosts.length;
   $("trace-run").disabled = !hosts.some(h => h.traceable);
   $("trace-run").title = $("trace-run").disabled ? "Changes are not allowed on this host, or the agent is too old" : "";
   $("trace-run").textContent = on.length ? "Stop tracing" : "Start tracing";
@@ -1747,7 +1807,10 @@ async function watch() {
     }
   }
 }
-if (live) watch();
+if (past !== null) {
+  const row = document.querySelector("#history .now");
+  if (row) row.scrollIntoView({ block: "nearest" });
+} else if (live) watch();
 </script>
 </body>
 </html>

@@ -58,8 +58,12 @@ Then open `https://192.168.1.10:8443` with a browser. The password is in
 `~/.local/share/vasama/password`, user name can be anything.
 
 The page also shows what has been connected, removed or changed, and the kernel
-logs of the hosts. Select a host or anything in it to see its log, or a line in
-the history to see the log around it.
+logs of the hosts. Select a host or anything in it to see its log.
+
+The topology is saved each time it changes. Select a line in the history to see how
+everything was after it, or give any other time. The kernel log starts from the same
+time then, and Log on the line opens it directly.
+
 These are kept in `~/.local/share/vasama/vasama.db`, that is a SQLite database.
 
 DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor

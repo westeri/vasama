@@ -54,14 +54,17 @@ class Database(unittest.TestCase):
 
     def test_upgrade(self):
         self.database.add_events(1, "a", [("added", "x", "")])
-        for old in ("DROP TABLE reads; DROP TABLE traces; PRAGMA user_version = 1",
-                    "DROP TABLE traces; PRAGMA user_version = 2", ""):
+        drop = ["DROP TABLE topologies;", "DROP TABLE traces;", "DROP TABLE reads;"]
+        for old in ("".join(drop) + "PRAGMA user_version = 1",
+                    "".join(drop[:2]) + "PRAGMA user_version = 2",
+                    drop[0] + "PRAGMA user_version = 3", ""):
             self.database.connection.executescript(old)
             other = database.Database(self.directory / "vasama.db")
             self.addCleanup(other.close)
             self.assertEqual(len(other.events(10)), 1)
             self.assertEqual(other.find_read(1), None)
             self.assertEqual(other.find_trace(1), None)
+            self.assertEqual(other.find_topologies(1), {})
 
     def test_old_reads_are_removed(self):
         place = {"host": "a", "device": "0-0", "uuid": "1", "adapter": 0, "space": "config",
@@ -71,6 +74,28 @@ class Database(unittest.TestCase):
                 self.database.add_read(i, place, [i])
         self.assertEqual([r["time"] for r in self.database.reads(place)], [3, 2])
         self.assertEqual(self.database.find_read(4)["registers"], [3])
+
+    def test_topologies(self):
+        self.assertEqual(self.database.first_topology(), None)
+        self.assertEqual(self.database.last_topology("a"), None)
+        for when, name, value in ((10.04, "a", 1), (20, "b", 2), (30, "a", 3)):
+            number = self.database.save_topology(when, name, {"value": value})
+        self.assertEqual(self.database.save_topology(40, "a", {"value": 4}, number), number)
+        self.assertEqual(self.database.last_topology("a"), (number, {"value": 4}))
+        self.assertEqual(self.database.first_topology(), 10)
+        for when, values in ((9, {}), (10, {"a": 1}), (25, {"a": 1, "b": 2}), (30, {"a": 4, "b": 2})):
+            found = self.database.find_topologies(when)
+            self.assertEqual({k: v["value"] for k, v in found.items()}, values)
+        with unittest.mock.patch.object(database, "MAX_TOPOLOGIES", 1):
+            self.database.save_topology(50, "a", {"value": 5})
+        self.assertEqual(self.database.find_topologies(45), {"b": {"value": 2}})
+
+    def test_events_around(self):
+        for i in range(10):
+            self.database.add_events(i, "a", [("added" if i % 2 else "removed", "Agent", "")])
+        self.assertEqual([e["time"] for e in self.database.events_around(5, 4)], [7, 6, 5, 4])
+        self.assertEqual(self.database.last_event("a", "Agent", 4.5), (4, "removed"))
+        self.assertEqual(self.database.last_event("b", "Agent", 4.5), None)
 
     def test_log(self):
         self.assertEqual(self.database.add_log("a", "boot1", []), 0)

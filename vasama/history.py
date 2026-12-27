@@ -3,6 +3,23 @@
 import collections
 
 
+def is_same(old, new):
+    """Returns True if there is no need to save the new one too.
+
+    States of the links, bandwidth and so on change all the time.
+    """
+    def contents(host):
+        nodes = [
+            {**{k: n[k] for k in ("id", "uuid", "link", "authorized", "nvm_version", "retimers")},
+             "plugged": [a["adapter"] for a in n["adapters"] if a["plugged"]],
+             "lanes": [(p["adapter"], p["lanes"], p["target_speed"]) for p in n["ports"]]}
+            for n in host["nodes"]
+        ]
+        return nodes, sorted((t["kind"], t["src"], t["dst"]) for t in host["tunnels"])
+
+    return contents(old) == contents(new)
+
+
 def title(node):
     name = node["name"] or f"{node['vendor_id']:04x}:{node['device_id']:04x}"
     return f"{name} ({node['id']})"

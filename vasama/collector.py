@@ -112,6 +112,7 @@ class Collector:
         self.changed = threading.Condition()
         self.hosts = {}
         self.complete = {}  # Last ones that had tunnels too
+        self.saved = {}  # ID and contents of the last ones in the database
         self.database = database.Database(store.database)
         # Earlier versions used these.
         self.database.import_files(store.directory / "history.jsonl",
@@ -207,11 +208,33 @@ class Collector:
                 if agent in self.complete:
                     changes += history.tunnel_changes(self.complete[agent], host)
                 self.complete[agent] = host
-            self.database.add_events(time.time() - age, self.agents[agent]["name"], changes)
+            now = time.time() - age
+            name = self.agents[agent]["name"]
+            self.save_topology(agent, name, host, now, changes)
+            self.database.add_events(now, name, changes)
             self.hosts[agent] = host
             self.version += 1
             self.refresh()
             self.changed.notify_all()
+
+    def save_topology(self, agent, name, host, now, changes):
+        """Saves the topology if it changed. Needs the lock."""
+        host = {k: v for k, v in host.items() if k != "tracing"}
+        # The name can be different after the agent is approved again.
+        key = agent, name
+        last = self.saved.get(key) or self.database.last_topology(name)
+        replace = None
+        if last and not changes:
+            number, old = last
+            lab.add_missing(old)
+            if old["complete"] or not host["complete"]:
+                if history.is_same(old, host):
+                    self.saved[key] = last
+                    return
+            elif agent in self.hosts:
+                # The same one, but now the ports and tunnels are known too.
+                replace = number
+        self.saved[key] = self.database.save_topology(now, name, host, replace), host
 
     def take_request(self, agent, allowed):
         """Waits until there is a request for the agent. Returns None if there is nothing."""
@@ -413,7 +436,19 @@ class Collector:
             sequence = self.sequence()
             events = self.database.events(SHOWN_EVENTS)
         hosts.sort(key=lambda h: h["name"])
-        return {**lab.combine(hosts), "sequence": sequence, "history": events}
+        return {**lab.combine(hosts), "sequence": sequence, "history": events,
+                "saved_since": self.database.first_topology()}
+
+    def past_lab(self, when):
+        """Returns the same as lab() but how it was at the given time."""
+        hosts = []
+        for name, host in self.database.find_topologies(when).items():
+            seen = self.database.last_event(name, "Agent", when)
+            hosts.append({**host, "name": name, "online": not seen or seen[1] != "removed",
+                          "last_seen": int(seen[0]) if seen else 0})
+        return {**lab.combine(hosts), "sequence": self.sequence(), "past": when,
+                "history": self.database.events_around(when, SHOWN_EVENTS),
+                "saved_since": self.database.first_topology()}
 
     def wait(self, sequence):
         """Returns True if there is something newer."""
@@ -612,6 +647,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(http.HTTPStatus.OK, json.dumps({"messages": messages, "last": last}).encode(),
                    "application/json")
 
+    def show_lab(self, query, convert, content_type):
+        """Shows how it is now, or how it was if there is time."""
+        when = urllib.parse.parse_qs(query).get("time", [None])[0]
+        collector = self.server.collector
+        if when is None:
+            data = collector.lab()
+        elif re.fullmatch(r"[0-9]{1,11}(\.[0-9]{1,6})?", when, flags=re.ASCII):
+            data = collector.past_lab(float(when))
+        else:
+            self.reply(http.HTTPStatus.BAD_REQUEST, b"invalid time")
+            return
+        self.reply(http.HTTPStatus.OK, convert(data), content_type)
+
     def do_GET(self):
         if self.path == "/collector.crt":
             # This is not a secret. Firefox asks to import it.
@@ -624,10 +672,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         collector = self.server.collector
         if url.path == "/":
-            self.reply(http.HTTPStatus.OK, page.render(collector.lab()).encode(),
-                       "text/html; charset=utf-8")
+            self.show_lab(url.query, lambda data: page.render(data).encode(),
+                          "text/html; charset=utf-8")
         elif url.path == "/api/lab":
-            self.reply(http.HTTPStatus.OK, json.dumps(collector.lab()).encode(), "application/json")
+            self.show_lab(url.query, lambda data: json.dumps(data).encode(), "application/json")
         elif url.path == "/api/changes":
             after = urllib.parse.parse_qs(url.query).get("after", [""])[0]
             changed = collector.wait(after)
