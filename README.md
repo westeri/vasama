@@ -87,8 +87,9 @@ hosts the packets of both are in the same list, differences between their clocks
 are corrected.
 
 The packets are shown after the tracing is stopped. Up to 20000 of the newest ones
-are kept from each host. The topology on the page is not fully updated during
-tracing, because reading it would fill the trace.
+are kept from each host. Devices and tunnels on the page are updated during
+tracing, but details of them such as bandwidth and states of the adapters are not,
+because reading those would fill the trace.
 
 Download gives the trace as it was in the kernel, use `tbtrace dump --input` to
 see it. Only trace on a system where nobody else uses the trace buffer of the

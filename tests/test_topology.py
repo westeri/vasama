@@ -113,6 +113,40 @@ class Topology(unittest.TestCase):
         self.assertEqual([n["ports"] for n in host["nodes"]], [[port], [port], []])
         self.assertEqual([t["dst"] for t in host["tunnels"]], ["0-1:9"])
 
+    def test_tunnel_events(self):
+        def event(what, details):
+            return types.SimpleNamespace(tunnel_event=what, tunnel_details=details,
+                                         device=types.SimpleNamespace(domain=0))
+
+        nodes = [
+            {"id": name, "kind": kind, "parent": parent, "parent_adapter": adapter, "adapters": [
+                {"adapter": 9, "kind": "PCIe Down", "state": "Disabled"},
+                {"adapter": 12, "kind": "USB3 Gen X Down", "state": "U0"}]}
+            for name, kind, parent, adapter in (
+                ("0-0", "router", None, None), ("0-1", "router", "0-0", 1),
+                ("0-3", "router", "0-0", 3), ("0-501", "router", "0-1", 5),
+                ("0-701", "xdomain", "0-1", 7))
+        ]
+        host = topology.update_tunnels({"nodes": nodes, "tunnels": []}, [
+            event("activated", "1:9 <-> 501:9 (PCI)"), event("activated", "0:12 <-> 1:20 (USB3)"),
+            event("activated", "0:7 <-> 1:7 (DMA)"), event("activated", "3:5 <-> 501:11 (DP)"),
+            event("activated", "3:5 <-> 501:11 (DP)"), event("low bandwidth", "(DP)"),
+            event("activated", "5:9 <-> 501:9 (PCI)"), event(None, None),
+        ])
+        self.assertTrue(lab.matches(host["tunnels"], [lab.TUNNEL]))
+        self.assertEqual([(t["kind"], t["src"], t["dst"], t["route"]) for t in host["tunnels"]], [
+            ("PCIe", "0-1:9", "0-501:9", ["0-1", "0-501"]),
+            ("USB3 Gen X", "0-0:12", "0-1:20", ["0-0", "0-1"]),
+            ("DMA", "0-0:7", "0-1:7", ["0-0", "0-1", "0-701"]),
+            ("DisplayPort", "0-3:5", "0-501:11", ["0-3", "0-0", "0-1", "0-501"]),
+        ])
+        states = {n["id"]: [a["state"] for a in n["adapters"]] for n in host["nodes"]}
+        self.assertEqual((states["0-1"], states["0-3"]), (["Enabled", "U0"], ["Disabled", "U0"]))
+        host = topology.update_tunnels(host, [event("deactivated", "1:9 <-> 501:9 (PCI)")])
+        self.assertEqual([t["kind"] for t in host["tunnels"]], ["USB3 Gen X", "DMA", "DisplayPort"])
+        self.assertEqual(host["nodes"][1]["adapters"][0]["state"], "Disabled")
+        self.assertEqual(nodes[1]["adapters"][0]["state"], "Disabled")
+
     def test_adapters(self):
         def adapter(number, kind, state, names=None, **values):
             def register(name):

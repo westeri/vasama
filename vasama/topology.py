@@ -5,6 +5,7 @@ attributes of a device, one of them is the challenge key.
 """
 
 import pathlib
+import re
 
 import tbtools
 
@@ -220,6 +221,84 @@ def host(name, state):
         "nodes": nodes,
         "tunnels": tunnels,
     }
+
+
+# Names in the events, the others are what tbtools uses.
+TUNNELS = {"PCI": "PCIe", "DP": "DisplayPort"}
+
+
+def tunnel_kind(nodes, kind, src, adapter):
+    if kind == "USB3":
+        # The name depends on the version of tbtools, it is the same as in the adapter.
+        for a in next((n["adapters"] for n in nodes if n["id"] == src), []):
+            if a["adapter"] == adapter and a["kind"]:
+                return re.sub(" (Down|Up)$", "", a["kind"])
+        return "USB 3"
+    return TUNNELS.get(kind, kind)
+
+
+def find_route(nodes, src, dst):
+    """Returns the routers between the two, including them. None if they are not connected."""
+    parents = {n["id"]: n["parent"] for n in nodes}
+
+    def to_host(name):
+        names = []
+        while name in parents:
+            names.append(name)
+            name = parents[name]
+        return names
+
+    up, down = to_host(src), to_host(dst)
+    common = next((name for name in up if name in down), None)
+    if common is None:
+        return None
+    return up[:up.index(common) + 1] + down[:down.index(common)][::-1]
+
+
+def update_tunnels(host, events):
+    """Applies events about the tunnels to the topology.
+
+    This does not need to read the registers. What is not in the events is found out when
+    everything is read the next time.
+    """
+    tunnels = list(host["tunnels"])
+    states = {}
+    for event in events:
+        match = re.fullmatch(r"([0-9a-f]+):(\d+) <-> ([0-9a-f]+):(\d+) \((\w+)\)",
+                             event.tunnel_details or "")
+        if not match or event.tunnel_event not in ("activated", "deactivated"):
+            continue
+        src, src_adapter, dst, dst_adapter, kind = match.groups()
+        src, dst = f"{event.device.domain}-{src}", f"{event.device.domain}-{dst}"
+        ends = f"{src}:{src_adapter}", f"{dst}:{dst_adapter}"
+        active = event.tunnel_event == "activated"
+        known = [t for t in tunnels if {t["src"], t["dst"]} == set(ends)]
+        if kind != "DMA":
+            states.update({(src, int(src_adapter)): active, (dst, int(dst_adapter)): active})
+        if not active:
+            # There can be many between two hosts with the same ends.
+            if known:
+                tunnels.remove(known[-1])
+            continue
+        route = find_route(host["nodes"], src, dst)
+        if known or route is None:
+            continue
+        if kind == "DMA":
+            route += [n["id"] for n in host["nodes"] if n["kind"] == "xdomain" and n["parent"] == dst
+                      and n["parent_adapter"] == int(dst_adapter)]
+        tunnels.append({
+            "kind": tunnel_kind(host["nodes"], kind, src, int(src_adapter)), "src": ends[0], "dst": ends[1], "route": route,
+            "details": None, "paths": [],
+        })
+
+    def adapter(node, a):
+        active = states.get((node["id"], a["adapter"]))
+        if active is None or (active and a["state"] != "Disabled"):
+            return a
+        return {**a, "state": "Enabled" if active else "Disabled"}
+
+    nodes = [{**n, "adapters": [adapter(n, a) for a in n["adapters"]]} for n in host["nodes"]]
+    return {**host, "nodes": nodes, "tunnels": tunnels}
 
 
 def quick_host(devices, previous):

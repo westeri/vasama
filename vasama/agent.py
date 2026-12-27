@@ -157,7 +157,7 @@ class Reader:
         self.output.write(json.dumps(host).encode() + b"\n")
         self.output.flush()
 
-    def send_quick(self):
+    def send_quick(self, events=()):
         """Sends what can be found out without waking up the hardware."""
         import tbtools
 
@@ -170,7 +170,7 @@ class Reader:
         except OSError:
             # Something was removed at the same time, there will be an event about it.
             return
-        # Changes in the tunnels cannot be seen here.
+        host = topology.update_tunnels(host, events)
         if not self.host or any(host[k] != self.host[k] for k in ("nodes", "tunnels")):
             self.send(host)
 
@@ -233,7 +233,7 @@ class Reader:
             self.settle_end = now + MAX_SETTLE
         self.changed = True
         self.settled_at = min(now + SETTLE, self.settle_end)
-        self.send_quick()
+        self.send_quick(events)
 
     def send_log(self, messages, boot):
         for i in range(0, len(messages), LOG_BATCH):
