@@ -160,6 +160,9 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .regs .unknown td:nth-child(2) { font-weight: 400; color: var(--ink-2); }
 .regs .changed td { background: var(--hover); }
 .regs .changed td:nth-child(3), .regs .changed .before { color: var(--busy); }
+.regs .decimal { color: var(--ink-2); }
+.regs td:nth-child(3) { white-space: nowrap; }
+.regs .reg td:nth-child(3) { white-space: normal; }
 .regs .status { padding: 6px 0; color: var(--ink-2); }
 .adapters tr[tabindex]:hover td:nth-child(2) { color: var(--focus); }
 .history tr[tabindex] { cursor: pointer; }
@@ -1210,7 +1213,6 @@ function regKeys(registers) {
   });
 }
 const hex32 = values => values.map(v => `0x${hex(v, 8)}`).join(" ");
-const meaning = f => f.text || (f.value > 9 ? String(f.value) : "");
 function drawRegisters(error = "") {
   if (!regRead) return;
   const box = $("registers"), top = box.scrollTop;
@@ -1248,8 +1250,9 @@ function drawRegisters(error = "") {
       const line = add(body, "tr", { class: `field${differs ? " changed" : ""}${f.value ? "" : " zero"}` });
       add(line, "td");
       add(line, "td", {}, f.name);
-      add(line, "td", {}, `0x${hex(f.value)}`);
-      add(line, "td", {}, meaning(f));
+      const value = add(line, "td", {}, `0x${hex(f.value)}`);
+      if (f.value > 9) add(value, "span", { class: "decimal" }, ` (${f.value})`);
+      add(line, "td", {}, f.text || "");
       if (old) add(line, "td", { class: "before" }, !differs ? "" : !was ? "not there" : `0x${hex(was.value)}${was.text ? ` ${was.text}` : ""}`);
     }
   });
