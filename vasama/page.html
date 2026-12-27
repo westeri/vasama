@@ -589,7 +589,7 @@ function logOf(names, time = null) {
 // Registers of what is selected. Adapter 0 is the router itself.
 const hasRegisters = live || (lab.registers && lab.registers.length > 0);
 let regPlace = null, regKept = null, regRead = null, regBefore = null;
-let regAsked = 0, reading = false;
+let regAsked = 0, reading = 0;
 const placeKey = p => p && [p.host, p.device, p.uuid, p.adapter, p.space, p.retimer].join("/");
 const placeName = p => `${p.host} ${p.device}` + (p.retimer ? ` port ${p.adapter} retimer ${p.retimer}`
   : p.adapter ? ` adapter ${p.adapter}` : "");
@@ -1382,14 +1382,13 @@ async function showRegisters({ id = null, read = null } = {}) {
   regShown = placeKey(p);
   let error = "";
   if (read) {
-    reading = true;
+    reading++;
     $("reg-read").disabled = true;
     try {
       const found = await regReadNow(p);
       regCache.set(found.id, found);
     } catch (err) { error = `Could not read: ${err.message}`; }
-    reading = false;
-    if (mine !== regAsked) return;  // Something else was selected already
+    if (mine !== regAsked) { reading--; return; }  // Something else was selected already
     $("reg-read").disabled = !canRead(p);
   }
   try {
@@ -1420,6 +1419,9 @@ async function showRegisters({ id = null, read = null } = {}) {
     drawRegisters(error);
   } catch (err) {
     if (mine === regAsked) regStatus(error || `Could not get the registers: ${err.message}`);
+  } finally {
+    // The page can be loaded again only after these are shown, otherwise the previous ones are there.
+    if (read) reading--;
   }
 }
 let regCompare = "previous";
@@ -1576,7 +1578,8 @@ if (hasRegisters) {
       try {
         sessionStorage.setItem("registers", JSON.stringify({
           node: openedNode, place: regPlace, kept: regKept, compare: regCompare, show: $("reg-show").value,
-          text: $("reg-text").value, id: regRead && regRead.id, top: $("registers").scrollTop }));
+          text: $("reg-text").value, id: regRead && regRead.id,
+          latest: $("reg-time").selectedIndex === 0, top: $("registers").scrollTop }));
       } catch { }
     });
   }
@@ -1600,7 +1603,7 @@ function restoreRegisters() {
     if (saved.id === null) return;
     regShown = placeKey(p);
     if (sessionStorage.getItem("tab") === "registers") {
-      return () => showRegisters({ id: saved.id, read: false }).then(() => { $("registers").scrollTop = saved.top; });
+      return () => showRegisters({ id: saved.latest ? null : saved.id, read: false }).then(() => { $("registers").scrollTop = saved.top; });
     }
   } catch { }
 }
@@ -1806,12 +1809,12 @@ async function runTrace() {
   let password = null;
   try { password = sessionStorage.getItem("change-password"); } catch { }
   if (!password) { change(action); return; }
-  reading = true;
+  reading++;
   traceAsked++;
   $("trace-run").disabled = true;
   if (!enabled) traceStatus("Getting the packets…");
   const { again, message } = await sendChange(action, password);
-  reading = false;
+  reading--;
   if (again) { change(action); return; }
   traceId = null;
   traceNote = message;
