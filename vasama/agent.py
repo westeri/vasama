@@ -54,6 +54,11 @@ MAX_PART = 65536  # Of the answer, all of it does not fit to the socket
 SEND_TIMEOUT = 10
 CHANGE_TIMEOUT = 30
 
+# If something takes longer than this it has most likely stopped responding.
+READ_LIMIT = 100
+CHANGE_LIMIT = 100
+LOOP_LIMIT = 150
+
 
 def log(message):
     print(message, file=sys.stderr, flush=True)
@@ -188,6 +193,7 @@ class Reader:
         pid = os.fork()
         if pid == 0:
             try:
+                signal.alarm(READ_LIMIT)
                 os.close(read_end)
                 host = topology.host(self.name, tbtools.State.capture())
                 with os.fdopen(write_end, "wb") as f:
@@ -281,6 +287,9 @@ class Reader:
         try:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            # This must not just end, otherwise a port can be left in reset.
+            signal.signal(signal.SIGALRM, change_takes_too_long)
+            signal.alarm(CHANGE_LIMIT)
             send_answer(self.commands, answer(request, self.allow_changes, self.allow_writes))
         except BaseException as err:  # Must not continue as the parent
             log(f"Failed to answer to the collector: {err}")
@@ -328,6 +337,9 @@ class Reader:
 
         while os.waitpid(network, os.WNOHANG)[0] == 0:
             timeout = 5
+            # Ends the whole process if it does not get here again, the init script starts it again.
+            # This works also when it is stuck in tbtools.
+            signal.alarm(LOOP_LIMIT)
             if self.change is None:
                 # This can be started by others too.
                 self.update_tracing()
@@ -362,6 +374,10 @@ class Reader:
                     self.changed = True
                     self.send_quick()
         sys.exit("Error: network process ended")
+
+
+def change_takes_too_long(*args):
+    raise TimeoutError("this takes too long")
 
 
 def parse_request(data):
@@ -474,6 +490,7 @@ class Client:
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "X-Host-Name": re.sub(r"[^\w.-]", "_", socket.gethostname(), flags=re.ASCII),
+            "X-Version": lab.agent_version(),
         }
 
     def post(self, path, body=b"", age=0):
@@ -690,6 +707,12 @@ def send_loop(client, pipe):
                 log(f"Failed to send to the collector: {status}")
 
 
+def end_process(args):
+    """Without one of the threads this would look like working even if it does not."""
+    log(f"Error: {args.exc_type.__name__}: {args.exc_value}")
+    os._exit(1)
+
+
 def drop_privileges(user):
     if os.getuid() != 0:
         return
@@ -745,6 +768,7 @@ def run(args):
             if log_reader:
                 os.close(log_reader.fileno())
             drop_privileges(args.user)
+            threading.excepthook = end_process
             sender = threading.Thread(target=log_loop, args=(client, log_read_end, not saved),
                                       daemon=True)
             sender.start()

@@ -63,6 +63,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 16px; al
 svg text { fill: var(--ink); font: 12px system-ui, sans-serif; }
 svg text.name { font-weight: 600; font-size: 13px; }
 svg text .bad { fill: var(--bad); }
+svg text .old { fill: var(--busy); }
 svg text.minor { fill: var(--ink-2); font-size: 11px; }
 svg text.host { font-weight: 600; font-size: 15px; }
 svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; font-size: 11px; }
@@ -1161,6 +1162,11 @@ function drawMargins(error = "") {
   }), "");
 }
 
+// It is the same if the collector is restarted after an update and the agent is copied again.
+const isOldAgent = h => h.online && h.agent_current === false;
+const agentText = h => !h.online || h.agent_current === undefined ? null
+  : h.agent_current ? `${h.agent}, same as in the collector`
+  : `${h.agent || "old"}, not the same as in the collector. Copy it to the host again, or restart the collector if that is older.`;
 function selectHost(name, time = null) {
   const h = hosts.find(h => h.name === name);
   if (h) {
@@ -1168,6 +1174,7 @@ function selectHost(name, time = null) {
       ["Kernel", h.kernel], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
       ["Changes", h.changeable === undefined ? null : h.changeable ? "allowed" : "not allowed"],
       ["Tracing", h.tracing ? "on" : null],
+      ["Agent", agentText(h)],
       ["Read", h.time ? new Date(h.time * 1000).toLocaleString() : null],
       ["Domains", h.nodes.filter(n => n.kind === "router" && n.route === 0).length],
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
@@ -1189,6 +1196,7 @@ for (const h of hosts) {
     ? ` · ⚠ offline since ${new Date(h.last_seen * 1000).toLocaleString()}` : "";
   const text = add(group, "text", { class: "minor", x: h.box.x + offset, y: h.box.y + 27 },
                    `kernel ${h.kernel}${h.tracing ? " · tracing" : h.complete ? "" : past === null ? " · reading ports and tunnels…" : " · ports and tunnels were not read yet"}`);
+  if (isOldAgent(h)) add(text, "tspan", { class: "old" }, " · ⚠ different agent");
   if (offline || problems) add(text, "tspan", { class: "bad" }, `${offline}${problems}`);
   if (problems) add(text, "title", {}, h.errors.join("\n"));
 }

@@ -145,6 +145,10 @@ The same image can be used on many hosts. The ID comes from a secret in the imag
 and UUID of the system, so each host needs to be approved only once. Anyone who
 has the image can pretend to be one of the hosts, so do not publish it.
 
+The agent is started again if it ends or stops responding, see `/var/log/vasama.log`
+for the reason. Details of a host tell if the agent is not the same as the one the
+collector has.
+
 ## Changes
 
 By default nothing can be changed from the page. Start the agent with

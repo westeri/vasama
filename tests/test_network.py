@@ -6,9 +6,11 @@ import contextlib
 import http.client
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -20,7 +22,9 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, certificates, changes, collector, database, registers, traces
+from vasama import (
+    agent, certificates, changes, collector, database, image, lab, registers, traces,
+)
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -203,11 +207,73 @@ class Network(unittest.TestCase):
         self.assertIn("'--allow-changes --allow-register-writes'", config)
         self.assertIn("COLLECTOR=https://127.0.0.1:8443\n", config)
         subprocess.run(["sh", "-n", output / "etc/init.d/S70vasama"], check=True)
+        for name in lab.AGENT:
+            self.assertTrue((output / f"usr/share/vasama/vasama/{name}.py").exists())
         # Everything that is needed must be there.
         subprocess.run(
             [sys.executable, "-B", "-c", "import sys; sys.modules['sqlite3'] = None; "
              "sys.argv = ['vasama', 'agent', '--help']; from vasama.__main__ import main; main()"],
             check=True, cwd=output / "usr/share/vasama", stdout=subprocess.DEVNULL)
+
+    def test_init_script(self):
+        # Runs it with something else than the real agent.
+        output = self.directory / "init"
+        self.store.create_image_secret()
+        image.create(output, "https://127.0.0.1", self.store.certificate, self.store.image_secret)
+        script, log, pid = (output / n for n in ("etc/init.d/S70vasama", "log", "pid"))
+        text = script.read_text()
+        for old, new in (("/var/run/vasama.pid", pid), ("/var/log/vasama.log", log),
+                         ("/etc/default/vasama", output / "etc/default/vasama"),
+                         ("delay=5\n", "delay=1\n"), ("python3 -m", f"{output}/fake -m")):
+            self.assertIn(old, text)
+            text = text.replace(old, str(new))
+        script.write_text(text)
+        fake = output / "fake"
+        fake.write_text(f"#!/bin/sh\necho begin $$ >>{output}/runs\nexec sleep 100\n")
+        fake.chmod(0o755)
+
+        def run(action):
+            subprocess.run([script, action], check=True, stdout=subprocess.DEVNULL)
+
+        def started(count):
+            for _ in range(80):
+                with contextlib.suppress(FileNotFoundError):
+                    runs = (output / "runs").read_text().split()[1::2]
+                    if len(runs) == count:
+                        return int(runs[-1])
+                time.sleep(0.1)
+            return self.fail("it was not started")
+
+        run("start")
+        self.addCleanup(run, "stop")
+        first = started(1)
+        os.kill(first, signal.SIGKILL)
+        second = started(2)
+        self.assertIn("Agent ended with status 137", log.read_text())
+        run("stop")
+        time.sleep(1.5)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(second, 0)
+        self.assertEqual(started(2), second)
+
+    def test_agent_version(self):
+        self.start_agent()
+        shown = json.loads(self.get("/api/lab")[1])["hosts"][0]
+        self.assertEqual((shown["agent"], shown["agent_current"]), (lab.agent_version(), True))
+        for version in ("00000000", "x", None):
+            self.client.headers["X-Version"] = version or ""
+            self.client.post("/agent/ping")
+            shown = json.loads(self.get("/api/lab")[1])["hosts"][0]
+            self.assertFalse(shown["agent_current"])
+            self.assertEqual(shown["agent"], version if version == "00000000" else None)
+
+    def test_agent_ends_if_stuck(self):
+        code = ("import os, signal, sys, types, unittest.mock as m; from vasama import agent, traces; "
+                "sys.modules['tbtools'] = types.SimpleNamespace(mount_debugfs=lambda: 0, Monitor=lambda: 0); "
+                "agent.LOOP_LIMIT = 1; traces.prepare = lambda: 0; traces.is_enabled = lambda: signal.pause(); "
+                "r = agent.Reader(None, ''); r.send_quick = lambda: 0; os.waitpid = lambda *a: (0, 0); r.run(1)")
+        result = subprocess.run([sys.executable, "-B", "-c", code], timeout=20, check=False)
+        self.assertEqual(result.returncode, -signal.SIGALRM)
 
     def test_same_name(self):
         other = self.connect("0" * 64)

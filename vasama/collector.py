@@ -124,6 +124,8 @@ class Collector:
         self.polls = {}
         self.polled = {}
         self.allowed = {}  # What the agent said the last time
+        self.version_of = {}  # Version of the agents
+        self.agent_version = lab.agent_version()
         self.readable = set()  # Agents that can read registers
         self.changeable = set()  # Agents that allow changes
         self.writable = set()  # Agents that allow writing registers
@@ -243,6 +245,13 @@ class Collector:
                 # The same one, but now the ports and tunnels are known too.
                 replace = number
         self.saved[key] = self.database.save_topology(now, name, host, replace), host
+
+    def set_version(self, agent, version):
+        with self.changed:
+            if self.version_of.get(agent) != version:
+                self.version_of[agent] = version
+                self.version += 1
+                self.changed.notify_all()
 
     def take_request(self, agent, allowed):
         """Waits until there is a request for the agent. Returns None if there is nothing."""
@@ -461,6 +470,8 @@ class Collector:
                     "traceable": i in self.changeable and "trace" in self.allowed[i],
                     "writable": i in self.writable,
                     "last_seen": int(self.seen.get(i, 0)),
+                    "agent": self.version_of.get(i),
+                    "agent_current": self.version_of.get(i) == self.agent_version,
                 }
                 for i, online in self.online.items()
             ]
@@ -753,6 +764,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not collector.is_approved(agent, name, self.client_address[0]):
             self.refuse(http.HTTPStatus.FORBIDDEN)
             return
+        version = self.headers.get("X-Version", "")
+        collector.set_version(agent, version if re.fullmatch("[0-9a-f]{8}", version) else None)
 
         try:
             offset = time.time() - float(self.headers.get("X-Time", "nan"))

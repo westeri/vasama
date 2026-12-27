@@ -16,24 +16,40 @@ LOGFILE="/var/log/vasama.log"
 
 [ -r "/etc/default/vasama" ] && . "/etc/default/vasama"
 
+# The agent ends if it does not work any more, for example if reading the hardware gets stuck.
+run() {
+	delay=5
+	while :; do
+		begin=$(date +%s)
+		# shellcheck disable=SC2086
+		python3 -m vasama agent -c "$COLLECTOR" \\
+			--ca /etc/vasama/collector.pem --secret /etc/vasama/secret \\
+			$VASAMA_ARGS </dev/null
+		status=$?
+		[ $(($(date +%s) - begin)) -gt 60 ] && delay=5
+		echo "Agent ended with status $status, starting it again in $delay s"
+		sleep $delay
+		delay=$((delay * 2))
+		[ $delay -gt 60 ] && delay=60
+	done
+}
+
 start() {
 	printf "Starting vasama agent: "
 	if [ -e "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 		echo "already running"
 		return
 	fi
-	# shellcheck disable=SC2086
 	PYTHONPATH=/usr/share/vasama PYTHONDONTWRITEBYTECODE=1 \\
-		setsid python3 -m vasama agent -c "$COLLECTOR" \\
-		--ca /etc/vasama/collector.pem --secret /etc/vasama/secret \\
-		$VASAMA_ARGS >>"$LOGFILE" 2>&1 </dev/null &
+		setsid "$0" run >>"$LOGFILE" 2>&1 </dev/null &
 	echo $! >"$PIDFILE"
 	echo "OK"
 }
 
 stop() {
 	printf "Stopping vasama agent: "
-	if [ -e "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null; then
+	# All the processes are in the same group. A change that is going on is still completed.
+	if [ -e "$PIDFILE" ] && kill -- "-$(cat "$PIDFILE")" 2>/dev/null; then
 		echo "OK"
 	else
 		echo "not running"
@@ -42,7 +58,7 @@ stop() {
 }
 
 case "$1" in
-	start|stop)
+	start|stop|run)
 		"$1"
 		;;
 	restart)

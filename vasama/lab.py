@@ -3,6 +3,9 @@
 This does not need tbtools so it can be used on a system without it.
 """
 
+import hashlib
+import pathlib
+
 VERSION = 3
 
 # What a host sends. The page depends on these so check them before use. None as a type means that
@@ -57,6 +60,18 @@ def matches(data, schema):
         )
     # True and False are integers too.
     return isinstance(data, schema) and (schema is bool or not isinstance(data, bool))
+
+
+# What the agent consists of. The rest is only for the collector.
+AGENT = ("agent", "changes", "kernellog", "lab", "registers", "topology", "traces")
+
+
+def agent_version():
+    """Returns version of the agent that is in this directory."""
+    found = hashlib.sha256()
+    for name in AGENT:
+        found.update(pathlib.Path(__file__).with_name(f"{name}.py").read_bytes())
+    return found.hexdigest()[:8]
 
 
 # Asks the agent to read the topology again. There may not be an event when states change.
