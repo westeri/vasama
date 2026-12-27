@@ -1638,6 +1638,35 @@ function extendTrace(count = TRACE_ROWS) {
     tr.addEventListener("keydown", ev => { if (ev.key === "Enter") toggle(); });
   }
 }
+// Finds answer to the request, or the request if this is an answer. Errors come in notifications that
+// do not tell what was read.
+const samePlace = (a, b) => ["host", "domain", "route", "adapter", "space", "offset"].every(k => a[k] === b[k]);
+const isError = e => eventOf(e).startsWith("ERR_") && !eventOf(e).startsWith("ERR_PLUG");
+function pairOf(e) {
+  const [, kind, what] = /^(Read|Write) (Request|Response)/.exec(e.type) || [];
+  const step = what === "Request" ? 1 : -1;
+  if (!what && !isError(e)) return null;
+  for (let i = tracePackets.indexOf(e) + step; tracePackets[i]; i += step) {
+    const p = tracePackets[i];
+    if (Math.abs(p.time - e.time) > 10) return null;
+    if (p.host !== e.host || p.domain !== e.domain || p.route !== e.route) continue;
+    if (!what) {
+      if (isAccess(p)) return p.type.endsWith("Request") ? p : null;
+    } else if (step > 0 && isError(p)) return p;
+    else if (samePlace(p, e) && p.type.startsWith(kind)) return p.type === e.type ? null : p;
+  }
+  return null;
+}
+function packetNote(e, pair) {
+  const took = pair && `${(Math.abs(pair.time - e.time) * 1000).toFixed(3)} ms`;
+  const task = `${e.sent ? "Sent by" : "Received in"} ${e.task}`;
+  if (e.type.endsWith("Request")) {
+    const answer = !pair ? "no answer in the trace" : isError(pair) ? `answered in ${took} with ${eventOf(pair)}` : `answered in ${took}`;
+    const n = pair && e.type.startsWith("Read") ? pair.registers.length : 0;
+    return `${task} · ${answer}${n && !isError(pair) ? `, ${count(n, "double word")}` : ""}`;
+  }
+  return pair ? `${task} · answer to ${pair.type.toLowerCase()} of ${pair.name || "offset"} 0x${hex(pair.offset, 4)} sent ${took} earlier` : task;
+}
 function openPacket(tr, e) {
   const open = tr.classList.toggle("open");
   tr.setAttribute("aria-expanded", open);
@@ -1645,10 +1674,15 @@ function openPacket(tr, e) {
   const row = document.createElement("tr");
   tr.after(row);
   const box = add(row, "td", { class: "contents", colspan: tr.children.length });
-  if (!e.registers.length) { add(box, "span", { class: "summary" }, `No contents. Sent by ${e.task}.`.replace("Sent by", e.sent ? "Sent by" : "Received in")); return; }
+  const pair = pairOf(e);
+  add(box, "div", { class: "summary" }, packetNote(e, pair));
+  // Read requests and write responses have only the address.
+  const from = e.registers.length || !pair || isError(pair) ? e : pair;
+  if (!from.registers.length) return;
+  if (from !== e) add(box, "div", { class: "summary" }, from.sent ? "This was written:" : "This was in the answer:");
   const body = add(add(box, "table"), "tbody");
-  for (const [offset, i] of e.registers) {
-    const r = e.decoded[i];
+  for (const [offset, i] of from.registers) {
+    const r = from.decoded[i];
     const line = add(body, "tr", { class: "reg" });
     add(line, "td", {}, `0x${hex(offset, 4)}`);
     add(line, "td", {}, r.name || "");

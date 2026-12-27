@@ -100,6 +100,9 @@ are kept from each host. Devices and tunnels on the page are updated during
 tracing, but details of them such as bandwidth and states of the adapters are not,
 because reading those would fill the trace.
 
+Select a packet to see the contents. Requests are shown with the answer and how long
+it took, and answers with what was asked.
+
 Download gives the trace as it was in the kernel, use `tbtrace dump --input` to
 see it. Only trace on a system where nobody else uses the trace buffer of the
 kernel.
