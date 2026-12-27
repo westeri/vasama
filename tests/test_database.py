@@ -52,6 +52,24 @@ class Database(unittest.TestCase):
         with self.assertRaises(ValueError):
             database.Database(self.directory / "vasama.db")
 
+    def test_upgrade(self):
+        self.database.add_events(1, "a", [("added", "x", "")])
+        self.database.connection.executescript("DROP TABLE reads; PRAGMA user_version = 1")
+        for _ in range(2):
+            other = database.Database(self.directory / "vasama.db")
+            self.addCleanup(other.close)
+            self.assertEqual(len(other.events(10)), 1)
+            self.assertEqual(other.find_read(1), None)
+
+    def test_old_reads_are_removed(self):
+        place = {"host": "a", "device": "0-0", "uuid": "1", "adapter": 0, "space": "config",
+                 "retimer": None}
+        with unittest.mock.patch.object(database, "MAX_READS", 2):
+            for i in range(4):
+                self.database.add_read(i, place, [i])
+        self.assertEqual([r["time"] for r in self.database.reads(place)], [3, 2])
+        self.assertEqual(self.database.find_read(4)["registers"], [3])
+
     def test_log(self):
         self.assertEqual(self.database.add_log("a", "boot1", []), 0)
         self.assertEqual(self.database.add_log("a", "boot1", [message(3), message(7)]), 8)

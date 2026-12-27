@@ -9,8 +9,9 @@ import os
 import pathlib
 import sqlite3
 import threading
+import zlib
 
-VERSION = 1
+VERSION = 2
 SCHEMA = """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, action TEXT NOT NULL,
@@ -31,11 +32,23 @@ CREATE TABLE log (
 );
 CREATE INDEX log_time ON log (time, id);
 """
+# Added in version 2. Registers are compressed JSON.
+READS = """
+CREATE TABLE reads (
+    id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, device TEXT NOT NULL,
+    uuid TEXT NOT NULL, adapter INTEGER NOT NULL, space TEXT NOT NULL, retimer INTEGER,
+    registers BLOB NOT NULL
+);
+CREATE INDEX reads_place ON reads (host, device, uuid, adapter, space, retimer, id);
+"""
+PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
 MAX_LOG = 1000000
 PRUNE = 10000
 MAX_FOUND = 1000
+MAX_READS = 5000  # Less than 100 MB
+SHOWN_READS = 100
 
 
 def read_lines(path):
@@ -61,7 +74,10 @@ class Database:
         version = self.connection.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             self.connection.executescript(
-                f"BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;")
+                f"BEGIN; {SCHEMA} {READS} PRAGMA user_version = {VERSION}; COMMIT;")
+        elif version == 1:
+            self.connection.executescript(
+                f"BEGIN; {READS} PRAGMA user_version = {VERSION}; COMMIT;")
         elif version != VERSION:
             raise ValueError(f"{self.path} is from another version of vasama")
         self.added = PRUNE
@@ -118,6 +134,36 @@ class Database:
              "command": json.loads(command), "message": message, "margins": json.loads(margins)}
             for time, host, who, action, command, message, margins in rows
         ]
+
+    def add_read(self, time, place, registers):
+        """Adds registers that were read. Returns ID of it."""
+        data = zlib.compress(json.dumps(registers, separators=(",", ":")).encode())
+        with self.lock, self.connection as db:
+            number = db.execute(
+                f"INSERT INTO reads (time, {', '.join(PLACE)}, registers) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (time, *(place[k] for k in PLACE), data)).lastrowid
+            db.execute("DELETE FROM reads WHERE id <= ?", (number - MAX_READS,))
+        return number
+
+    def reads(self, place):
+        """Returns ID and time of what has been read from the same place, the newest first."""
+        with self.lock:
+            rows = self.connection.execute(
+                f"SELECT id, time FROM reads WHERE {' AND '.join(f'{k} IS ?' for k in PLACE)} "
+                "ORDER BY id DESC LIMIT ?", (*(place[k] for k in PLACE), SHOWN_READS)).fetchall()
+        return [{"id": number, "time": time} for number, time in rows]
+
+    def find_read(self, number):
+        """Returns None if it is not there any more."""
+        with self.lock:
+            row = self.connection.execute(
+                f"SELECT id, time, {', '.join(PLACE)}, registers FROM reads WHERE id = ?",
+                (number,)).fetchone()
+        if row is None:
+            return None
+        return {**dict(zip(("id", "time", *PLACE), row)),
+                "registers": json.loads(zlib.decompress(row[-1]))}
 
     def add_log(self, host, boot, messages):
         """Adds messages of the kernel log. Returns sequence number of the next one."""

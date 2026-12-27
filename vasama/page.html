@@ -133,7 +133,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--focus); font-weight: 600; }
 .log-tools { display: flex; gap: 8px; padding-bottom: 8px; }
-.log-tools input, .log-tools select { font: inherit; color: var(--ink); background: var(--page);
+.log-tools input, .log-tools select { font: inherit; font-size: 13px; line-height: 18px; color: var(--ink); background: var(--page);
                                       border: 1px solid var(--link); border-radius: 6px; padding: 4px 8px; }
 .tabs [hidden], .log-tools[hidden], .log-tools [hidden], .pane[hidden] { display: none; }
 .pane { height: 440px; overflow: auto; position: relative; }
@@ -144,6 +144,20 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .log .when { color: var(--ink-2); }
 .log .warning { color: var(--busy); }
 .log .error { color: var(--bad); }
+#reg-tools { flex-wrap: wrap; align-items: center; }
+#reg-place { margin-right: auto; font-weight: 600; }
+.regs table { font: 12px/1.5 ui-monospace, monospace; }
+.regs th, .regs td { padding: 2px 20px 2px 0; border-bottom: 0; }
+.regs td:nth-child(2) { white-space: nowrap; }
+.regs td:last-child, .regs th:last-child { width: 100%; }
+.regs .reg td { padding-top: 7px; font-weight: 600; }
+.regs .field td:nth-child(2) { padding-left: 16px; }
+.regs .zero td { color: var(--ink-2); }
+.regs .unknown td:nth-child(2) { font-weight: 400; color: var(--ink-2); }
+.regs .changed td { background: var(--hover); }
+.regs .changed td:nth-child(3), .regs .changed .before { color: var(--busy); }
+.regs .status { padding: 6px 0; color: var(--ink-2); }
+.adapters tr[tabindex]:hover td:nth-child(2) { color: var(--focus); }
 .history tr[tabindex] { cursor: pointer; }
 #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
        border-radius: 6px; padding: 6px 10px; box-shadow: 0 2px 10px #0003; max-width: 320px; font-size: 12px; }
@@ -167,6 +181,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <div class="tabs" id="tabs" role="tablist" aria-label="More information">
           <button type="button" role="tab" id="tab-tunnels" aria-controls="tunnels">Tunnels</button>
           <button type="button" role="tab" id="tab-links" aria-controls="links">Links</button>
+          <button type="button" role="tab" id="tab-registers" aria-controls="registers" hidden>Registers</button>
           <button type="button" role="tab" id="tab-history" aria-controls="history" hidden>History</button>
           <button type="button" role="tab" id="tab-log" aria-controls="log" hidden>Kernel log</button>
         </div>
@@ -176,8 +191,19 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
           <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
         </div>
       </div>
+      <div class="log-tools" id="reg-tools" hidden>
+        <span id="reg-place"></span>
+        <select id="reg-space" aria-label="Registers of"></select>
+        <select id="reg-time" aria-label="Read at"></select>
+        <select id="reg-compare" aria-label="Compare to"></select>
+        <select id="reg-show" aria-label="Show"><option value="known">Known registers</option><option value="nonzero">Known, not zero</option><option value="changed">Different ones</option><option value="all">All registers</option></select>
+        <input id="reg-text" type="search" placeholder="Filter" aria-label="Filter registers">
+        <button type="button" id="reg-keep" title="Then select another adapter, router or time to see what is different">Compare to this</button>
+        <button type="button" id="reg-read">Read again</button>
+      </div>
       <div class="pane" id="tunnels" role="tabpanel" aria-labelledby="tab-tunnels" tabindex="0" hidden></div>
       <div class="pane" id="links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" hidden></div>
+      <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
       <div class="pane history" id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
       <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
     </div>
@@ -419,6 +445,8 @@ function openTab(name) {
     $(button.getAttribute("aria-controls")).hidden = !selected;
   }
   $("log-tools").hidden = name !== "log";
+  $("reg-tools").hidden = name !== "registers";
+  if (name === "registers") showRegisters();
   if (name === "log") showLog(logTime);
   try { sessionStorage.setItem("tab", name); } catch { }
 }
@@ -432,12 +460,43 @@ function logOf(names, time = null) {
   if (tab === "log") showLog(time);
 }
 
+// Registers of what is selected. Adapter 0 is the router itself.
+const hasRegisters = live || (lab.registers && lab.registers.length > 0);
+let regPlace = null, regKept = null, regRead = null, regBefore = null;
+let regAsked = 0, reading = false;
+const placeKey = p => p && [p.host, p.device, p.uuid, p.adapter, p.space, p.retimer].join("/");
+const placeName = p => `${p.host} ${p.device}` + (p.retimer ? ` port ${p.adapter} retimer ${p.retimer}`
+  : p.adapter ? ` adapter ${p.adapter}` : "");
+const SPACES = { config: "Config space", path: "Path config space", counters: "Counters", sideband: "Sideband" };
+function spacesOf(p) {
+  if (p.retimer) return ["sideband"];
+  if (!p.adapter) return ["config"];
+  return ["config", "path", "counters", ...(p.port ? ["sideband"] : [])];
+}
+function registersOf(host, n, adapter = 0, retimer = null) {
+  if (!hasRegisters) return;
+  regPlace = null;
+  if (host && n && n.kind === "router" && n.uuid) {
+    regPlace = { host: host.name, device: n.id, uuid: n.uuid, adapter, retimer,
+                 port: n.ports.some(p => p.adapter === adapter), space: $("reg-space").value };
+    if (!spacesOf(regPlace).includes(regPlace.space)) regPlace.space = spacesOf(regPlace)[0];
+  }
+  markAdapter();
+  if (tab === "registers") showRegisters();
+}
+function markAdapter() {
+  for (const tr of document.querySelectorAll(".adapters [data-adapter]")) {
+    tr.classList.toggle("selected", !!regPlace && +tr.dataset.adapter === regPlace.adapter);
+  }
+}
+
 const parts = new Map();  // What to mark when something is selected
 function mark(what, element) {
   if (!parts.has(what)) parts.set(what, []);
   parts.get(what).push(element);
 }
 function select(what, heading, rows, trace, actions = [], adapters = []) {
+  openedNode = null;
   document.querySelectorAll(".selected, .traced").forEach(e => e.classList.remove("selected", "traced"));
   (parts.get(what) || []).forEach(e => e.classList.add("selected"));
   svg.classList.toggle("tracing", !!trace);
@@ -487,7 +546,12 @@ function showAdapters(box, adapters) {
   for (const c of ["", "Adapter", "State"]) add(head, "th", { scope: "col" }, c);
   const body = add(t, "tbody");
   for (const a of adapters) {
-    const tr = add(body, "tr");
+    const tr = add(body, "tr", hasRegisters && a.kind ? { tabindex: 0, "data-adapter": a.adapter, title: "Show the registers" } : {});
+    if (hasRegisters && a.kind) {
+      const run = () => { a.run(); openTab("registers"); };
+      tr.addEventListener("click", run);
+      tr.addEventListener("keydown", ev => { if (ev.key === "Enter") run(); });
+    }
     add(tr, "td", { class: "num" }, a.adapter);
     add(tr, "td", { class: a.kind ? "" : "none" }, a.kind || "Not implemented");
     add(tr, "td", { class: a.state ? `num dot ${stateClass(a.state)}` : "" }, a.state || "");
@@ -620,6 +684,7 @@ function selectHost(name, time = null) {
       ["Problems", h.errors.join("; ")],
     ]);
   }
+  registersOf(null);
   logOf([name], time);
 }
 for (const h of hosts) {
@@ -662,6 +727,7 @@ function selectLink(e) {
     ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)],
     ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
   ], null, linkActions(e));
+  registersOf(e.host, index.get(e.from).node, e.node.parent_adapter);
   logOf(e.other ? [e.host.name, index.get(e.to).host.name] : [e.host.name]);
 }
 
@@ -719,12 +785,16 @@ function drawRetimers(place) {
       () => { select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
         ["Port", portName(place.node.id, r.adapter)],
         ["Index", isOurs(r) ? r.index : `${r.index}, in the cable or at the other end`], ["NVM", r.nvm_version]],
-        null, marginAction(place.host, place.node, r.adapter, r.index)); logOf([place.host.name]); });
+        null, marginAction(place.host, place.node, r.adapter, r.index));
+        registersOf(place.host, place.node, r.adapter, r.index); logOf([place.host.name]); });
   }
 }
 
+const openNode = new Map();
+let openedNode = null;
 for (const [key, p] of index) {
   const n = p.node;
+  const adapters = n.adapters.map(a => ({ ...a, run: () => registersOf(p.host, n, a.adapter) }));
   const g = add(svg, "g", { class: `node ${n.kind}` });
   add(g, "rect", { class: "box", x: p.x, y: p.y, width: W, height: H, rx: 6 });
   add(g, "text", { class: "name", x: p.x + 12, y: p.y + 22 }, clip(title(n), 20));
@@ -741,13 +811,14 @@ for (const [key, p] of index) {
     if (!port.upstream) add(g, "text", { class: "minor", x: x - 9, y: cy + 4, "text-anchor": "end" }, port.adapter);
   }
   mark(key, g);
-  interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`],
-    () => { select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
+  openNode.set(key, () => { select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
       ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null]],
-      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], n.adapters); logOf([p.host.name]); });
+      null, [...authorizeAction(p.host, n), ...portActions(p.host, n)], adapters);
+    openedNode = key; registersOf(p.host, n); logOf([p.host.name]); });
+  interactive(g, `${title(n)} ${n.id}`, () => [title(n), n.vendor || "", `${n.id} · ${usb4(n)}`], openNode.get(key));
 }
 for (const p of index.values()) drawRetimers(p);
 
@@ -760,6 +831,8 @@ function selectTunnel(t) {
   select(t, `${t.kind} tunnel`, [["Host", t.host.name], ["From", t.src], ["To", t.dst], ...detailRows(t),
     ...t.paths.map(p => [p.name, p.hops.map(h =>
       `${h.router} ${h.in_adapter}:${h.in_hop} → ${h.out_adapter}:${h.out_hop}`).join(", ")])], t.keys);
+  const [device, adapter] = t.src.split(":");
+  registersOf(t.host, t.host.nodes.find(n => n.id === device), +adapter);
   logOf([t.host.name]);
 }
 
@@ -841,6 +914,7 @@ $("summary").textContent = [count(lab.hosts.length, "host"),
   count(tunnels.length, "tunnel")].join(" · ");
 function intro() {
   logOf([]);
+  registersOf(null);
   select(null, "Details", []);
   add($("details"), "span", { class: "summary" }, "Select a host, router, link, retimer or tunnel.");
 }
@@ -996,6 +1070,223 @@ if (hasLog) {
   }
 }
 
+// Registers are kept by the collector after they have been read, or they are in the page.
+const regCache = new Map();
+async function regRequest(query, options) {
+  const response = await fetch(`/api/registers${query}`, options);
+  if (response.status !== 200) throw new Error(await response.text() || `error ${response.status}`);
+  return response.json();
+}
+async function regTimes(p) {
+  if (!live) return lab.registers.map((r, id) => ({ ...r, id })).filter(r => placeKey(r) === placeKey(p));
+  const { host, device, uuid, adapter, space, retimer } = p;
+  return regRequest(`?${new URLSearchParams({ host, device, uuid, adapter, space, retimer: retimer || "" })}`);
+}
+async function regFind(id) {
+  if (!live) return { ...lab.registers[id], id };
+  if (!regCache.has(id)) regCache.set(id, await regRequest(`?id=${id}`));
+  return regCache.get(id);
+}
+function regReadNow({ host, device, uuid, adapter, space, retimer }) {
+  return regRequest("", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ host, command: { operation: "registers", device, uuid, adapter, space, retimer } }),
+  });
+}
+function options(id, values, value) {
+  $(id).replaceChildren();
+  for (const [v, text] of values) add($(id), "option", { value: v }, text);
+  $(id).value = value;
+}
+// Comparing registers of a router to an adapter does not make sense.
+const regKind = p => p.adapter ? p.space : "router";
+const regClock = time => {
+  const t = new Date(time * 1000);
+  return t.toDateString() === new Date().toDateString() ? t.toLocaleTimeString([], { hour12: false })
+                                                       : t.toLocaleString([], { hour12: false });
+};
+const canRead = p => live && lab.hosts.some(h => h.name === p.host && h.readable && h.online);
+function regStatus(text) {
+  $("registers").replaceChildren();
+  add($("registers"), "div", { class: "status" }, text);
+}
+
+// Shows the last ones that were read, or the ones with the given ID. Reads them if asked, and also
+// when something else was selected.
+let regShown = null;
+async function showRegisters({ id = null, read = null } = {}) {
+  const mine = ++regAsked, p = regPlace;
+  for (const e of $("reg-tools").children) if (e.id !== "reg-place") e.hidden = !p;
+  $("reg-place").textContent = p ? placeName(p) : "";
+  if (!p) {
+    regShown = regRead = null;
+    regStatus("Select a router, retimer or link, or one of the adapters in the list of a router.");
+    return;
+  }
+  options("reg-space", spacesOf(p).map(s => [s, SPACES[s]]), p.space);
+  $("reg-space").hidden = spacesOf(p).length < 2;
+  $("reg-read").hidden = !live;
+  $("reg-read").disabled = !canRead(p);
+  if (read === null) read = regShown !== placeKey(p) && canRead(p);
+  if (regShown !== placeKey(p)) {
+    regRead = null;
+    $("reg-time").hidden = $("reg-compare").hidden = $("reg-keep").hidden = true;
+    regStatus(read ? "Reading…" : "");
+  }
+  regShown = placeKey(p);
+  let error = "";
+  if (read) {
+    reading = true;
+    $("reg-read").disabled = true;
+    try {
+      const found = await regReadNow(p);
+      regCache.set(found.id, found);
+    } catch (err) { error = `Could not read: ${err.message}`; }
+    reading = false;
+    if (mine !== regAsked) return;  // Something else was selected already
+    $("reg-read").disabled = !canRead(p);
+  }
+  try {
+    const times = await regTimes(p);
+    if (mine !== regAsked) return;
+    const at = Math.max(0, times.findIndex(t => t.id === id));
+    if (!times.length) {
+      regRead = null;
+      regStatus(error || (!live ? "These are not in the saved state." : canRead(p) ? "Not read yet."
+        : "These have not been read, and the host cannot do it now. It may be offline, or have an older agent."));
+      return;
+    }
+    // Only what is still there can be compared.
+    const choices = [["", "Not compared"]];
+    if (times[at + 1]) choices.push(["previous", `Compared to previous, ${regClock(times[at + 1].time)}`]);
+    if (regKept && regKept.id !== times[at].id && regKept.kind === regKind(p)) choices.push(["kept", `Compared to ${regKept.name}`]);
+    let how = regCompare;
+    if (!choices.some(([v]) => v === how)) how = "";
+    const other = how === "previous" ? times[at + 1].id : how === "kept" ? regKept.id : null;
+    const [now, before] = await Promise.all([regFind(times[at].id), other === null ? null : regFind(other).catch(() => null)]);
+    if (mine !== regAsked) return;
+    regRead = now;
+    regBefore = before;
+    options("reg-time", times.map(t => [t.id, `Read ${regClock(t.time)}`]), now.id);
+    options("reg-compare", choices, how);
+    $("reg-time").hidden = $("reg-keep").hidden = false;
+    $("reg-compare").hidden = choices.length < 2;
+    drawRegisters(error);
+  } catch (err) {
+    if (mine === regAsked) regStatus(error || `Could not get the registers: ${err.message}`);
+  }
+}
+let regCompare = "previous";
+
+// Offsets can be different on another router, so use place in the capability if there is one.
+function regKeys(registers) {
+  const seen = new Map();
+  return registers.map(r => {
+    const key = r.place ? `${r.place}/${r.name}` : `${r.offset}`;
+    seen.set(key, (seen.get(key) || 0) + 1);
+    return `${key}/${seen.get(key)}`;
+  });
+}
+const hex32 = values => values.map(v => `0x${hex(v, 8)}`).join(" ");
+const meaning = f => f.text || (f.value > 9 ? String(f.value) : "");
+function drawRegisters(error = "") {
+  if (!regRead) return;
+  const box = $("registers"), top = box.scrollTop;
+  const show = $("reg-show").value, text = $("reg-text").value.toLowerCase();
+  const old = regBefore && new Map(regKeys(regBefore.registers).map((k, i) => [k, regBefore.registers[i]]));
+  const keys = regKeys(regRead.registers);
+  const has = s => s.toLowerCase().includes(text);
+  const names = regPlace.space === "path" || regPlace.space === "counters"
+    ? r => `${r.place} ${r.name || ""}` : r => r.name || r.place || "";
+  const t = document.createElement("table");
+  const head = add(add(t, "thead"), "tr");
+  for (const c of ["Offset", "Register", "Value", "Meaning", ...(old ? [$("reg-compare").value === "kept" ? "Other" : "Before"] : [])]) add(head, "th", { scope: "col" }, c);
+  const body = add(t, "tbody");
+  let count = 0, different = 0;
+  regRead.registers.forEach((r, i) => {
+    const before = old && old.get(keys[i]);
+    const changed = !!old && (!before || before.values.join() !== r.values.join());
+    if (changed && (r.name || show === "all" || show === "changed")) different++;
+    if (show === "changed" ? !changed : show !== "all" && !r.name) return;
+    if (show === "nonzero" && r.values.every(v => !v)) return;
+    const own = has(names(r)) || has(`0x${hex(r.offset, 4)}`) || has(hex32(r.values));
+    const fields = own ? r.fields : r.fields.filter(f => has(f.name) || (f.text && has(f.text)));
+    if (!own && !fields.length) return;
+    count++;
+    const row = add(body, "tr", { class: `reg${changed ? " changed" : ""}${r.name ? "" : " unknown"}` });
+    add(row, "td", {}, `0x${hex(r.offset, 4)}`);
+    add(row, "td", {}, names(r));
+    add(row, "td", {}, hex32(r.values));
+    add(row, "td");
+    if (old) add(row, "td", { class: "before" }, !before ? "not there" : changed ? hex32(before.values) : "");
+    for (const f of fields) {
+      const was = before && before.fields.find(o => o.name === f.name);
+      const differs = !!before && (!was || was.value !== f.value);
+      if (show === "changed" && before && !differs && !text) continue;
+      const line = add(body, "tr", { class: `field${differs ? " changed" : ""}${f.value ? "" : " zero"}` });
+      add(line, "td");
+      add(line, "td", {}, f.name);
+      add(line, "td", {}, `0x${hex(f.value)}`);
+      add(line, "td", {}, meaning(f));
+      if (old) add(line, "td", { class: "before" }, !differs ? "" : !was ? "not there" : `0x${hex(was.value)}${was.text ? ` ${was.text}` : ""}`);
+    }
+  });
+  box.replaceChildren();
+  const status = [error, old && !different ? "Nothing is different" : "",
+                  show === "changed" && !old ? "Select what to compare to" : count || (old && !different) ? "" : "Nothing to show"].filter(Boolean);
+  if (status.length) add(box, "div", { class: "status" }, status.join(" · "));
+  if (count) box.append(t);
+  box.scrollTop = top;
+}
+
+if (hasRegisters) {
+  $("tab-registers").hidden = false;
+  $("reg-space").addEventListener("change", () => { regPlace.space = $("reg-space").value; showRegisters(); });
+  $("reg-time").addEventListener("change", () => showRegisters({ id: +$("reg-time").value, read: false }));
+  $("reg-compare").addEventListener("change", () => { regCompare = $("reg-compare").value; showRegisters({ id: regRead.id, read: false }); });
+  $("reg-show").addEventListener("change", () => drawRegisters());
+  $("reg-text").addEventListener("input", () => drawRegisters());
+  $("reg-read").addEventListener("click", () => showRegisters({ read: true }));
+  $("reg-keep").addEventListener("click", () => {
+    regKept = { id: regRead.id, kind: regKind(regPlace), name: `${placeName(regPlace)}, ${regClock(regRead.time)}` };
+    regCompare = "kept";
+    showRegisters({ id: regRead.id, read: false });
+  });
+  if (live) {
+    addEventListener("pagehide", () => {
+      try {
+        sessionStorage.setItem("registers", JSON.stringify({
+          node: openedNode, place: regPlace, kept: regKept, compare: regCompare, show: $("reg-show").value,
+          text: $("reg-text").value, id: regRead && regRead.id, top: $("registers").scrollTop }));
+      } catch { }
+    });
+  }
+}
+// Returns what to show first. The page is loaded again when something changes, do not read then.
+function restoreRegisters() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("registers"));
+    if (!saved || !live) return;
+    const time = logTime;
+    if (saved.node && openNode.has(saved.node)) { openNode.get(saved.node)(); logTime = time; }
+    regKept = saved.kept;
+    regCompare = saved.compare;
+    $("reg-show").value = saved.show;
+    $("reg-text").value = saved.text;
+    // It can be another device now.
+    const p = saved.place;
+    if (!p || !lab.hosts.some(h => h.name === p.host && h.nodes.some(n => n.id === p.device && n.uuid === p.uuid))) return;
+    regPlace = p;
+    markAdapter();
+    if (saved.id === null) return;
+    regShown = placeKey(p);
+    if (sessionStorage.getItem("tab") === "registers") {
+      return () => showRegisters({ id: saved.id, read: false }).then(() => { $("registers").scrollTop = saved.top; });
+    }
+  } catch { }
+}
+const showSaved = restoreRegisters();
+
 const tabs = [...$("tabs").children].filter(b => !b.hidden);
 for (const button of tabs) {
   button.addEventListener("click", () => openTab(button.getAttribute("aria-controls")));
@@ -1013,6 +1304,7 @@ $("tab-links").textContent = `Links (${edges.length})`;
   let saved = null;
   try { saved = sessionStorage.getItem("tab"); } catch { }
   openTab(tabs.some(b => b.id === `tab-${saved}`) ? saved : "tunnels");
+  if (showSaved) showSaved();
 }
 
 // The collector answers when there is something new.
@@ -1022,7 +1314,7 @@ async function watch() {
     try {
       const response = await fetch(`/api/changes?after=${encodeURIComponent(lab.sequence)}`);
       if (response.status === 200) {
-        while (busy) await new Promise(done => setTimeout(done, 200));
+        while (busy || reading) await new Promise(done => setTimeout(done, 200));
         location.reload();
         return;
       }

@@ -69,6 +69,16 @@ The agent only reads unless changes are allowed, see below. It does not listen o
 the network does not run as root. If `/var/lib/vasama/agent.key` is not kept over
 reboot the host needs to be approved again. For images see below.
 
+## Registers
+
+Select a router, a retimer or a link, or one of the adapters in the list of a
+router, and open the Registers tab. It has the config spaces, counters and
+sideband registers. This only reads them, so it works without allowing changes.
+
+What was read is kept in the database, and is compared to the previous one by
+default. Use "Compare to this" and then select something else to compare two
+adapters, routers or hosts.
+
 ## Images
 
 This installs the agent to Buildroot in `~/devel/buildroot/output/target` so that
@@ -118,7 +128,8 @@ Take the states with `tbdump --export` on each host and create a page of them:
 $ python3 -m vasama view lab2=lab2.json lab3=lab3.json.gz -o lab.html
 ```
 
-If the state has the kernel log (`tbdump --export --dmesg`) it is on the page too.
+The page has the registers too, and the kernel log and sideband registers if they
+are in the state (`tbdump --export --dmesg --sideband`).
 This works without the collector, also on other systems than Linux.
 
 Use `--json` to get the same data for scripts.

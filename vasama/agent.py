@@ -4,8 +4,9 @@ There are two processes. The one that runs as root reads the hardware and only
 writes to a pipe. The other one does everything that has to do with the network
 and does not have any privileges.
 
-If changes are allowed there is also a socket between the two. The one that runs
-as root checks everything that comes from it.
+There is also a socket between the two. The one that runs as root checks
+everything that comes from it. Only registers can be read unless changes are
+allowed.
 """
 
 import collections
@@ -29,7 +30,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, kernellog, lab, topology
+from . import changes, kernellog, lab, registers, topology
 
 # Reading the topology wakes up the hardware and takes seconds, so do not do it all the time.
 MIN_INTERVAL = 10
@@ -47,6 +48,7 @@ LOG_BATCH = 500
 PRODUCT_UUID = "/sys/class/dmi/id/product_uuid"
 
 MAX_COMMAND = 16384
+MAX_ANSWER = 200000  # More than this does not fit to the socket
 CHANGE_TIMEOUT = 30
 
 
@@ -119,12 +121,15 @@ def is_change(event, host):
 class Reader:
     """Reads the topology each time it changes. This is the part that needs root."""
 
-    def __init__(self, output, name, commands=None, log=None, log_output=None):
+    def __init__(self, output, name, commands=None, log=None, log_output=None,
+                 allow_changes=False):
         self.output = output
         self.log = log
         self.log_output = log_output
-        self.commands = commands  # Socket if changes are allowed
-        self.change = None
+        self.commands = commands
+        self.allow_changes = allow_changes
+        self.change = None  # Process that makes a change or reads registers
+        self.is_read = False
         self.name = name
         self.host = None
         self.changed = True
@@ -230,24 +235,35 @@ class Reader:
         self.log_output.flush()
 
     def start_change(self):
-        """Makes a change in another process, so it is completed even if this one is stopped."""
+        """Makes a change in another process, so it is completed even if this one is stopped.
+
+        Reading registers can take a while so it is done in the same way.
+        """
         data = self.commands.recv(MAX_COMMAND)
         if not data:
             self.commands = None
             return
-        if self.change is not None:
+        # The previous one ends right after it has sent the answer.
+        for _ in range(10):
+            self.end_change()
+            if self.change is None:
+                break
+            time.sleep(0.05)
+        else:
             log("Refused a change, there is one already")
             return
+        request = parse_request(data)
         pid = os.fork()
         if pid:
             self.change = pid
+            self.is_read = registers.is_read(request["command"])
             return
         try:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            self.commands.send(json.dumps(make_change(data)).encode())
+            self.commands.send(encode_answer(answer(request, self.allow_changes)))
         except BaseException as err:  # Must not continue as the parent
-            log(f"Failed to make a change: {err}")
+            log(f"Failed to answer to the collector: {err}")
         finally:
             os._exit(0)
 
@@ -255,6 +271,8 @@ class Reader:
         if self.change is None or os.waitpid(self.change, os.WNOHANG)[0] == 0:
             return
         self.change = None
+        if self.is_read:
+            return
         # There may not be an event about it.
         self.changed = True
         self.settle_end = time.monotonic() + MAX_SETTLE
@@ -303,14 +321,47 @@ class Reader:
         sys.exit("Error: network process ended")
 
 
-def make_change(data):
-    """Returns the result. Data comes from the process that does not have privileges."""
-    result = {"id": "", "done": False, "message": "", "margins": []}
+def parse_request(data):
+    """Data comes from the process that does not have privileges."""
     try:
         request = json.loads(data)
-        if not lab.matches(request, {"id": str, "command": None}):
-            raise ValueError("unexpected data")
-        result["id"] = request["id"]
+        if lab.matches(request, {"id": str, "command": None}):
+            return request
+    except (ValueError, RecursionError):
+        pass
+    return {"id": "", "command": None}
+
+
+def answer(request, allow_changes):
+    if registers.is_read(request["command"]):
+        return read_registers(request)
+    return make_change(request, allow_changes)
+
+
+def encode_answer(result):
+    data = json.dumps(result, separators=(",", ":")).encode()
+    if len(data) > MAX_ANSWER:
+        result = {**result, "done": False, "message": "there are too many registers",
+                  "registers": []}
+        data = json.dumps(result).encode()
+    return data
+
+
+def read_registers(request):
+    result = {"id": request["id"], "done": False, "message": "", "registers": []}
+    try:
+        result["registers"] = registers.run(request["command"])
+        result["done"] = True
+    except (OSError, LookupError, TypeError, ValueError) as err:
+        result["message"] = str(err)[:200] or type(err).__name__
+    return result
+
+
+def make_change(request, allow_changes=True):
+    result = {"id": request["id"], "done": False, "message": "", "margins": []}
+    try:
+        if not allow_changes:
+            raise ValueError("changes are not allowed on this host")
         changes.check(request["command"])
         log(f"{changes.describe(request['command'])}: started")
         result["margins"] = changes.run(request["command"])
@@ -340,14 +391,15 @@ class Client:
     def post(self, path, body=b"", age=0):
         return self.request(path, body, age)[0]
 
-    def request(self, path, body=b"", age=0):
+    def request(self, path, body=b"", age=0, headers=None):
         """Returns status and contents of the response.
 
         Age tells how long ago it happened, clocks of the systems can be different.
         """
         connection = http.client.HTTPSConnection(*self.address, timeout=30, context=self.context)
         try:
-            connection.request("POST", path, body, {**self.headers, "X-Age": f"{age:.1f}"})
+            connection.request("POST", path, body, {**self.headers, "X-Age": f"{age:.1f}",
+                                                   **(headers or {})})
             response = connection.getresponse()
             return response.status, response.read()
         finally:
@@ -379,25 +431,27 @@ def forward_change(commands, data):
     commands.settimeout(CHANGE_TIMEOUT)
     try:
         while True:
-            answer = commands.recv(MAX_COMMAND)
+            answer = commands.recv(MAX_ANSWER)
             if not answer:
                 return None
             # Skip the ones that were too late.
             if json.loads(answer)["id"] == request["id"]:
                 return answer
     except TimeoutError:
+        contents = "registers" if registers.is_read(request["command"]) else "margins"
         return json.dumps(
-            {"id": request["id"], "done": False, "message": "no answer", "margins": []}
+            {"id": request["id"], "done": False, "message": "no answer", contents: []}
         ).encode()
 
 
-def command_loop(client, commands):
-    """Waits for changes from the collector, so there is no need to listen on any port."""
+def command_loop(client, commands, allow_changes=True):
+    """Waits for requests from the collector, so there is no need to listen on any port."""
+    headers = {"X-Allow": "registers, changes" if allow_changes else "registers"}
     retry = 1
     while True:
         wait = 0
         try:
-            status, data = client.request("/agent/command")
+            status, data = client.request("/agent/command", headers=headers)
             retry = 1
             if status == http.HTTPStatus.OK:
                 result = forward_change(commands, data)
@@ -419,7 +473,7 @@ def command_loop(client, commands):
             wait = retry
             retry = min(retry * 2, MAX_RETRY)
         except (ValueError, LookupError, TypeError) as err:
-            log(f"Invalid change from the collector: {err}")
+            log(f"Invalid request from the collector: {err}")
             wait = 1
         time.sleep(wait)
 
@@ -582,9 +636,10 @@ def run(args):
     if args.allow_changes and args.input:
         sys.exit("Error: saved state cannot be changed")
 
-    ours, theirs = None, None
     if args.allow_changes:
         log("Changes are allowed")
+    ours, theirs = None, None
+    if not saved:
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
 
     read_end, write_end = os.pipe()
@@ -603,7 +658,8 @@ def run(args):
             sender.start()
             if theirs:
                 ours.close()
-                threading.Thread(target=command_loop, args=(client, theirs), daemon=True).start()
+                threading.Thread(target=command_loop, args=(client, theirs, args.allow_changes),
+                                 daemon=True).start()
             send_loop(client, read_end)
             code = 0
         except KeyboardInterrupt:
@@ -619,7 +675,7 @@ def run(args):
         theirs.close()
     try:
         with os.fdopen(write_end, "wb") as output, os.fdopen(log_write_end, "wb") as log_output:
-            reader = Reader(output, "", ours, log_reader, log_output)
+            reader = Reader(output, "", ours, log_reader, log_output, args.allow_changes)
             if saved:
                 reader.send(saved)
                 reader.send_log(saved_log, saved_boot)

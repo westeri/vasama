@@ -20,12 +20,20 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, certificates, changes, collector, database
+from vasama import agent, certificates, changes, collector, database, registers
 
 from .test_topology import HOST_UUID, PEER_UUID
 
 
 RESET = {"operation": "reset-port", "device": "0-0", "uuid": HOST_UUID, "adapter": 3}
+READ = {
+    "operation": "registers", "device": "0-0", "uuid": HOST_UUID, "adapter": 3, "space": "config",
+    "retimer": None,
+}
+REGISTER = {
+    "offset": 4, "name": "ROUTER_CS_4", "place": None, "values": [32],
+    "fields": [{"name": "USB4 Version", "value": 32, "text": None}],
+}
 
 
 def host(uuid=HOST_UUID, **values):
@@ -289,8 +297,8 @@ class Network(unittest.TestCase):
             response = connection.getresponse()
             return response.status, response.read()
 
-    def start_agent(self, make_change):
-        """Runs the part of the agent that handles changes."""
+    def start_agent(self, answer=agent.answer, allow_changes=True):
+        """Runs the part of the agent that handles requests."""
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
         self.send(self.client, host())
@@ -300,22 +308,22 @@ class Network(unittest.TestCase):
         def serve():
             with contextlib.suppress(OSError):
                 while data := root.recv(agent.MAX_COMMAND):
-                    answer = make_change(data)
-                    if answer:
-                        root.send(json.dumps(answer).encode())
+                    result = answer(agent.parse_request(data), allow_changes)
+                    if result:
+                        root.send(agent.encode_answer(result))
 
-        for target, args in ((serve, ()), (agent.command_loop, (self.client, network))):
+        for target, args in ((serve, ()), (agent.command_loop, (self.client, network, allow_changes))):
             threading.Thread(target=target, args=args, daemon=True).start()
         for _ in range(50):
-            if json.loads(self.get("/api/lab")[1])["hosts"][0]["changeable"]:
+            if json.loads(self.get("/api/lab")[1])["hosts"][0]["readable"]:
                 return
             time.sleep(0.1)
-        self.fail("the agent does not wait for changes")
+        self.fail("the agent does not wait for requests")
 
     def test_change(self):
         done = []
         with unittest.mock.patch.object(changes, "run", lambda c: done.append(c) or []):
-            self.start_agent(agent.make_change)
+            self.start_agent()
             status, data = self.change(RESET)
         self.assertEqual((status, json.loads(data)), (200, {"done": True, "message": "", "margins": []}))
         self.assertEqual(done, [RESET])
@@ -330,7 +338,7 @@ class Network(unittest.TestCase):
 
     def test_change_fails(self):
         with unittest.mock.patch.object(changes, "run", side_effect=OSError("broken")):
-            self.start_agent(agent.make_change)
+            self.start_agent()
             self.assertEqual(json.loads(self.change(RESET)[1]), {"done": False, "message": "broken", "margins": []})
 
     def test_margins(self):
@@ -338,7 +346,7 @@ class Network(unittest.TestCase):
         margins = [margin, {**margin, "margin": "high", "value": 90}, {**margin, "lane": 1, "exceeds": True}]
         command = {**RESET, "operation": "margining", "retimer": 1, "test": "voltage"}
         with unittest.mock.patch.object(changes, "run", return_value=margins):
-            self.start_agent(agent.make_change)
+            self.start_agent()
             self.assertEqual(json.loads(self.change(command)[1])["margins"], margins)
         event = json.loads(self.get("/api/lab")[1])["history"][0]
         self.assertEqual(event["what"], "Voltage margining of 0-0 port 3 retimer 1")
@@ -346,7 +354,7 @@ class Network(unittest.TestCase):
         self.assertEqual(self.server.collector.database.changes()[-1]["margins"], margins)
 
     def test_change_without_answer(self):
-        self.start_agent(lambda data: None)
+        self.start_agent(lambda *args: None)
         with unittest.mock.patch.object(collector, "RESULT_TIMEOUT", 1):
             self.assertIn("may have been done", json.loads(self.change(RESET)[1])["message"])
 
@@ -357,14 +365,14 @@ class Network(unittest.TestCase):
             return []
         with (unittest.mock.patch.object(changes, "run", slow),
               unittest.mock.patch.object(collector, "POLL_TIMEOUT", 0.5)):
-            self.start_agent(agent.make_change)
+            self.start_agent()
             for _ in range(2):
                 self.assertEqual(self.change(RESET)[0], 200)
 
     def test_change_not_started(self):
-        self.start_agent(agent.make_change)
+        self.start_agent()
         with (unittest.mock.patch.object(collector, "START_TIMEOUT", 0.5),
-              unittest.mock.patch.object(self.server.collector, "take_request", lambda a: None)):
+              unittest.mock.patch.object(self.server.collector, "take_request", lambda *args: None)):
             self.server.collector.polls.clear()
             self.server.collector.polls[agent.agent_id(self.key)] = None
             self.assertIn("nothing was done", json.loads(self.change(RESET)[1])["message"])
@@ -384,6 +392,75 @@ class Network(unittest.TestCase):
         self.assertEqual(self.change({"operation": "write"})[0], 400)
         self.assertEqual(self.change(RESET, headers={"Content-Length": "100000"})[0], 413)
         self.assertEqual(self.server.collector.database.changes(), [])
+
+    def read(self, command, host="lab2", viewer=None, content_type="application/json"):
+        context = ssl.create_default_context(cafile=self.store.certificate)
+        connection = http.client.HTTPSConnection("127.0.0.1", self.port, context=context)
+        with contextlib.closing(connection):
+            auth = base64.b64encode(b"mika:" + (viewer or self.server.password)).decode()
+            connection.request("POST", "/api/registers", json.dumps({"host": host, "command": command}),
+                               {"Authorization": f"Basic {auth}", "Content-Type": content_type})
+            response = connection.getresponse()
+            return response.status, response.read()
+
+    def test_registers(self):
+        # Changes are not needed for this.
+        with unittest.mock.patch.object(registers, "run", return_value=[REGISTER]) as run:
+            self.start_agent(allow_changes=False)
+            first, second = (json.loads(self.read(READ)[1]) for _ in range(2))
+            run.assert_called_with(READ)
+        self.assertEqual(first["registers"], [REGISTER])
+        self.assertEqual((first["host"], first["device"], first["adapter"]), ("lab2", "0-0", 3))
+        place = f"host=lab2&device=0-0&uuid={HOST_UUID}&space=config"
+        reads = json.loads(self.get(f"/api/registers?{place}&adapter=3")[1])
+        self.assertEqual([r["id"] for r in reads], [second["id"], first["id"]])
+        self.assertEqual(json.loads(self.get(f"/api/registers?{place}&adapter=2")[1]), [])
+        self.assertEqual(json.loads(self.get(f"/api/registers?id={first['id']}")[1]), first)
+        self.assertEqual(self.get("/api/registers?id=99")[0], 404)
+        self.assertEqual(self.get("/api/registers?id=x")[0], 400)
+
+        (lab,) = json.loads(self.get("/api/lab")[1])["hosts"]
+        self.assertEqual((lab["readable"], lab["changeable"]), (True, False))
+        self.assertEqual(self.change(RESET)[0], 409)
+        self.assertEqual(json.loads(self.get("/api/lab")[1])["history"], [])
+
+    def test_changes_are_not_allowed(self):
+        # The process that runs as root does not trust the other one.
+        with unittest.mock.patch.object(changes, "run") as run:
+            result = agent.answer({"id": "1", "command": RESET}, False)
+        self.assertIn("not allowed", result["message"])
+        run.assert_not_called()
+
+    def test_registers_fail(self):
+        self.start_agent()
+        with unittest.mock.patch.object(registers, "run", side_effect=OSError("timeout")):
+            self.assertEqual(self.read(READ), (409, b"timeout"))
+        many = [{**REGISTER, "offset": i} for i in range(5000)]
+        with unittest.mock.patch.object(registers, "run", return_value=many):
+            self.assertEqual(self.read(READ), (409, b"there are too many registers"))
+        self.assertEqual(self.read(READ, host="other")[0], 409)
+        self.assertEqual(self.read({**READ, "adapter": 64})[0], 400)
+        self.assertEqual(self.read(RESET)[0], 400)
+        self.assertEqual(self.read(READ, viewer=b"wrong")[0], 401)
+        self.assertEqual(self.read(READ, content_type="text/plain")[0], 415)
+
+    def test_registers_at_the_same_time(self):
+        def slow(command):
+            time.sleep(0.2)
+            return [REGISTER]
+        found = []
+        with (unittest.mock.patch.object(registers, "run", slow),
+              unittest.mock.patch.object(changes, "run", return_value=[])):
+            self.start_agent()
+            threads = [threading.Thread(target=lambda: found.append(self.read(READ)[0]))
+                       for _ in range(3)]
+            threads += [threading.Thread(target=lambda: found.append(self.change(RESET)[0]))]
+            for thread in threads:
+                thread.start()
+                time.sleep(0.05)
+            for thread in threads:
+                thread.join()
+        self.assertEqual(found, [200] * 4)
 
     def test_queue(self):
         self.client.post("/agent/ping")

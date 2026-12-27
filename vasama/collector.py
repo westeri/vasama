@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.parse
 
-from . import certificates, changes, database, history, image, kernellog, lab, page
+from . import certificates, changes, database, history, image, kernellog, lab, page, registers
 
 MAX_STATE = 4 << 20
 MAX_PENDING = 100
@@ -36,6 +36,8 @@ LONG_POLL = 25
 SHOWN_EVENTS = 200
 
 MAX_CHANGE = 4096
+MAX_REGISTERS = 20000
+READ_WAIT = 10  # For the previous one to complete
 POLL_TIMEOUT = 10  # Agents that allow changes wait for them all the time
 START_TIMEOUT = 5  # Never do these late, something else can be connected then
 RESULT_TIMEOUT = 45
@@ -119,6 +121,8 @@ class Collector:
         self.online = {}
         self.polls = {}
         self.polled = {}
+        self.allowed = {}  # What the agent said the last time
+        self.readable = set()  # Agents that can read registers
         self.changeable = set()  # Agents that allow changes
         self.requests = {}
         self.modified = None
@@ -151,10 +155,12 @@ class Collector:
             self.version += 1
 
         # They do not wait when they are doing one.
-        changeable = {i for i, t in self.polled.items()
-                      if online.get(i) and (now - t < POLL_TIMEOUT or i in self.requests)}
-        if changeable != self.changeable:
-            self.changeable = changeable
+        waiting = {i for i, t in self.polled.items()
+                   if online.get(i) and (now - t < POLL_TIMEOUT or i in self.requests)}
+        readable = {i for i in waiting if "registers" in self.allowed[i]}
+        changeable = {i for i in waiting if "changes" in self.allowed[i]}
+        if (readable, changeable) != (self.readable, self.changeable):
+            self.readable, self.changeable = readable, changeable
             self.version += 1
 
         pending = {
@@ -202,11 +208,12 @@ class Collector:
             self.refresh()
             self.changed.notify_all()
 
-    def take_request(self, agent):
-        """Waits until there is a change for the agent. Returns None if there is nothing."""
+    def take_request(self, agent, allowed):
+        """Waits until there is a request for the agent. Returns None if there is nothing."""
         poll = object()
         end = time.monotonic() + LONG_POLL
         with self.changed:
+            self.allowed[agent] = allowed
             self.polls[agent] = poll
             # Only the last one gets it, the others can be from an agent that is not there any more.
             while agent in self.agents and self.polls[agent] is poll:
@@ -224,11 +231,17 @@ class Collector:
         return None
 
     def set_result(self, agent, result):
-        if not lab.matches(result, changes.RESULT) or len(result["margins"]) > changes.MAX_MARGINS:
+        is_change = lab.matches(result, changes.RESULT)
+        if not is_change and not lab.matches(result, registers.RESULT):
             raise ValueError("unexpected data")
+        if is_change and len(result["margins"]) > changes.MAX_MARGINS:
+            raise ValueError("too many margins")
+        if not is_change and len(result["registers"]) > MAX_REGISTERS:
+            raise ValueError("too many registers")
         with self.changed:
             request = self.requests.get(agent)
-            if request and request["id"] == result["id"]:
+            if (request and request["id"] == result["id"]
+                    and registers.is_read(request["command"]) != is_change):
                 request["result"] = result
                 self.changed.notify_all()
 
@@ -247,26 +260,13 @@ class Collector:
         changes.check(command)
         with self.changed:
             self.refresh()
-            agent = next((i for i, a in self.agents.items() if a["name"] == name), None)
+            agent = self.find_agent(name)
             if agent not in self.changeable:
                 raise Refused("changes are not allowed on this host")
-            if agent in self.requests:
-                raise Refused("there is another change going on")
-            request = {"id": secrets.token_hex(8), "command": command, "started": False,
-                       "result": None}
+            self.wait_previous(agent, only_reads=True)
+            request = self.add_request(agent, command)
             self.log_change(name, "requested", command, who)
-            self.requests[agent] = request
-            try:
-                begin = time.monotonic()
-                while not request["result"]:
-                    timeout = RESULT_TIMEOUT if request["started"] else START_TIMEOUT
-                    left = begin + timeout - time.monotonic()
-                    if left <= 0:
-                        break
-                    self.changed.wait(left)
-            finally:
-                del self.requests[agent]
-                self.polled[agent] = time.time()
+            self.wait_result(agent, request)
             result = request["result"]
             if not result:
                 result = {"done": False, "margins": [], "message": "no result, it may have been done"
@@ -274,6 +274,60 @@ class Collector:
             self.log_change(name, "done" if result["done"] else "failed", command, who,
                             result["message"][:200], result["margins"])
         return {k: result[k] for k in ("done", "message", "margins")}
+
+    # These need the lock.
+    def find_agent(self, name):
+        return next((i for i, a in self.agents.items() if a["name"] == name), None)
+
+    def wait_previous(self, agent, only_reads=False):
+        """Agents do one thing at a time."""
+        end = time.monotonic() + READ_WAIT
+        while agent in self.requests:
+            left = end - time.monotonic()
+            if left <= 0 or (only_reads and not registers.is_read(self.requests[agent]["command"])):
+                raise Refused("there is another change going on")
+            self.changed.wait(left)
+
+    def add_request(self, agent, command):
+        request = {"id": secrets.token_hex(8), "command": command, "started": False,
+                   "result": None}
+        self.requests[agent] = request
+        self.changed.notify_all()
+        return request
+
+    def wait_result(self, agent, request):
+        try:
+            begin = time.monotonic()
+            while not request["result"]:
+                timeout = RESULT_TIMEOUT if request["started"] else START_TIMEOUT
+                left = begin + timeout - time.monotonic()
+                if left <= 0:
+                    break
+                self.changed.wait(left)
+        finally:
+            del self.requests[agent]
+            self.polled[agent] = time.time()
+            self.changed.notify_all()
+
+    def read_registers(self, name, command):
+        """Reads registers of a host. Returns the same as Database.find_read()."""
+        registers.check(command)
+        with self.changed:
+            self.refresh()
+            agent = self.find_agent(name)
+            if agent not in self.readable:
+                raise Refused("registers of this host cannot be read now")
+            self.wait_previous(agent)
+            request = self.add_request(agent, command)
+            self.wait_result(agent, request)
+        result = request["result"]
+        if not result:
+            raise Refused("the host did not answer")
+        if not result["done"]:
+            raise Refused(result["message"][:200])
+        place = {"host": name, **{k: v for k, v in command.items() if k != "operation"}}
+        return self.database.find_read(
+            self.database.add_read(time.time(), place, result["registers"]))
 
     def add_log(self, agent, data):
         """Returns number of the message that is needed next."""
@@ -309,6 +363,7 @@ class Collector:
                     **json.loads(json.dumps(self.hosts[i])),
                     "name": self.agents[i]["name"],
                     "online": online,
+                    "readable": i in self.readable,
                     "changeable": i in self.changeable,
                     "last_seen": int(self.seen.get(i, 0)),
                 }
@@ -414,6 +469,54 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.reply(http.HTTPStatus.OK, json.dumps(result).encode(), "application/json")
 
+    def read_registers(self):
+        if not self.is_viewer():
+            self.refuse(http.HTTPStatus.UNAUTHORIZED)
+            return
+        # Other sites cannot send this type without asking first.
+        if self.headers.get("Content-Type") != "application/json":
+            self.refuse(http.HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            return
+        body = self.read_body(MAX_CHANGE)
+        if body is None:
+            return
+        try:
+            request = json.loads(body)
+            if not lab.matches(request, {"host": str, "command": None}):
+                raise ValueError("unexpected data")
+            result = self.server.collector.read_registers(request["host"], request["command"])
+        except (ValueError, RecursionError) as err:
+            self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
+        except Refused as err:
+            self.reply(http.HTTPStatus.CONFLICT, str(err).encode())
+        else:
+            self.reply(http.HTTPStatus.OK, json.dumps(result).encode(), "application/json")
+
+    def find_reads(self, query):
+        """Finds what has been read earlier, either one of them or all from the same place."""
+        reads = self.server.collector.database
+
+        def number(name):
+            text = query.get(name, [""])[0]
+            if text and not re.fullmatch("[0-9]{1,18}", text):
+                raise ValueError("invalid number")
+            return int(text) if text else None
+
+        try:
+            if "id" in query:
+                found = reads.find_read(number("id"))
+            else:
+                place = {k: query.get(k, [""])[0] for k in ("host", "device", "uuid", "space")}
+                found = reads.reads({**place, "adapter": number("adapter"),
+                                     "retimer": number("retimer")})
+        except ValueError as err:
+            self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
+            return
+        if found is None:
+            self.reply(http.HTTPStatus.NOT_FOUND)
+        else:
+            self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+
     def find_log(self, query):
         def value(name, convert):
             return convert(query[name][0]) if name in query else None
@@ -465,12 +568,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.OK if changed else http.HTTPStatus.NO_CONTENT)
         elif url.path == "/api/log":
             self.find_log(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/registers":
+            self.find_reads(urllib.parse.parse_qs(url.query))
         else:
             self.reply(http.HTTPStatus.NOT_FOUND)
 
     def do_POST(self):
         if self.path == "/api/change":
             self.change()
+            return
+        if self.path == "/api/registers":
+            self.read_registers()
             return
         scheme, _, key = self.headers.get("Authorization", "").partition(" ")
         if scheme != "Bearer" or not re.fullmatch("[0-9a-f]{64}", key):
@@ -511,7 +619,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.OK, json.dumps({"next": needed}).encode(),
                        "application/json")
         elif self.path == "/agent/command":
-            request = collector.take_request(agent)
+            # Earlier agents only ask if changes are allowed.
+            allowed = self.headers.get("X-Allow", "changes").split(", ")
+            request = collector.take_request(agent, allowed)
             if request:
                 self.reply(http.HTTPStatus.OK, json.dumps(request).encode(), "application/json")
             else:

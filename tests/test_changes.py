@@ -236,7 +236,7 @@ class Changes(unittest.TestCase):
 
     def test_result(self):
         for data in (b"{", b"[]", b'{"id": 1, "command": {}}', b'{"id": "1", "command": {}}'):
-            self.assertFalse(agent.make_change(data)["done"])
+            self.assertFalse(agent.make_change(agent.parse_request(data))["done"])
 
 
 if __name__ == "__main__":
