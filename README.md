@@ -164,7 +164,9 @@ By default nothing can be changed from the page. Start the agent with
   `CONFIG_USB4_DEBUGFS_MARGINING=y`. The results are drawn with what the receiver
   can measure, and with the earlier results of the same receiver at the same speed.
   The USB4 spec does not tell what is enough. Margins can depend on how the link was
-  trained, so it is also possible to train it many times and see how much they vary
+  trained, so it is also possible to train it many times and see how much they vary.
+  The whole link can be tested at once from port to port with the retimers in between.
+  Results that are more than the receiver can measure are not real, and are run again
 
 Select a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it

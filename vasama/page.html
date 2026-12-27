@@ -126,6 +126,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
          padding: 18px; width: min(420px, calc(100vw - 32px)); }
 dialog.wide { width: min(640px, calc(100vw - 32px)); }
+dialog.whole { width: min(1240px, calc(100vw - 32px)); }
+#change-margins .tests { display: flex; flex-wrap: wrap; gap: 8px 32px; }
+#change-margins .tests > div { flex: 1 1 420px; min-width: 0; }
+#change-margins text.note { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }
 dialog::backdrop { background: #07152580; }
 dialog p { margin: 0 0 12px; }
 dialog label { display: grid; gap: 4px; color: var(--ink-2); }
@@ -736,11 +740,11 @@ function showActions(box, actions) {
   const rows = new Map();
   for (const a of actions) rows.set(a.where, [...(rows.get(a.where) || []), a]);
   // No need to repeat the device if there is only one.
-  const devices = new Set(actions.map(a => a.device));
+  const devices = new Set(actions.map(a => a.device).filter(Boolean));
   for (const [where, group] of rows) {
     const row = add(box, "div");
     const { device } = group[0];
-    add(row, "span", {}, devices.size > 1 ? `${device} ${where.slice(device.length + 1)}` : where.slice(device.length + 1).replace(/^p/, "P"));
+    add(row, "span", {}, !device ? where.trim() : devices.size > 1 ? `${device} ${where.slice(device.length + 1)}` : where.slice(device.length + 1).replace(/^p/, "P"));
     const buttons = add(row, "div", { class: "group" });
     for (const a of group) {
       add(buttons, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.button || a.ok)
@@ -875,7 +879,11 @@ function change(action) {
   $("change-form").replaceChildren();
   $("change").classList.toggle("wide", !!action.margining);
   trainedAfter = null;
-  if (action.margining) showMargins(action);
+  $("change").classList.toggle("whole", !!action.receivers);
+  if (action.receivers) {
+    action.receivers.forEach(r => Object.assign(r, { since: null, failed: {} }));
+    showLink(action);
+  } else if (action.margining) showMargins(action);
   if (action.form) action.form($("change-form"));
   try { $("change-password").value = sessionStorage.getItem("change-password") || ""; } catch { }
   $("change").showModal();
@@ -932,11 +940,13 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
     current.command[key] = options[$("change-value").selectedIndex][0];
   }
   const trainings = current.margining && $("trainings") ? +$("trainings").value : 0;
-  const { again, done, message, margins } = trainings ? await runTrainings(trainings, show)
-    : await sendChange(current, $("change-password").value);
+  const { again, done, message, margins } = current.receivers ? await runLink(trainings, show)
+    : trainings ? await runTrainings(trainings, show)
+    : await (current.margining ? measureMargins : sendChange)(current, $("change-password").value);
   // The time is in the results.
   show(message || (!done ? "Failed" : margins.length ? "" : "Done"), !done || !!message);
   if (margins.length) await showMargins(current);
+  $("change-cancel").textContent = "Cancel";  // Not Stop anymore
   $("change-cancel").disabled = false;
   $("change-ok").disabled = false;
   // The margins and what went wrong are there to be read.
@@ -953,6 +963,22 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
   }
   if (!again && current.after) current.after(done);
 });
+
+// Sometimes the result that comes from the hardware is not a real one.
+const isPossible = margins => margins.every(m => !m.limit || m.value <= m.limit * 1.001);
+async function measureMargins(action, password) {
+  let result = await sendChange(action, password);
+  if (result.done && !isPossible(result.margins)) result = await sendChange(action, password);
+  if (!result.done || isPossible(result.margins)) return result;
+  return { ...result, done: false, message: "Failed: the result is more than the receiver can measure" };
+}
+// Leaves the impossible ones out, they are still in the history.
+async function readMargins({ uuid, adapter, retimer }) {
+  const query = new URLSearchParams({ uuid, adapter, retimer: retimer === null ? "" : retimer });
+  const response = await fetch(`/api/margins?${query}`);
+  if (response.status !== 200) throw new Error(`error ${response.status}`);
+  return (await response.json()).filter(r => isPossible(r.margins));
+}
 
 // The receiver can end up with different margins each time the link is trained.
 function trainingsForm(box) {
@@ -982,7 +1008,7 @@ async function runTrainings(count, show) {
   stop.disabled = false;
   // This tells if the test works at all before anything is disconnected.
   show("Measuring the current one…");
-  result = await sendChange(action, password);
+  result = await measureMargins(action, password);
   if (result.done) await showMargins(action);
   while (trainingsLeft && result.done) {
     const text = `Training ${ready + 1} of ${count}`;
@@ -993,7 +1019,7 @@ async function runTrainings(count, show) {
     // The driver is still setting up the link. Retimers take longer.
     for (let left = 4; left; left--) {
       await wait(3000);
-      result = await sendChange(action, password);
+      result = await measureMargins(action, password);
       if (result.done || result.again) break;
     }
     if (!result.done) break;
@@ -1013,23 +1039,26 @@ async function runTrainings(count, show) {
 // good enough, so the earlier results are there to compare to.
 let marginRuns = [], marginsAsked = 0;
 async function showMargins(action) {
-  const mine = ++marginsAsked, { uuid, adapter, retimer } = action.command;
-  const query = new URLSearchParams({ uuid, adapter, retimer: retimer === null ? "" : retimer });
+  const mine = ++marginsAsked;
   let error = "";
-  try {
-    const response = await fetch(`/api/margins?${query}`);
-    if (response.status !== 200) throw new Error(`error ${response.status}`);
-    marginRuns = await response.json();
-  } catch (err) { marginRuns = []; error = `Could not get the results: ${err.message}`; }
+  try { marginRuns = await readMargins(action.command); } catch (err) { marginRuns = []; error = `Could not get the results: ${err.message}`; }
   if (mine === marginsAsked && action === current) drawMargins(error);
 }
-$("change-value").addEventListener("change", () => { if (current.margining) drawMargins(); });
+$("change-value").addEventListener("change", () => { if (current.receivers) drawLink(); else if (current.margining) drawMargins(); });
 const usual = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const marginText = m => `${m.exceeds ? "> " : ""}${m.unit === "UI" ? m.value.toFixed(2) : m.value.toFixed(0)}`;
 const marginTime = time => new Date(time * 1000).toLocaleString([], { hour12: false, dateStyle: "short", timeStyle: "short" });
 // Draws everything else than the results.
-function marginAxes(box, rows, top, known, unit, test) {
-  const W = 600, LEFT = 84, RIGHT = 24, ROW = 54, TOP = 22, H = TOP + rows.length * ROW + 24;
+function marginAxes(box, rows, top, unit, test) {
+  const W = 600, LEFT = 84, RIGHT = 24, ROW = 54, TOP = 22;
+  let H = TOP;
+  const places = rows.map(row => {
+    H += row.head ? 24 : 0;
+    const y = H + 18;
+    H += row.empty ? 6 : ROW;
+    return y;
+  });
+  H += 24;
   const middle = (LEFT + W - RIGHT) / 2, scale = (W - RIGHT - LEFT) / 2 / top;
   const svg = add(box, "svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Margins of ${current.where}, the values are in the table` });
   const [low, high] = test === "time" ? ["Left", "Right"] : ["Low", "High"];
@@ -1043,7 +1072,13 @@ function marginAxes(box, rows, top, known, unit, test) {
     add(svg, "text", { x, y: H - 6, "text-anchor": "middle" }, `${+(Math.abs(i) * step).toFixed(2)}${i ? "" : ` ${unit}`}`);
   }
   const eachRow = draw => rows.forEach((row, i) => {
-    const y = TOP + i * ROW + 18;
+    const y = places[i], known = row.known;
+    if (row.head) {
+      // The grid goes behind these.
+      add(svg, "text", { x: 0, y: y - 24, class: "value" }, row.head);
+      add(svg, "text", { x: W - RIGHT, y: y - 24, "text-anchor": "end", class: "note" }, row.note);
+    }
+    if (row.empty) return;
     add(svg, "text", { x: 0, y: y + 11, class: "value" }, `Lane ${row.lane}`);
     if (row.eye) add(svg, "text", { x: 0, y: y + 26 }, `${row.eye} eye`);
     if (known) add(svg, "rect", { class: "range", x: middle - known * scale, y, width: 2 * known * scale, height: 14, rx: 4 });
@@ -1061,64 +1096,98 @@ function marginLegend(box, items) {
 }
 const marginName = m => [`Lane ${m.lane}`, m.eye && `${m.eye} eye`, m.margin !== "minimum" && m.margin].filter(Boolean).join(" ");
 
-// What was the same in all the trainings, and what was not.
-function drawTrainings(box, runs, same) {
-  const { unit, ber } = runs[0].margins[0], test = runs[0].test;
-  // A lane that did not come up is not in all of them.
-  const sides = [...new Map(runs.flatMap(r => r.margins).map(m => [`${m.lane} ${m.eye} ${m.margin}`, m])).values()].map(m => {
-    const found = runs.map(r => ({ time: r.time, m: r.margins.find(same(m)) })).filter(f => f.m);
+const sameMargin = m => o => o.lane === m.lane && o.eye === m.eye && o.margin === m.margin;
+// Results of each side of the eye in all the runs. A lane that did not come up is not in all of them.
+function marginSides(runs) {
+  return [...new Map(runs.flatMap(r => r.margins).map(m => [`${m.lane} ${m.eye} ${m.margin}`, m])).values()].map(m => {
+    const found = runs.map(r => ({ time: r.time, m: r.margins.find(sameMargin(m)) })).filter(f => f.m);
     const sorted = found.map(f => f.m).sort((a, b) => a.value - b.value);
     return { m, found, lowest: sorted[0], highest: sorted.at(-1), typical: sorted[Math.floor(sorted.length / 2)] };
   });
-  const rows = [...new Map(sides.map(({ m }) => [`${m.lane} ${m.eye}`, m])).values()].sort((a, b) => a.lane - b.lane);
-  const known = Math.max(...sides.map(({ m }) => m.limit || 0));
-  const top = Math.max(known, ...sides.map(s => s.highest.value * (known ? 1 : 1.15)));
-  const speeds = new Map();
-  for (const r of runs) speeds.set(r.margins[0].speed, (speeds.get(r.margins[0].speed) || 0) + 1);
-  const head = [`${test === "time" ? "Time" : "Voltage"} margins of ${runs.length} trainings`];
-  if (speeds.size === 1 && runs[0].margins[0].speed) head.push(`Gen ${runs[0].margins[0].speed}`);
-  if (ber) head.push(`BER ${ber.toExponential(0).replace("e-", "e−")}`);
-  add(box, "p", {}, head.join(" · "));
-
-  const { svg, middle, scale, eachRow, right, left } = marginAxes(box, rows, top, known, unit, test);
-  eachRow((row, y) => {
-    for (const { m, found, lowest, highest, typical } of sides.filter(({ m }) => m.lane === row.lane && m.eye === row.eye)) {
-      const both = m.margin === "minimum";
-      const text = lowest.value === highest.value ? marginText(lowest) : `${marginText(lowest)} – ${marginText(highest)}`;
-      for (const side of both ? [-1, 1] : [["low", "left"].includes(m.margin) ? -1 : 1]) {
-        const bar = (name, from, to) => {
-          const length = Math.max((to - from) * scale, 1), x = middle + side * (from * scale + 1);
-          return add(svg, "rect", { class: name, x: side < 0 ? x - length : x, y, width: length, height: 14, rx: name === "result" ? 4 : 0 });
-        };
-        const title = `${both ? "At least this on both sides" : m.margin}: ${text} ${unit}, typically ${marginText(typical)} ${unit}`;
-        add(bar("result", 0, lowest.value), "title", {}, title);
-        if (highest.value > lowest.value) add(bar("varies", lowest.value, highest.value), "title", {}, title);
-        const x = middle + side * typical.value * scale;
-        add(svg, "line", { class: "usual", x1: x, x2: x, y1: y - 1, y2: y + 15 });
-        if (!both) add(svg, "text", { class: "value", x: Math.min(Math.max(x, left + 34), right - 34), y: y - 4, "text-anchor": "middle" }, text);
-        for (const f of found) {
-          const dot = add(svg, "circle", { class: "earlier", cx: middle + side * f.m.value * scale, cy: y + 22, r: 3.5 });
-          add(dot, "title", {}, `${marginTime(f.time)}: ${marginText(f.m)} ${unit}`);
-        }
+}
+const marginRows = margins => [...new Map(margins.map(m => [`${m.lane} ${m.eye}`, m])).values()].sort((a, b) => a.lane - b.lane)
+  .map(m => ({ lane: m.lane, eye: m.eye, known: Math.max(...margins.map(m => m.limit || 0)) }));
+const marginRange = (a, b) => marginText(a) === marginText(b) ? marginText(a) : `${marginText(a)} – ${marginText(b)}`;
+// Draws one side of each result, how much it varied and each of them below it.
+function drawSides({ svg, middle, scale, left, right }, sides, y, unit) {
+  for (const { m, found, lowest, highest, typical } of sides) {
+    const both = m.margin === "minimum", varies = highest.value > lowest.value;
+    const text = marginRange(lowest, highest);
+    for (const side of both ? [-1, 1] : [["low", "left"].includes(m.margin) ? -1 : 1]) {
+      const bar = (name, from, to) => {
+        const length = Math.max((to - from) * scale, 1), x = middle + side * (from * scale + 1);
+        return add(svg, "rect", { class: name, x: side < 0 ? x - length : x, y, width: length, height: 14, rx: name === "result" ? 4 : 0 });
+      };
+      const title = `${both ? "At least this on both sides" : m.margin}: ${text} ${unit}` +
+                    (typical ? `, typically ${marginText(typical)} ${unit}` : "");
+      add(bar("result", 0, lowest.value), "title", {}, title);
+      if (varies) add(bar("varies", lowest.value, highest.value), "title", {}, title);
+      const x = middle + side * (typical || highest).value * scale;
+      if (typical) add(svg, "line", { class: "usual", x1: x, x2: x, y1: y - 1, y2: y + 15 });
+      if (!both) add(svg, "text", { class: "value", x: Math.min(Math.max(x, left + 34), right - 34), y: y - 4, "text-anchor": "middle" }, text);
+      for (const f of found) {
+        const dot = add(svg, "circle", { class: "earlier", cx: middle + side * f.m.value * scale, cy: y + 22, r: 3.5 });
+        add(dot, "title", {}, `${marginTime(f.time)}: ${marginText(f.m)} ${unit}`);
       }
-      if (both) add(svg, "text", { class: "value", x: middle, y: y - 4, "text-anchor": "middle" }, `${text} on both sides`);
     }
-  });
-  marginLegend(box, [["result", "In every training"], ["varies", "Varies"], ["usual", "Typical"], ["earlier", "Each training"],
-                     ...(known ? [["range", "What the receiver can measure"]] : [])]);
-
-  const notes = [];
+    if (both) add(svg, "text", { class: "value", x: middle, y: y - 4, "text-anchor": "middle" }, `${!varies && !lowest.exceeds ? "≥ " : ""}${text} on both sides`);
+  }
+}
+// What was not the same in all the trainings.
+function trainingNotes(runs, sides, unit) {
+  const notes = [], speeds = new Map();
+  for (const r of runs) speeds.set(r.margins[0].speed, (speeds.get(r.margins[0].speed) || 0) + 1);
   if (speeds.size > 1) notes.push(`Speed of the link was not always the same: ${[...speeds].map(([s, n]) => `Gen ${s || "?"} ${n} times`).join(", ")}.`);
   for (const lane of new Set(sides.map(s => s.m.lane))) {
     const missing = runs.filter(r => !r.margins.some(m => m.lane === lane)).length;
     if (missing) notes.push(`Lane ${lane} was not up in ${missing} of ${runs.length} trainings.`);
   }
-  // The result can be one or two steps different even if the link is not trained again.
+  // The result can be one or two steps different even if the link is not trained again. The steps
+  // of time margining are large.
   for (const s of sides) {
-    if (s.found.length >= 3 && s.highest.value - s.lowest.value > 0.2 * s.typical.value) {
+    if (s.found.length >= 3 && s.highest.value - s.lowest.value > Math.max(0.2 * s.typical.value, 0.12 * (s.m.limit || 0))) {
       notes.push(`${marginName(s.m)} depends on the training, ${marginText(s.lowest)} – ${marginText(s.highest)} ${unit}.`);
     }
   }
+  return notes;
+}
+const TRAINING_LEGEND = [["result", "In every training"], ["varies", "Varies"], ["usual", "Typical"], ["earlier", "Each training"]];
+const RANGE_LEGEND = ["range", "What the receiver can measure"];
+const berText = ber => `BER ${ber.toExponential(0).replace("e-", "e−")}`;
+// One or two can be anything, and they are never exactly the same. This does not go away if it is
+// run again and is still low.
+function lowerNotes(last, earlier, unit) {
+  return last.margins.map(m => [m, earlier.map(r => r.margins.find(sameMargin(m))).filter(Boolean).map(o => o.value)])
+    .filter(([m, values]) => values.length >= 3 && m.value < 0.85 * usual(values))
+    .map(([m, values]) => `${marginName(m)} is clearly lower than before, ${marginText(m)} ${unit} when it is usually ${marginText({ unit, value: usual(values) })} ${unit}.`);
+}
+// Different speeds cannot be compared. It is not known for all of them.
+function earlierRuns(last, others) {
+  const { speed } = last.margins[0];
+  return others.filter(r => (speed === null || [null, speed].includes(r.margins[0].speed)) &&
+                            last.margins.some(m => r.margins.some(sameMargin(m)))).slice(0, 20);
+}
+
+// The same for one result, the earlier ones are only shown below it.
+const lastSides = (last, earlier) => last.margins.map(m => ({
+  m, lowest: m, highest: m, typical: null,
+  found: earlier.map(r => ({ time: r.time, m: r.margins.find(sameMargin(m)) })).filter(f => f.m),
+}));
+
+function drawTrainings(box, runs) {
+  const { unit, ber } = runs[0].margins[0], test = runs[0].test;
+  const sides = marginSides(runs), rows = marginRows(sides.map(s => s.m)), { known } = rows[0];
+  const top = Math.max(known, ...sides.map(s => s.highest.value * (known ? 1 : 1.15)));
+  const speeds = new Set(runs.map(r => r.margins[0].speed));
+  const head = [`${test === "time" ? "Time" : "Voltage"} margins of ${runs.length} trainings`];
+  if (speeds.size === 1 && runs[0].margins[0].speed) head.push(`Gen ${runs[0].margins[0].speed}`);
+  if (ber) head.push(berText(ber));
+  add(box, "p", {}, head.join(" · "));
+
+  const axes = marginAxes(box, rows, top, unit, test);
+  axes.eachRow((row, y) => drawSides(axes, sides.filter(({ m }) => m.lane === row.lane && m.eye === row.eye), y, unit));
+  marginLegend(box, [...TRAINING_LEGEND, ...(known ? [RANGE_LEGEND] : [])]);
+  const notes = trainingNotes(runs, sides, unit);
   for (const note of notes) add(box, "p", { class: "lower" }, `⚠ ${note}`);
   if (!notes.length && runs.length >= 3) add(box, "p", {}, "The results are about the same after each training.");
   const details = add(box, "details");
@@ -1135,61 +1204,170 @@ function drawMargins(error = "") {
   const [last, ...others] = marginRuns.filter(r => r.test === test);
   if (error || !last) { add(box, "p", {}, error || "This has not been run yet."); return; }
   const { unit, speed, ber } = last.margins[0];
-  // Different speeds cannot be compared. It is not known for all of them.
-  const same = m => o => o.lane === m.lane && o.eye === m.eye && o.margin === m.margin;
-  const earlier = others.filter(r => (speed === null || [null, speed].includes(r.margins[0].speed)) &&
-                                     last.margins.some(m => r.margins.some(same(m)))).slice(0, 20);
+  const earlier = earlierRuns(last, others);
   const trained = trainedAfter === null ? [] : marginRuns.filter(r => r.test === test && r.time > trainedAfter);
-  if (trained.length > 1) { drawTrainings(box, trained, same); return; }
+  if (trained.length > 1) { drawTrainings(box, trained); return; }
   const all = [last, ...earlier].flatMap(r => r.margins);
-  const known = Math.max(...last.margins.map(m => m.limit || 0));
+  const rows = marginRows(last.margins), { known } = rows[0];
   const top = Math.max(known, ...all.map(m => m.value * (known ? 1 : 1.15)));
-  const rows = [...new Map(last.margins.map(m => [`${m.lane} ${m.eye}`, m])).values()]
-    .sort((a, b) => a.lane - b.lane);
 
   const head = [`${test === "time" ? "Time" : "Voltage"} margins on ${marginTime(last.time)}`];
   if (speed) head.push(`Gen ${speed}`);
-  if (ber) head.push(`BER ${ber.toExponential(0).replace("e-", "e−")}`);
+  if (ber) head.push(berText(ber));
   add(box, "p", {}, head.join(" · "));
 
-  const { svg, middle, scale, eachRow, right, left } = marginAxes(box, rows, top, known, unit, test);
-  eachRow((row, y) => {
-    for (const m of last.margins.filter(m => m.lane === row.lane && m.eye === row.eye)) {
-      const both = m.margin === "minimum";
-      for (const side of both ? [-1, 1] : [["low", "left"].includes(m.margin) ? -1 : 1]) {
-        const length = Math.max(m.value * scale - 1, 1), x = side < 0 ? middle - 1 - length : middle + 1;
-        const bar = add(svg, "rect", { class: "result", x, y, width: length, height: 14, rx: 4 });
-        add(bar, "title", {}, `${both ? "At least this on both sides" : m.margin}: ${marginText(m)} ${unit}`);
-        const end = middle + side * m.value * scale;
-        if (!both) add(svg, "text", { class: "value", x: Math.min(Math.max(end, left + 14), right - 14), y: y - 4, "text-anchor": "middle" }, marginText(m));
-        for (const r of earlier) {
-          const o = r.margins.find(same(m));
-          if (!o) continue;
-          const dot = add(svg, "circle", { class: "earlier", cx: middle + side * o.value * scale, cy: y + 22, r: 3.5 });
-          add(dot, "title", {}, `${marginTime(r.time)}: ${marginText(o)} ${unit}`);
-        }
-      }
-      if (both) add(svg, "text", { class: "value", x: middle, y: y - 4, "text-anchor": "middle" }, `${m.exceeds ? "" : "≥ "}${marginText(m)} on both sides`);
-    }
-  });
-  marginLegend(box, [["result", "Result"], ...(known ? [["range", "What the receiver can measure"]] : []),
+  const axes = marginAxes(box, rows, top, unit, test), sides = lastSides(last, earlier);
+  axes.eachRow((row, y) => drawSides(axes, sides.filter(({ m }) => m.lane === row.lane && m.eye === row.eye), y, unit));
+  marginLegend(box, [["result", "Result"], ...(known ? [RANGE_LEGEND] : []),
                      ...(earlier.length ? [["earlier", `Earlier results (${earlier.length})`]] : [])]);
-  // One or two can be anything, and they are never exactly the same. This does not go away if it is
-  // run again and is still low.
-  const lower = last.margins.map(m => [m, earlier.map(r => r.margins.find(same(m))).filter(Boolean).map(o => o.value)])
-    .filter(([m, values]) => values.length >= 3 && m.value < 0.85 * usual(values));
-  for (const [m, values] of lower) {
-    add(box, "p", { class: "lower" }, `⚠ ${marginName(m)} is clearly lower than before, ${marginText(m)} ${unit} when it is usually ${marginText({ unit, value: usual(values) })} ${unit}.`);
-  }
+  for (const note of lowerNotes(last, earlier, unit)) add(box, "p", { class: "lower" }, `⚠ ${note}`);
   add(box, "p", {}, `The USB4 spec does not tell what is enough. ${earlier.length ? "Compare to the earlier results, the cable or the other end can be different in those though." : "Results are kept, so the next ones can be compared to this."}`);
   const details = add(box, "details");
   add(details, "summary", {}, "Values");
   add(details, "div", { id: "margin-values" });
   table("margin-values", ["Receiver", "Margin", "Earlier"], last.margins.map(m => {
-    const values = earlier.map(r => r.margins.find(same(m))).filter(Boolean).map(o => o.value).sort((a, b) => a - b);
+    const values = earlier.map(r => r.margins.find(sameMargin(m))).filter(Boolean).map(o => o.value).sort((a, b) => a - b);
     return { cells: [marginName(m), `${m.exceeds ? "> " : ""}${+m.value.toFixed(3)} ${unit}`,
                      values.length ? `${marginText({ unit, value: values[0] })} – ${marginText({ unit, value: values.at(-1) })} ${unit}` : ""] };
   }), "");
+}
+
+// All the receivers of the link in the order they are on it.
+function linkReceivers(e) {
+  const end = (key, adapter) => {
+    const place = index.get(key);
+    if (!place || !adapter) return [];
+    const retimers = place.node.retimers.filter(r => r.adapter === adapter && !atOtherEnd(place, r)).map(r => r.index);
+    return [null, ...retimers.sort((a, b) => a - b)].flatMap(retimer => marginAction(place.host, place.node, adapter, retimer));
+  };
+  return [...end(e.from, e.node.parent_adapter),
+          ...end(e.to, e.other ? e.other.parent_adapter : upstream(e.node)).reverse()];
+}
+function wholeLinkAction(e) {
+  const receivers = linkReceivers(e);
+  if (receivers.length < 2) return [];
+  const trainer = receivers.find(r => r.retrain);
+  return [{
+    title: `Test link ${linkName(e)}`, ok: "Run", button: "Test whole link", margining: true, device: "", where: " Link",
+    text: "Measures how much margin each receiver of the link has, in the order they are on it. Time margining is not run if it would cause errors on the link.",
+    choice: { key: "test", label: "Test", value: "both", options: [["both", "Voltage and time"], ["voltage", "Voltage"], ["time", "Time"]] },
+    command: {}, form: trainer && trainingsForm, trainer,
+    receivers: receivers.map(r => ({ ...r, runs: [], since: null, failed: {} })),
+  }];
+}
+const linkTests = () => $("change-value").value === "both" ? ["voltage", "time"] : [$("change-value").value];
+async function showLink(action, receivers = action.receivers) {
+  let error = "";
+  try { await Promise.all(receivers.map(async r => { r.runs = await readMargins(r.command); })); } catch (err) { error = `Could not get the results: ${err.message}`; }
+  if (action === current) drawLink(error);
+}
+function drawLink(error = "") {
+  const box = $("change-margins");
+  box.replaceChildren();
+  if (error) { add(box, "p", {}, error); return; }
+  const tests = add(box, "div", { class: "tests" });
+  for (const test of linkTests()) drawLinkTest(add(tests, "div"), test, current.receivers);
+  add(box, "p", {}, "The USB4 spec does not tell what is enough. Different receivers do not measure exactly the same way, so compare each to its earlier results or to another similar link.");
+}
+function drawLinkTest(box, test, receivers) {
+  const name = test === "time" ? "Time" : "Voltage", rows = [], notes = [], values = [], bers = new Set(), speeds = new Set();
+  let top = 0, unit = null, trainings = 0, hasEarlier = false, hasRange = false;
+  for (const r of receivers) {
+    const [last, ...others] = r.runs.filter(run => run.test === test);
+    const trained = r.since === null ? [] : r.runs.filter(run => run.test === test && run.time > r.since);
+    const head = r.where;
+    if (r.failed[test]) notes.push(`${head}: ${r.failed[test]}`);
+    if (!last || r.failed[test]) {
+      rows.push({ head, note: r.failed[test] ? "could not be measured" : "not run yet", empty: true });
+      continue;
+    }
+    const many = trained.length > 1, earlier = many ? [] : earlierRuns(last, others);
+    const sides = many ? marginSides(trained) : lastSides(last, earlier);
+    const { speed, ber } = last.margins[0];
+    unit = last.margins[0].unit;
+    trainings = Math.max(trainings, many ? trained.length : 0);
+    hasEarlier ||= earlier.length > 0;
+    speeds.add(speed);
+    if (ber) bers.add(ber);
+    const own = marginRows(sides.map(s => s.m));
+    own.forEach((row, i) => rows.push({ ...row, sides: sides.filter(({ m }) => m.lane === row.lane && m.eye === row.eye),
+                                        ...(i ? {} : { head, note: [speed && `Gen ${speed}`, marginTime(last.time)].filter(Boolean).join(" · ") }) }));
+    hasRange ||= own[0].known > 0;
+    top = Math.max(top, own[0].known, ...sides.flatMap(s => [s.highest, ...s.found.map(f => f.m)]).map(m => m.value * (own[0].known ? 1 : 1.15)));
+    notes.push(...(many ? trainingNotes(trained, sides, unit) : lowerNotes(last, earlier, unit)).map(note => `${head}: ${note}`));
+    values.push(...sides.map(s => ({ cells: [head, marginName(s.m), `${marginRange(s.lowest, s.highest)} ${unit}`] })));
+  }
+  if (speeds.size > 1) notes.push("These were not measured at the same speed.");
+  add(box, "p", {}, [`${name} margins${trainings ? ` of ${trainings} trainings` : ""}`, ...(bers.size === 1 ? [berText([...bers][0])] : [])].join(" · "));
+  if (unit) {
+    const axes = marginAxes(box, rows, top, unit, test);
+    axes.eachRow((row, y) => drawSides(axes, row.sides, y, unit));
+    marginLegend(box, [...(trainings ? TRAINING_LEGEND : [["result", "Result"], ...(hasEarlier ? [["earlier", "Earlier results"]] : [])]),
+                       ...(hasRange ? [RANGE_LEGEND] : [])]);
+  } else if (!notes.length) add(box, "p", {}, "This has not been run yet.");
+  for (const note of notes) add(box, "p", { class: "lower" }, `⚠ ${note}`);
+  if (!values.length) return;
+  const details = add(box, "details");
+  add(details, "summary", {}, "Values");
+  add(details, "div", { id: `margin-values-${test}` });
+  table(`margin-values-${test}`, ["Receiver", "Side", "Margin"], values, "");
+}
+// Runs the tests on each receiver, and again after each training.
+async function runLink(count, show) {
+  const password = $("change-password").value, action = current, tests = linkTests();
+  const wait = ms => new Promise(done => setTimeout(done, ms));
+  const stop = $("change-cancel"), lists = [$("change-value"), $("trainings")].filter(Boolean);
+  lists.forEach(e => { e.disabled = true; });
+  await showLink(action);
+  for (const r of action.receivers) Object.assign(r, { since: r.runs.length ? r.runs[0].time : 0, failed: {} });
+  trainingsLeft = count + 1;  // The current one is measured first
+  stop.textContent = "Stop";
+  stop.disabled = false;
+  let ready = 0, measured = 0, problem = "", again = false;
+  // Returns false if it is not possible to continue.
+  const measure = async text => {
+    let first = ready > 0;  // The driver is still setting up the link. Retimers take longer.
+    for (const [i, r] of action.receivers.entries()) {
+      for (const test of tests) {
+        if (!trainingsLeft) return false;
+        if (r.failed[test]) continue;
+        show(`${text}${r.where}, ${test} (${i + 1} of ${action.receivers.length})…`);
+        let result;
+        for (let left = ready ? 4 : 1; left; left--) {
+          if (first) await wait(3000);
+          result = await measureMargins({ host: r.host, command: { ...r.command, test } }, password);
+          first = !result.done;
+          if (result.done || result.again) break;
+        }
+        first = false;
+        if (result.again) { again = true; problem = result.message; return false; }
+        if (result.done) measured++;
+        // Not all of them can be measured. If it worked before the training, there is something wrong.
+        else if (ready) { problem = `${r.where}: ${result.message}`; return false; }
+        else r.failed[test] = result.message.replace(/^Failed: /, "");
+      }
+      await showLink(action, [r]);
+    }
+    return true;
+  };
+  let good = await measure("");
+  if (good && !measured) { good = false; problem = "None of the receivers could be measured"; }
+  while (good && trainingsLeft > 1) {
+    const text = `Training ${ready + 1} of ${count}, `;
+    show(`${text}waiting for the link…`);
+    const result = await sendChange({ host: action.trainer.host, command: action.trainer.retrain }, password);
+    if (!result.done) { problem = result.message; break; }
+    ready++;
+    good = await measure(text);
+    if (good) trainingsLeft--;
+    else ready--;
+  }
+  const stopped = !trainingsLeft;
+  trainingsLeft = 0;
+  lists.forEach(e => { e.disabled = false; });
+  if (!again) await showLink(action);
+  const after = count && ready < count ? ` after ${ready} of ${count} trainings` : "";
+  return { again, done: !problem, margins: [], message: again ? problem : problem ? `${problem}${after && ` (${after.trim()})`}` : stopped ? `Stopped${after}` : "" };
 }
 
 // It is the same if the collector is restarted after an update and the agent is copied again.
@@ -1245,6 +1423,7 @@ const linkName = e => e.loop ? `${portName(e.node.parent, e.node.parent_adapter)
   (e.other ? `${e.to.split("/")[0]} ${portName(e.other.parent, e.other.parent_adapter)}` : e.node.id);
 const upstream = n => (n.ports.find(p => p.upstream) || {}).adapter;
 const linkActions = e => [
+  ...wholeLinkAction(e),
   ...marginAction(e.host, index.get(e.from).node, e.node.parent_adapter),
   ...(e.other ? marginAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter)
       : upstream(e.node) ? marginAction(e.host, e.node, upstream(e.node)) : []),
