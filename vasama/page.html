@@ -156,13 +156,37 @@ const usb4 = n => n.kind === "xdomain" ? "other host"
 const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
 
 // Layout: one column for each level, one row for each leaf.
-const W = 190, H = 72, COL = 320, ROW = 104, PAD = 14, HEAD = 44;
+const W = 190, H = 72, COL = 340, ROW = 104, PAD = 14, HEAD = 44;
 const index = new Map(), edges = [], tunnels = [];
 let width = 0, y = 16;
-const connected = new Set(lab.connections.filter(c => c.length === 2)
-                             .flatMap(c => c.map(e => `${e.host}/${e.node}`)));
+const between = lab.connections.filter(c => c.length === 2).map(ends => ends.map(e => {
+  const host = lab.hosts.find(h => h.name === e.host);
+  return { host, node: host.nodes.find(n => n.id === e.node), key: `${e.host}/${e.node}` };
+}));
+const connected = new Set(between.flat().map(e => e.key));
+const GAP = between.length ? 48 : 20;  // Links between the hosts need room for the text
 
-for (const host of lab.hosts) {
+// Connected hosts are next to each other. The other host is above if there is something else connected
+// below its port, so that the links do not cross.
+const hosts = [];
+function order(host) {
+  if (hosts.includes(host)) return;
+  hosts.push(host);
+  for (const ends of between) {
+    const end = ends.find(e => e.host === host), peer = ends.find(e => e.host !== host);
+    if (!end || !peer || hosts.includes(peer.host)) continue;
+    const others = host.nodes.filter(n => n.parent === end.node.parent && n !== end.node);
+    const below = others.some(n => n.parent_adapter > end.node.parent_adapter);
+    const above = others.some(n => n.parent_adapter < end.node.parent_adapter);
+    const count = hosts.length, at = hosts.indexOf(host);
+    order(peer.host);
+    if (below && !above) hosts.splice(at, 0, ...hosts.splice(count));
+  }
+}
+// Start from the ones that have most devices as their links are the hardest to follow.
+[...lab.hosts].sort((a, b) => b.nodes.length - a.nodes.length).forEach(order);
+
+for (const host of hosts) {
   const key = id => `${host.name}/${id}`;
   const shown = host.nodes.filter(n => !connected.has(key(n.id)));
   const top = y;
@@ -180,25 +204,20 @@ for (const host of lab.hosts) {
   shown.filter(n => !shown.some(p => p.id === n.parent)).forEach(n => place(n, 0));
   host.box = { x: 16, y: top, w: PAD * 2 + depth * COL + W, h: HEAD + row * ROW - (ROW - H) + PAD };
   width = Math.max(width, host.box.x + host.box.w);
-  y = top + host.box.h + 20;
+  y = top + host.box.h + GAP;
 
   shown.filter(n => index.has(key(n.parent))).forEach(n =>
     edges.push({ host, from: key(n.parent), to: key(n.id), node: n, tunnels: [] }));
   host.tunnels.forEach(t => tunnels.push({ ...t, host, kind_: kindOf(t), keys: t.route.map(key) }));
 }
 
-// Links between the hosts go around the right side.
-for (const ends of lab.connections.filter(c => c.length === 2)) {
-  const [a, b] = ends.map(e => {
-    const host = lab.hosts.find(h => h.name === e.host);
-    return { host, node: host.nodes.find(n => n.id === e.node), key: `${e.host}/${e.node}` };
-  });
-  edges.push({ host: a.host, from: `${a.host.name}/${a.node.parent}`, to: `${b.host.name}/${b.node.parent}`,
-               node: a.node, other: b.node, aliases: [a.key, b.key], tunnels: [] });
+for (const [a, b] of between) {
+  // Draw from top to bottom.
+  const [from, to] = hosts.indexOf(a.host) <= hosts.indexOf(b.host) ? [a, b] : [b, a];
+  edges.push({ host: from.host, from: `${from.host.name}/${from.node.parent}`,
+               to: `${to.host.name}/${to.node.parent}`, node: from.node, other: to.node,
+               aliases: [a.key, b.key], tunnels: [] });
 }
-const between = edges.filter(e => e.other);
-between.forEach((e, i) => { e.margin = width + 40 + i * 40; });
-if (between.length) width += 40 + between.length * 40 + 110;
 
 for (const t of tunnels) {
   t.edges = edges.filter(e => {
@@ -226,22 +245,51 @@ for (const e of edges) {
   }
 }
 // Turn at different places so that links of the same router do not overlap.
-for (const from of new Set(edges.map(e => e.from))) {
+const turns = new Map();  // Where the next link of the router can turn
+for (const [key, place] of index) {
+  const down = place.node.ports.filter(p => !p.upstream).map(p => p.adapter);
+  const last = Math.max(0, ...place.node.retimers.filter(r => down.includes(r.adapter) && !atOtherEnd(place, r))
+                                                 .map(r => r.index));
+  turns.set(key, place.x + W + Math.max(52, 14 * last + 10));  // Room for the retimers
+}
+function turn(...keys) {
+  const x = Math.max(...keys.map(k => turns.get(k)));
+  keys.forEach(k => turns.set(k, x + 12));
+  return x;
+}
+// Links between the hosts go between the columns, so they never go behind a router. They turn first
+// so that they do not cross the other links of the router.
+edges.filter(e => e.other).forEach((e, i) => {
+  if (index.get(e.from).x === index.get(e.to).x) e.mid = e.mid2 = turn(e.from, e.to);
+  else [e.mid, e.mid2] = [turn(e.from), turn(e.to)];
+  const box = index.get(e.from).host.box;
+  e.gap = box.y + box.h + GAP / 2 + (between.length > 1 ? (i % 3 - 1) * 12 : 0);
+});
+for (const from of index.keys()) {
   const group = edges.filter(e => e.from === from && !e.other).sort((a, b) => a.y1 - b.y1);
   group.forEach((e, i) => {
     const slot = e.y2 < e.y1 ? i : group.length - 1 - i;
-    e.mid = e.x1 + 52 + slot * 12;  // Room for 3 retimers
+    e.mid = turns.get(from) + slot * 12;
+  });
+}
+for (const e of edges) {
+  const points = e.other
+    ? [[e.x1, e.y1], [e.mid, e.y1], [e.mid, e.gap], [e.mid2, e.gap], [e.mid2, e.y2], [e.x2, e.y2]]
+    : [[e.x1, e.y1], [e.mid, e.y1], [e.mid, e.y2], [e.x2, e.y2]];
+  // Keep only the corners.
+  e.points = points.filter((p, i) => {
+    const a = points[i - 1], b = points[i + 1];
+    return !a || !b || !((a[0] === p[0] && p[0] === b[0]) || (a[1] === p[1] && p[1] === b[1]));
   });
 }
 // Moves the line sideways by d. The corners move too so that the lines stay parallel.
 function line(e, d = 0) {
-  if (e.other) {
-    const s = e.y2 > e.y1 ? 1 : -1;
-    return `M${e.x1} ${e.y1 + d}H${e.margin - d * s}V${e.y2 - d}H${e.x2}`;
-  }
-  const s = Math.sign(e.y2 - e.y1);
-  if (!s) return `M${e.x1} ${e.y1 + d}H${e.x2}`;
-  return `M${e.x1} ${e.y1 + d}H${e.mid - d * s}V${e.y2 + d}H${e.x2}`;
+  const sides = e.points.slice(1).map((p, i) =>
+    ({ dx: -Math.sign(p[1] - e.points[i][1]) * d, dy: Math.sign(p[0] - e.points[i][0]) * d }));
+  return "M" + e.points.map(([x, y], i) => {
+    const near = [sides[i - 1], sides[i]].filter(Boolean);
+    return `${x + near.reduce((sum, s) => sum + s.dx, 0)} ${y + near.reduce((sum, s) => sum + s.dy, 0)}`;
+  }).join("L");
 }
 
 const svg = add($("map"), "svg", { width: width + 10, height: y, viewBox: `0 0 ${width + 10} ${y}`,
@@ -294,7 +342,7 @@ function select(what, heading, rows, trace) {
   }
 }
 
-for (const h of lab.hosts) {
+for (const h of hosts) {
   add(svg, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
   add(svg, "text", { class: "host", x: h.box.x + PAD, y: h.box.y + 27 }, h.name);
   const offset = PAD + 12 + h.name.length * 9;
@@ -333,13 +381,28 @@ for (const e of edges) {
   // The last straight part before the other end has room for the text. If the link goes only a bit
   // down, the text must be above the first part too.
   const step = e.y2 - e.y1;
-  const at = e.other ? { x: e.margin + 10, y: (e.y1 + e.y2) / 2, anchor: "start" }
+  const at = e.other ? { x: Math.max(e.mid, e.mid2) + 12, y: e.gap + 4, anchor: "start" }
                      : { x: e.x2 - 6, y: (step > 0 && step < 26 ? e.y1 : e.y2) - 9, anchor: "end" };
   add(svg, "text", { class: "label", x: at.x, y: at.y, "text-anchor": at.anchor }, speed(e.node.link));
 }
 
+// Both hosts see all the retimers of the link between them. Show each only at the end it is closer to.
+function atOtherEnd(place, r) {
+  const key = `${place.host.name}/${place.node.id}`;
+  const e = edges.find(l => l.other && ((l.from === key && l.node.parent_adapter === r.adapter) ||
+                                       (l.to === key && l.other.parent_adapter === r.adapter)));
+  if (!e) return false;
+  const here = e.from === key && e.node.parent_adapter === r.adapter;
+  const peer = index.get(here ? e.to : e.from).node;
+  const adapter = (here ? e.other : e.node).parent_adapter;
+  const theirs = peer.retimers.filter(q => q.adapter === adapter).map(q => q.index);
+  const ours = place.node.retimers.filter(q => q.adapter === r.adapter).map(q => q.index);
+  const total = Math.max(...ours), same = total + 1 - r.index;
+  return total === Math.max(...theirs) && theirs.includes(same) && same < r.index;
+}
 function drawRetimers(place) {
   for (const r of place.node.retimers) {
+    if (atOtherEnd(place, r)) continue;
     const port = place.node.ports.find(p => p.adapter === r.adapter);
     // If the ports could not be read, it is the upstream one if nothing is connected behind it.
     const up = port ? port.upstream : place.node.parent !== null &&
