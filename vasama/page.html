@@ -756,6 +756,8 @@ function change(action) {
   $("change-cancel").textContent = "Cancel";
   $("change-login").hidden = false;
   $("change-choice").hidden = !action.choice;
+  // It is required, and the form cannot be sent if that is empty even when it is hidden.
+  $("change-value").disabled = !action.choice;
   if (action.choice) {
     $("change-what").textContent = action.choice.label;
     options("change-value", action.choice.options, action.choice.value);
