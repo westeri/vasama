@@ -96,9 +96,6 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .adapters .training { color: var(--busy); }
 .adapters .disabled, .adapters .none { color: var(--off); }
 .adapters .inactive { color: var(--bad); }
-.scroll { overflow-x: auto; }
-.history { max-height: 360px; overflow-y: auto; }
-.history th { position: sticky; top: 0; background: var(--surface); }
 .history .removed, .history .failed { color: var(--bad); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .actions:empty { display: none; }
@@ -118,11 +115,20 @@ button.main { background: var(--focus); border-color: var(--focus); color: var(-
 .key { flex: none; }
 .hostbox { cursor: pointer; outline: none; }
 .hostbox.selected .group, .hostbox:focus-visible .group { stroke: var(--focus); stroke-width: 2; }
-.log-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-.log-head h2 { margin: 0 auto 0 0; }
-.log-head input, .log-head select { font: inherit; color: var(--ink); background: var(--page);
-                                    border: 1px solid var(--link); border-radius: 6px; padding: 4px 8px; }
-.log { height: 420px; overflow: auto; overflow-anchor: none; font: 12px/1.5 ui-monospace, monospace; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: flex-end; min-height: 40px; gap: 8px; margin-bottom: 10px;
+              border-bottom: 1px solid var(--line); }
+.tabs { display: flex; gap: 4px; margin-right: auto; }
+.tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+               padding: 6px 10px 8px; color: var(--ink-2); margin-bottom: -1px; }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--focus); font-weight: 600; }
+.log-tools { display: flex; gap: 8px; padding-bottom: 8px; }
+.log-tools input, .log-tools select { font: inherit; color: var(--ink); background: var(--page);
+                                      border: 1px solid var(--link); border-radius: 6px; padding: 4px 8px; }
+.tabs [hidden], .log-tools[hidden], .log-tools [hidden], .pane[hidden] { display: none; }
+.pane { height: 440px; overflow: auto; position: relative; }
+.pane thead th { position: sticky; top: 0; background: var(--surface); }
+.log { overflow-anchor: none; font: 12px/1.5 ui-monospace, monospace; }
 .log div { white-space: pre-wrap; overflow-wrap: anywhere; }
 .log .near { background: var(--hover); outline: 1px solid var(--link); }
 .log .when { color: var(--ink-2); }
@@ -146,18 +152,25 @@ button.main { background: var(--focus); border-color: var(--focus); color: var(-
 <main>
   <div class="stack">
     <div class="card map" id="map"><div class="kinds" id="kinds"></div></div>
-    <div class="card" id="log-card" hidden>
-      <div class="log-head">
-        <h2 id="log-title"></h2>
-        <button type="button" id="log-latest" hidden>Go to the latest</button>
-        <select id="log-level" aria-label="Level"><option value="">All levels</option><option value="4">Warnings</option><option value="3">Errors</option></select>
-        <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
+    <div class="card panel">
+      <div class="panel-head">
+        <div class="tabs" id="tabs" role="tablist" aria-label="More information">
+          <button type="button" role="tab" id="tab-tunnels" aria-controls="tunnels">Tunnels</button>
+          <button type="button" role="tab" id="tab-links" aria-controls="links">Links</button>
+          <button type="button" role="tab" id="tab-history" aria-controls="history" hidden>History</button>
+          <button type="button" role="tab" id="tab-log" aria-controls="log" hidden>Kernel log</button>
+        </div>
+        <div class="log-tools" id="log-tools" hidden>
+          <button type="button" id="log-latest" hidden>Go to the latest</button>
+          <select id="log-level" aria-label="Level"><option value="">All levels</option><option value="4">Warnings</option><option value="3">Errors</option></select>
+          <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
+        </div>
       </div>
-      <div class="log" id="log" tabindex="0"></div>
+      <div class="pane" id="tunnels" role="tabpanel" aria-labelledby="tab-tunnels" tabindex="0" hidden></div>
+      <div class="pane" id="links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" hidden></div>
+      <div class="pane history" id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
+      <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
     </div>
-    <div class="card"><h2>Tunnels</h2><div class="scroll" id="tunnels"></div></div>
-    <div class="card"><h2>Links</h2><div class="scroll" id="links"></div></div>
-    <div class="card" id="history-card" hidden><h2>History</h2><div class="scroll history" id="history" tabindex="0"></div></div>
   </div>
   <div class="card" id="details" aria-live="polite"></div>
 </main>
@@ -383,13 +396,30 @@ function interactive(e, name, tip, select) {
 
 const live = lab.sequence !== undefined;
 const hasLog = live || (lab.log && lab.log.length > 0);
-let logHosts = [];
+let logHosts = [], logTime = null;  // Where to open the log
+let tab = null;
+function openTab(name) {
+  if (tab === name) return;
+  if (tab === "log") logTime = logPlace();
+  tab = name;
+  for (const button of $("tabs").children) {
+    const selected = button.id === `tab-${name}`;
+    button.setAttribute("aria-selected", selected);
+    button.tabIndex = selected ? 0 : -1;
+    $(button.getAttribute("aria-controls")).hidden = !selected;
+  }
+  $("log-tools").hidden = name !== "log";
+  if (name === "log") showLog(logTime);
+  try { sessionStorage.setItem("tab", name); } catch { }
+}
 function logOf(names, time = null) {
   if (!hasLog) return;
+  $("tab-log").textContent = names.length ? `Kernel log of ${names.join(" and ")}` : "Kernel log";
   // Selecting something else in the same host does not move the log.
   if (time === null && names.join() === logHosts.join()) return;
   logHosts = names;
-  showLog(time);
+  logTime = time;
+  if (tab === "log") showLog(time);
 }
 
 const parts = new Map();  // What to mark when something is selected
@@ -738,10 +768,10 @@ table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
 function showEvent(e) {
   $("log-text").value = $("log-level").value = "";
   selectHost(e.host, e.time);
-  $("log-card").scrollIntoView({ block: "nearest" });
+  openTab("log");
 }
 if (lab.history) {
-  $("history-card").hidden = false;
+  $("tab-history").hidden = false;
   if (!lab.history.length) add($("history"), "span", { class: "summary" }, "Nothing has changed yet");
   else {
     const t = add($("history"), "table");
@@ -827,12 +857,21 @@ function logLines(messages) {
 }
 const atEnd = () => !hasNewer && logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 30;
 const older = m => ({ before: m.time, before_id: m.id }), newer = m => ({ newer: m.time, newer_id: m.id });
+// Returns time of what is shown now, null if it is the end.
+function logPlace() {
+  if (atEnd()) return null;
+  const row = [...logBox.children].find(r => r.offsetTop >= logBox.scrollTop + logBox.clientHeight / 2);
+  return row && row.message ? row.message.time : null;
+}
 // Shows the end of the log, or what happened around the given time.
 async function showLog(time = null) {
   const mine = ++asked;
-  $("log-card").hidden = !logHosts.length;
-  if (!logHosts.length) return;
-  $("log-title").textContent = `Kernel log of ${logHosts.join(" and ")}`;
+  if (!logHosts.length) {
+    $("log-latest").hidden = true;
+    logBox.replaceChildren();
+    add(logBox, "span", { class: "summary" }, "Select a host, or a link between two of them.");
+    return;
+  }
   try {
     const [before, after] = time === null ? [await findLog(), null]
       : await Promise.all([findLog({ before: time, before_id: 0 }), findLog({ newer: time, newer_id: 0 })]);
@@ -846,7 +885,7 @@ async function showLog(time = null) {
     const near = after && logBox.children[before.messages.length];
     if (near) {
       near.classList.add("near");
-      logBox.scrollTop = near.offsetTop - logBox.offsetTop - logBox.clientHeight / 2;
+      logBox.scrollTop = near.offsetTop - logBox.clientHeight / 2;
     } else logBox.scrollTop = logBox.scrollHeight;
     $("log-latest").hidden = atEnd();
   } catch {
@@ -881,7 +920,7 @@ async function extendLog() {
 async function followLog() {
   for (;;) {
     await new Promise(done => setTimeout(done, 2000));
-    if (!logHosts.length || hasNewer || loading || document.hidden) continue;
+    if (tab !== "log" || !logHosts.length || hasNewer || loading || document.hidden) continue;
     const mine = asked;
     try {
       const found = await findLog({ after: lastId });
@@ -899,22 +938,17 @@ async function followLog() {
   }
 }
 if (hasLog) {
+  $("tab-log").hidden = false;
   let typing;
-  // Keep the place if it is not at the end.
-  const place = () => {
-    if (atEnd()) return null;
-    const row = [...logBox.children].find(r => r.offsetTop - logBox.offsetTop >= logBox.scrollTop + logBox.clientHeight / 2);
-    return row && row.message ? row.message.time : null;
-  };
   $("log-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => showLog(), 250); });
-  $("log-level").addEventListener("change", () => showLog(live ? place() : null));
+  $("log-level").addEventListener("change", () => showLog(live ? logPlace() : null));
   $("log-latest").addEventListener("click", () => showLog());
-  logBox.addEventListener("scroll", extendLog);
+  logBox.addEventListener("scroll", () => { if (tab === "log") extendLog(); });
   if (live) {
     // The page is loaded again when something changes.
     addEventListener("pagehide", () => {
       try {
-        sessionStorage.setItem("log", JSON.stringify({ hosts: logHosts, level: $("log-level").value, text: $("log-text").value, time: place() }));
+        sessionStorage.setItem("log", JSON.stringify({ hosts: logHosts, level: $("log-level").value, text: $("log-text").value, time: tab === "log" ? logPlace() : logTime }));
       } catch { }
     });
     try {
@@ -928,6 +962,25 @@ if (hasLog) {
     } catch { }
     followLog();
   }
+}
+
+const tabs = [...$("tabs").children].filter(b => !b.hidden);
+for (const button of tabs) {
+  button.addEventListener("click", () => openTab(button.getAttribute("aria-controls")));
+}
+$("tabs").addEventListener("keydown", ev => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+  if (!step) return;
+  const next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+  next.focus();
+  next.click();
+});
+$("tab-tunnels").textContent = `Tunnels (${tunnels.length})`;
+$("tab-links").textContent = `Links (${edges.length})`;
+{
+  let saved = null;
+  try { saved = sessionStorage.getItem("tab"); } catch { }
+  openTab(tabs.some(b => b.id === `tab-${saved}`) ? saved : "tunnels");
 }
 
 // The collector answers when there is something new.
