@@ -18,7 +18,7 @@ def trace_start(raw, entries):
 def log_lines(messages, start):
     """Returns the messages in the format of dmesg -r with the clock of the trace.
 
-    The clock of the kernel log does not run when the system is suspended.
+    The clock of the kernel log may not run when the system is suspended.
     """
     lines = []
     for m in messages:

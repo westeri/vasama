@@ -263,6 +263,29 @@ class KernelLog(unittest.TestCase):
                             "sched_clk   : 9.0\ncpu_clk    : 2800.5\n")
             self.assertEqual(kernellog.clock_offset(path), 1.8)
 
+    def test_clock_after_sleep(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path, boot = pathlib.Path(directory) / "kmsg", pathlib.Path(directory) / "boot"
+            boot.write_text("x")
+            path.write_text("")
+            log = kernellog.KernelLog(path=path, boot_id=boot)
+            self.addCleanup(os.close, log.fd)
+
+            def read(real, monotonic, slept, offset, timestamp):
+                record = b"4,1,%d,-;x" % (timestamp * 1e6)
+                with (unittest.mock.patch.object(kernellog, "clock_offset", return_value=offset),
+                      unittest.mock.patch.object(kernellog.os, "read", side_effect=[record, BlockingIOError]),
+                      unittest.mock.patch.multiple(
+                          kernellog.time, time=lambda: real, monotonic=lambda: monotonic,
+                          clock_gettime=lambda clock: monotonic + slept)):
+                    return log.read()[0]["time"]
+
+            self.assertEqual(read(1000, 100, 0, 2, 102), 1000)
+            # The host slept 20 s, and the clock of the log was running.
+            self.assertEqual(read(1021, 101, 20, 22, 123), 1021)
+            # Or it was not.
+            self.assertEqual(read(1042, 102, 40, 22, 124), 1042)
+
     def test_state(self):
         state = types.SimpleNamespace(boot_time=100, dmesg=lambda: [
             types.SimpleNamespace(timestamp=1.25, level=None, text="x")])

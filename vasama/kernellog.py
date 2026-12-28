@@ -14,6 +14,7 @@ CRASHES = "/sys/fs/pstore"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 CLOCKS = "/sys/kernel/debug/sched/debug"
 CLOCK_INTERVAL = 60
+SLEPT = 0.1  # More than the time between reading two clocks
 MAX_TEXT = 2000
 WARNING = 4
 
@@ -72,6 +73,7 @@ class KernelLog:
         self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         self.offset = 0
         self.offset_until = 0
+        self.slept = 0
 
     def fileno(self):
         return self.fd
@@ -79,10 +81,12 @@ class KernelLog:
     def read(self, count=500):
         """Returns messages that are there now but does not read more than count of them."""
         messages = []
-        # The clock of the log does not run during sleep. This is right for the new ones.
+        # The monotonic clock stops during sleep but the one of the log may not, it depends on the
+        # system and the sleep state. This is right for the new messages.
         now = time.monotonic()
-        if now >= self.offset_until:
-            self.offset, self.offset_until = clock_offset(), now + CLOCK_INTERVAL
+        slept = time.clock_gettime(time.CLOCK_BOOTTIME) - now
+        if now >= self.offset_until or slept - self.slept > SLEPT:
+            self.offset, self.offset_until, self.slept = clock_offset(), now + CLOCK_INTERVAL, slept
         boot_time = time.time() - now - self.offset
         for _ in range(count):
             try:
