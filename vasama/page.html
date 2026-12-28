@@ -3134,6 +3134,8 @@ const showSaved = restoreRegisters();
 const TRACE_ROWS = 300, TRACE_NEAR = 400;
 const SAME_TRACE = 5;  // Seconds, the hosts are stopped at the same time
 let tracePackets = [], traceShown = [], traceRows = 0, traceAsked = 0, traceNote = "";
+// Places in tracePackets: the one that was selected last, and the ones that are open.
+let tracePicked = null, traceOpen = new Set();
 const traceBox = $("trace");
 async function traceRequest(query) {
   const response = await fetch(`/api/trace?${query}`);
@@ -3172,7 +3174,7 @@ function traceControls(times) {
   for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-save"]) $(id).hidden = !times;
   if (!live) $("trace-save").hidden = true;
 }
-async function showTrace(id = traceId, { rows = TRACE_ROWS, top = 0 } = {}) {
+async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
   const mine = ++traceAsked;
   traceControls(false);
   if (!traceHosts.length) {
@@ -3190,10 +3192,15 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = 0 } = {}) {
     traceGroup = groups.find(g => g.some(t => t.id === id)) || groups[0];
     const found = await Promise.all(traceGroup.map(t => traceFind(t.id)));
     if (mine !== traceAsked) return;
+    // The packets are the same if this is.
+    const key = traceGroup.map(t => `${t.host} ${t.id}`).join();
+    if (traceKey !== null && traceKey !== key) forgetPackets();
+    traceKey = key;
     traceId = traceGroup[0].id;
     options("trace-time", groups.map(g => [g[0].id, `${regClock(g[0].time)}, ${count(g.reduce((n, t) => n + t.packets, 0), "packet")}`]), traceId);
     tracePackets = found.flatMap(t => t.entries.map(e => ({ ...e, host: t.host, decoded: t.registers })));
     tracePackets.sort((a, b) => a.time - b.time);
+    tracePackets.forEach((e, i) => { e.index = i; });
     const routers = [...new Set(tracePackets.map(routerOf))].sort();
     const old = $("trace-router").value;
     options("trace-router", [["", "All routers"], ...routers.map(k => [k, k])], routers.includes(old) ? old : "");
@@ -3201,10 +3208,45 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = 0 } = {}) {
     const lost = found.filter(t => t.lost).map(t => `${t.lost} oldest packets of ${t.host} did not fit`);
     traceNotes = [traceNote, running ? "Tracing now, this is the previous one" : "", ...lost].filter(Boolean).join(" · ");
     drawTrace(rows);
-    traceBox.scrollTop = top;
+    if (top !== null) traceBox.scrollTop = top;
+    else if (tracePicked !== null) goToPacket(tracePicked);
+    else traceBox.scrollTop = 0;
   } catch (err) {
     if (mine === traceAsked) traceStatus(`Could not get the trace: ${err.message}`);
   }
+}
+let traceKey = null;
+function forgetPackets() {
+  tracePicked = null;
+  traceOpen.clear();
+}
+const traceLines = () => [...traceBox.querySelectorAll("tr.packet")];
+function pickPacket(index) {
+  tracePicked = index;
+  const at = traceShown.findIndex(e => e.index === index);
+  traceLines().forEach((tr, i) => tr.classList.toggle("near", i === at));
+}
+// Scrolls to the packet, or to the one before it if it is not shown now. Top is where to put it in
+// the window, by default it goes to the middle.
+function goToPacket(index, top = null) {
+  let at = traceShown.findLastIndex(e => e.index <= index);
+  if (at < 0) at = 0;
+  if (!traceShown.length) return null;
+  if (at >= traceRows) extendTrace(at + TRACE_ROWS - traceRows);
+  const row = traceLines()[at], { height } = row.getBoundingClientRect(), room = traceBox.clientHeight;
+  if (top === null || top < 0 || top > room - height) top = (room - height) / 2;
+  traceBox.scrollTop += row.getBoundingClientRect().top - traceBox.getBoundingClientRect().top - top;
+  return row;
+}
+// Something else is shown of the same packets. What was looked at stays in the same place.
+function filterTrace() {
+  const box = traceBox.getBoundingClientRect().top, lines = traceLines(), top = tr => tr.getBoundingClientRect().top - box;
+  const at = tracePicked !== null ? traceShown.findIndex(e => e.index === tracePicked)
+    : traceBox.scrollTop > 0 ? lines.findIndex(tr => top(tr) >= 0) : -1;
+  const index = tracePicked !== null ? tracePicked : at < 0 ? null : traceShown[at].index, place = lines[at] ? top(lines[at]) : null;
+  drawTrace();
+  if (index === null) traceBox.scrollTop = 0;
+  else goToPacket(index, place);
 }
 // Shows the packets around the problem.
 async function traceAt(f) {
@@ -3216,10 +3258,8 @@ async function traceAt(f) {
   // The oldest ones may not be there.
   const at = traceShown.findIndex(e => e.time >= f.time - 3e-6);
   if (at < 0) return;
-  if (at >= traceRows) extendTrace(at + TRACE_ROWS - traceRows);
-  const row = traceBox.querySelectorAll("tr.packet")[at];
-  row.classList.add("near");
-  row.scrollIntoView({ block: "center" });
+  const { index } = traceShown[at], row = goToPacket(index);
+  pickPacket(index);
   row.focus({ preventScroll: true });
 }
 let traceNotes = "";
@@ -3267,7 +3307,9 @@ function extendTrace(count = TRACE_ROWS) {
     const event = eventOf(e);
     add(tr, "td", {}, event ? event : e.registers.slice(0, 2).map(([, i]) => `0x${hex(e.decoded[i].value, 8)}`).join(" ") +
                       (e.registers.length > 2 ? ` … ${e.registers.length} in total` : ""));
-    const toggle = () => openPacket(tr, e);
+    if (e.index === tracePicked) tr.classList.add("near");
+    if (traceOpen.has(e.index)) openPacket(tr, e);
+    const toggle = () => { pickPacket(e.index); openPacket(tr, e); };
     tr.addEventListener("click", () => { if (!String(getSelection())) toggle(); });
     tr.addEventListener("keydown", ev => { if (ev.key === "Enter") toggle(); });
   }
@@ -3304,7 +3346,8 @@ function packetNote(e, pair) {
 function openPacket(tr, e) {
   const open = tr.classList.toggle("open");
   tr.setAttribute("aria-expanded", open);
-  if (!open) { tr.nextSibling.remove(); return; }
+  if (!open) { traceOpen.delete(e.index); tr.nextSibling.remove(); return; }
+  traceOpen.add(e.index);
   const row = document.createElement("tr");
   tr.after(row);
   const box = add(row, "td", { class: "contents", colspan: tr.children.length });
@@ -3360,10 +3403,10 @@ async function runTrace() {
 if (hasTrace) {
   $("tab-trace").hidden = false;
   $("trace-time").addEventListener("change", () => showTrace(+$("trace-time").value));
-  $("trace-router").addEventListener("change", () => drawTrace());
-  $("trace-type").addEventListener("change", () => drawTrace());
+  $("trace-router").addEventListener("change", filterTrace);
+  $("trace-type").addEventListener("change", filterTrace);
   let typing;
-  $("trace-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => drawTrace(), 200); });
+  $("trace-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(filterTrace, 200); });
   $("trace-run").addEventListener("click", runTrace);
   // There is one file for each host.
   $("trace-save").addEventListener("click", () => {
@@ -3376,7 +3419,8 @@ if (hasTrace) {
     addEventListener("pagehide", () => {
       try {
         sessionStorage.setItem("trace", JSON.stringify({ hosts: traceHosts, id: traceId, type: $("trace-type").value,
-          text: $("trace-text").value, router: $("trace-router").value, rows: traceRows, top: traceBox.scrollTop }));
+          text: $("trace-text").value, router: $("trace-router").value, rows: traceRows, top: traceBox.scrollTop,
+          key: traceKey, picked: tracePicked, open: [...traceOpen] }));
       } catch { }
     });
   }
@@ -3388,6 +3432,11 @@ function restoreTrace() {
     if (saved.hosts.join() !== traceHosts.join()) return;
     $("trace-type").value = saved.type;
     $("trace-text").value = saved.text;
+    if (saved.key) {
+      traceKey = saved.key;
+      tracePicked = saved.picked;
+      traceOpen = new Set(saved.open);
+    }
     // Show the new one if it was just stopped.
     if (sessionStorage.getItem("tab") !== "trace") { traceId = saved.id; return; }
     options("trace-router", [[saved.router, saved.router]], saved.router);
