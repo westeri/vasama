@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, compare, database, history, image, kernellog, lab, page, registers,
+from . import (certificates, changes, checks, compare, database, history, image, kernellog, lab, page, registers,
                states, streams, traces)
 
 MAX_STATE = 4 << 20
@@ -37,6 +37,7 @@ PENDING_TIMEOUT = 600
 OFFLINE = 75  # Agents send something at least every 30 s
 LONG_POLL = 25
 SHOWN_EVENTS = 200
+MAX_CHECKED = 200
 
 MAX_CHANGE = 4096
 MAX_REGISTERS = 20000
@@ -134,6 +135,9 @@ class Collector:
         self.changeable = set()  # Agents that allow changes
         self.writable = set()  # Agents that allow writing registers
         self.requests = {}
+        self.checking = threading.Lock()
+        self.checked = {}  # What was found from each state and trace
+        self.problems = {}  # What is shown now
         self.modified = None
         # Not to be confused with the one before restart.
         self.instance = secrets.token_hex(4)
@@ -261,6 +265,56 @@ class Collector:
         # One is enough for each.
         if topology is not None and not self.database.has_state(topology):
             self.database.add_state(time.time() - age, name, topology, "change", contents)
+            self.update_problems(name)
+
+    def find_problems(self, name, when):
+        """Checks how the host was at the given time. Needs the checking lock.
+
+        The state has the trace only if it was asked for. Use the last one there is, but only if it
+        is from the same boot.
+        """
+        state = self.database.state_at(name, when)
+        if state is None:
+            return {**checks.nothing(name, "state of the host was not saved"), "trace": None}
+        booted = self.database.boot_time(name, when)
+        trace = self.database.trace_at(name, booted, when)
+        # The same devices can be there after a boot.
+        is_old = state["time"] < booted
+        key = name, state["id"], is_old, trace
+        if key not in self.checked:
+            try:
+                contents = self.database.find_state(state["id"])[2]
+                if not is_old and checks.has_trace(contents) and (not trace or trace[1] < state["time"]):
+                    trace = found = None
+                else:
+                    found = self.trace_contents(trace[0]) if trace else (b"", None)
+                result = checks.from_contents(name, contents, found)
+            except Exception as err:  # It can have anything and the page must still work
+                result = checks.nothing(name, f"{err or type(err).__name__}"[:200])
+            while len(self.checked) >= MAX_CHECKED:
+                del self.checked[next(iter(self.checked))]
+            self.checked[key] = {**result, "trace": trace and trace[0]}
+        return self.checked[key]
+
+    def trace_contents(self, number):
+        """Returns the raw trace, and time of the last packet."""
+        entries = self.database.find_trace(number)["entries"]
+        return self.database.find_raw_trace(number)[2], entries[-1]["time"] if entries else None
+
+    def current_problems(self, names):
+        with self.checking:
+            self.problems = {n: self.find_problems(n, time.time()) for n in names}
+            return list(self.problems.values())
+
+    def update_problems(self, name):
+        """The page is loaded again only if there is something new to show."""
+        with self.checking:
+            before = self.problems.get(name)
+            is_changed = before is not None and self.find_problems(name, time.time()) != before
+        if is_changed:
+            with self.changed:
+                self.version += 1
+                self.changed.notify_all()
 
     def set_version(self, agent, version):
         with self.changed:
@@ -597,7 +651,8 @@ class Collector:
             sequence = self.sequence()
             events = self.database.events(SHOWN_EVENTS)
         hosts.sort(key=lambda h: h["name"])
-        return {**lab.combine(hosts), "sequence": sequence, "history": events,
+        return {**lab.combine(hosts), "checks": self.current_problems([h["name"] for h in hosts]),
+                "sequence": sequence, "history": events,
                 "saved_since": self.database.first_topology()}
 
     def past_lab(self, when):
@@ -608,7 +663,9 @@ class Collector:
             hosts.append({**host, "name": name, "online": offline is None,
                           "last_seen": int(offline or 0),
                           "state": self.database.state_at(name, when)})
-        return {**lab.combine(hosts), "sequence": self.sequence(), "past": when,
+        with self.checking:
+            found = [self.find_problems(h["name"], when) for h in hosts]
+        return {**lab.combine(hosts), "checks": found, "sequence": self.sequence(), "past": when,
                 "history": self.database.events_around(when, SHOWN_EVENTS),
                 "saved_since": self.database.first_topology()}
 

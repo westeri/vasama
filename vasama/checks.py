@@ -6,6 +6,7 @@ any if everything works. If it cannot be run it raises Skipped with the reason. 
 and the control packets are used because messages of the driver can change any time.
 """
 
+import json
 import re
 
 SEVERITIES = ("error", "warning", "note")
@@ -361,7 +362,34 @@ def lost_entries(state):
     return int(counts[2]) - int(counts[1]) if counts else 0
 
 
-def from_state(name, state):
+def nothing(name, reason):
+    """Returns the same as from_state() when there is nothing to check."""
+    return {"host": name, "findings": [], "skipped": [{"check": "Everything", "reason": reason}]}
+
+
+def has_trace(contents):
+    return bool(json.loads(contents).get("trace"))
+
+
+def from_contents(name, contents, trace=None):
+    """Same as from_state() but from contents of a saved state.
+
+    The trace is used instead of the one in the state. It has the raw contents, and time of the last
+    packet because it can use another clock. If it is empty there is no trace.
+    """
+    try:
+        import tbtools
+    except ImportError:
+        return nothing(name, "the collector needs the Python module of tbtools for this")
+    if trace is not None:
+        raw, last = trace
+        contents = json.dumps({**json.loads(contents), "trace": raw.decode().splitlines() if raw else None})
+    else:
+        contents, last = contents.decode(), None
+    return from_state(name, tbtools.State.parse(contents), last)
+
+
+def from_state(name, state, last=None):
     """Returns what was found, and what could not be checked."""
     data = Input(state)
     findings, skipped = [], []
@@ -374,10 +402,12 @@ def from_state(name, state):
         except (OSError, Skipped) as err:
             skipped.append({"check": title, "reason": str(err)})
 
-    boot_time = state.boot_time or 0
+    start = state.boot_time or 0
+    if last is not None and data.entries:
+        start = last - data.entries[-1].timestamp
     for f in findings:
         f["host"] = name
         f["node"] = f"{f['domain']}-{f['route']:x}"
-        f["time"] = None if f["timestamp"] is None else round(boot_time + f["timestamp"], 6)
+        f["time"] = None if f["timestamp"] is None else round(start + f["timestamp"], 6)
     findings.sort(key=lambda f: (f["timestamp"] or 0, SEVERITIES.index(f["severity"])))
     return {"host": name, "findings": findings, "skipped": skipped}

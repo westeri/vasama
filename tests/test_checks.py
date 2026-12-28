@@ -2,12 +2,15 @@
 """Tests of the checks with made up registers and packets."""
 
 import json
+import time
 import unittest
 
 import tbtools
 
-from tests.test_topology import device
 from vasama import checks
+
+from . import test_network
+from .test_topology import device
 
 BE = 1 << 8
 TCM = 1 << 9
@@ -147,6 +150,17 @@ WAKE_ON_DISCONNECT = DISCONNECTED = 1 << 17
 WAKE_ON_USB4 = 1 << 18
 
 
+HOST_ROUTER = device(
+    "0-0", "device", 0,
+    registers=[register(ROUTER_CS_5, ROUTER_CS_5, 0, 0), register(ROUTER_CS_6, ROUTER_CS_6, 0, 0)],
+    adapters=[{"adapter": 3, "registers": [
+        register(2, 2, 0, 1), register(LANE_ADP_CS_1, 1, 1, 0), register(PORT_CS_1, 1, 6, 0),
+        register(PORT_CS_18, 0x12, 6, 0), register(PORT_CS_19, 0x13, 6, 0),
+    ]}],
+)
+
+
+@unittest.skipUnless(hasattr(tbtools.State, "port_operations"), "tbtools is too old")
 class Trace(unittest.TestCase):
     """Host router that has a device router behind lane adapter 3."""
 
@@ -185,14 +199,7 @@ class Trace(unittest.TestCase):
             self.ms += 100
 
     def check(self):
-        report = check([device(
-            "0-0", "device", 0,
-            registers=[register(ROUTER_CS_5, ROUTER_CS_5, 0, 0), register(ROUTER_CS_6, ROUTER_CS_6, 0, 0)],
-            adapters=[{"adapter": 3, "registers": [
-                register(2, 2, 0, 1), register(LANE_ADP_CS_1, 1, 1, 0), register(PORT_CS_1, 1, 6, 0),
-                register(PORT_CS_18, 0x12, 6, 0), register(PORT_CS_19, 0x13, 6, 0),
-            ]}],
-        )], trace=self.lines)
+        report = check([HOST_ROUTER], trace=self.lines)
         self.assertEqual(report["skipped"], [])
         return report["findings"]
 
@@ -293,6 +300,128 @@ class Trace(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         # The rest only need the registers.
         self.assertEqual([s["reason"] for s in report["skipped"]], ["no trace"] * 2)
+
+
+@unittest.skipUnless(hasattr(tbtools.State, "port_operations"), "tbtools is too old")
+class Live(test_network.Network):
+    """The collector checks what it has saved."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        self.database = self.server.collector.database
+
+    def send_state(self, **values):
+        contents = {"format": 1, "tbtools": "0.8.0", "kernel": "7.4.0", "time": 1, "boot_time": 1000,
+                    "errors": [], "devices": [HOST_ROUTER], **values}
+        self.assertEqual(self.client.post("/agent/full-state", json.dumps(contents).encode()), 204)
+
+    def add_trace(self, when):
+        """Adds a trace where the port operation starts ten seconds before the end."""
+        trace = Trace()
+        trace.setUp()
+        trace.operation(b"GNSS", 500)
+        trace.ms = 10_000
+        trace.device()
+        return self.database.add_trace(when, "lab2", {
+            "entries": [{"time": when - 1}], "raw": "\n".join(trace.lines)})
+
+    def checks(self, when=None):
+        shown = json.loads(self.get("/api/lab" if when is None else f"/api/lab?time={when:.1f}")[1])
+        self.sequence = shown["sequence"]
+        (found,) = shown["checks"]
+        return found
+
+    def is_changed(self):
+        collector = self.server.collector
+        return collector.sequence() != self.sequence
+
+    def boot(self, name, when):
+        self.database.add_log("lab2", name, [
+            {"seq": 0, "time": when + 5, "timestamp": 5, "level": 6, "text": "hello"}])
+
+    def test_checks(self):
+        self.send(self.client, test_network.host())
+        found = self.checks()
+        self.assertEqual((found["findings"], found["trace"]), ([], None))
+        self.assertEqual(found["skipped"], [
+            {"check": "Everything", "reason": "state of the host was not saved"}])
+
+        self.send_state()
+        self.assertTrue(self.is_changed())
+        found = self.checks()
+        self.assertEqual([s["reason"] for s in found["skipped"]], ["no trace"] * 2)
+
+        # The topology did not change so this is not saved.
+        self.send_state()
+        self.assertFalse(self.is_changed())
+        # Nothing new was found.
+        self.send(self.client, test_network.host(nodes=[]))
+        self.checks()
+        self.send_state()
+        self.checks()
+        self.server.collector.update_problems("lab2")
+        self.assertFalse(self.is_changed())
+
+        now = time.time()
+        number = self.add_trace(now)
+        found = self.checks()
+        (f,) = found["findings"]
+        self.assertEqual((f["host"], f["severity"], f["retimer"]), ("lab2", "error", 1))
+        self.assertAlmostEqual(f["time"], now - 11, places=3)
+        self.assertEqual((found["trace"], found["skipped"]), (number, []))
+        self.assertEqual(self.checks(now + 1)["findings"], [f])
+        # The one that is saved without a trace does not hide it.
+        topology = self.database.last_topology("lab2")[0]
+        contents = json.dumps({"format": 1, "tbtools": "0.8.0", "kernel": "7.4.0", "time": 1,
+                               "errors": [], "devices": [HOST_ROUTER]}).encode()
+        self.database.add_state(time.time() + 1, "lab2", topology, "saved", contents)
+        self.assertEqual(self.checks()["trace"], number)
+
+    def test_boot(self):
+        now = time.time()
+        self.send(self.client, test_network.host())
+        self.send_state()
+        self.boot("a", now - 100)
+        self.add_trace(now - 50)
+        self.assertEqual(len(self.checks()["findings"]), 1)
+        # This is from the previous one.
+        self.boot("b", now - 20)
+        self.assertEqual(self.checks()["findings"], [])
+        self.add_trace(now - 10)
+        self.assertEqual(len(self.checks()["findings"]), 1)
+
+    def test_trace_in_state(self):
+        trace = Trace()
+        trace.setUp()
+        trace.operation(b"GNSS", 500)
+        self.send(self.client, test_network.host())
+        self.send_state(trace=trace.lines)
+        found = self.checks()
+        self.assertEqual((found["findings"][0]["time"], found["trace"]), (1000, None))
+        # The last one is used.
+        self.add_trace(time.time() - 60)
+        self.assertEqual(self.checks()["trace"], None)
+        number = self.add_trace(time.time())
+        self.assertEqual(self.checks()["trace"], number)
+        self.boot("a", time.time())
+        found = self.checks()
+        self.assertEqual(found["findings"], [])
+        self.assertEqual([s["reason"] for s in found["skipped"]], ["no trace"] * 2)
+
+    def test_invalid_state(self):
+        self.send(self.client, test_network.host())
+        self.assertEqual(self.client.post("/agent/full-state", b'{"format": 1, "devices": []}'), 204)
+        found = self.checks()
+        self.assertEqual(found["findings"], [])
+        self.assertEqual(found["skipped"][0]["check"], "Everything")
+
+
+# These are run already.
+for _name in dir(test_network.Network):
+    if _name.startswith("test_") and _name not in vars(Live):
+        setattr(Live, _name, None)
 
 
 if __name__ == "__main__":

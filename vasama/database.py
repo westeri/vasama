@@ -436,6 +436,13 @@ class Database:
                 (host, SHOWN_TRACES)).fetchall()
         return [dict(zip(("id", "time", "packets"), row)) for row in rows]
 
+    def trace_at(self, host, since, until):
+        """Returns ID and time of the last trace between the times, None if there is nothing."""
+        with self.lock:
+            return self.connection.execute(
+                "SELECT id, time FROM traces WHERE host = ? AND time BETWEEN ? AND ? "
+                "ORDER BY time DESC, id DESC LIMIT 1", (host, since, until)).fetchone()
+
     def find_trace(self, number):
         """Returns None if it is not there any more."""
         with self.lock:
@@ -469,6 +476,14 @@ class Database:
                 db.execute("DELETE FROM log WHERE id <= (SELECT MAX(id) FROM log) - ?", (MAX_LOG,))
             last = db.execute("SELECT MAX(seq) FROM log WHERE boot = ?", (number,)).fetchone()[0]
         return 0 if last is None else last + 1
+
+    def boot_time(self, host, time):
+        """Returns when the host was booted the last time before this, zero if it is not known."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT (SELECT time - timestamp FROM log WHERE boot = boots.id ORDER BY seq LIMIT 1) "
+                "FROM boots WHERE host = ?", (host,)).fetchall()
+        return max((started for started, in rows if started is not None and started <= time), default=0)
 
     def find_log(self, hosts=(), text=None, level=None, before=None, newer=None, after=None,
                  count=MAX_FOUND):

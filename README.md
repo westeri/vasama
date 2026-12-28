@@ -16,6 +16,8 @@ devices, or to each other.
   its topology, registers and kernel log, and compared to another one
 - Registers of the routers, adapters and sideband with names from the USB4 spec
 - Trace of the control packets, also from two hosts at the same time
+- Common problems are found from the registers and the trace, for example a link that is
+  slower than it could be
 - Tests of the links: receiver margining, retraining and sending data between hosts
 - Everything is in one SQLite database, and states of the hosts can be downloaded for
   the tools in [tbtools](https://github.com/intel/tbtools)
@@ -32,7 +34,8 @@ Vasama is Finnish for a bolt or an arrow.
 
 - Collector: any Unix with Python 3.9 or later and the `openssl` command
 - Agent: Linux with Python 3.9 or later, debugfs and the Python module of tbtools
-- Registers of the saved states: the Python module of tbtools in the collector too
+- Registers of the saved states and finding of the problems: the Python module of tbtools
+  in the collector too
 
 Nothing else is needed from outside of the Python standard library. Some of the
 features depend on the kernel version and configuration, these are told below.
@@ -260,7 +263,7 @@ the Python module of tbtools:
 $ python3 -m vasama view host1=host1.json host2=host2.json.gz -o lab.html
 ```
 
-The page has the registers too, and the kernel log, sideband registers and trace if
+The page has the problems and registers too, and the kernel log, sideband registers and trace if
 they are in the state (`tbdump --export --all`). This works also on other systems than
 Linux.
 

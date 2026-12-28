@@ -2249,13 +2249,14 @@ table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: e.open,
 })), "Nothing is connected");
 
-// What the checks found, this is only in the page of the saved states.
+// What the checks found from the last saved state and trace of each host.
 const manyHosts = (lab.checks || []).length > 1;
-const problems = (lab.checks || []).flatMap(c => c.findings);
+const problems = (lab.checks || []).flatMap(c => c.findings.map(f => ({ ...f, trace: c.trace })));
 const problemTime = f => {
   if (f.time === null) return "";
-  const time = new Date(f.time * 1000);
-  return `${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")}`;
+  const time = new Date(f.time * 1000), today = time.toDateString() === new Date().toDateString();
+  const clock = `${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")}`;
+  return live && !today ? `${time.toLocaleDateString()} ${clock}` : clock;
 };
 const problemPlace = f => f.node + (f.retimer !== null ? ` port ${f.adapter} retimer ${f.retimer}` : f.adapter !== null ? ` port ${f.adapter}` : "");
 function selectProblem(f, tr) {
@@ -2266,8 +2267,8 @@ function selectProblem(f, tr) {
   const actions = [];
   if (f.time !== null) {
     const show = (button, go) => actions.push({ where: "Show in", button, title: `Show in ${button}`, go });
-    if (lab.traces && lab.traces.some(t => t.host === f.host)) show("Trace", () => traceAt(f));
-    if (lab.log.some(m => m.host === f.host)) show("Kernel log", () => { logOf([f.host], f.time); openTab("log"); });
+    if (live ? f.trace !== null : lab.traces.some(t => t.host === f.host)) show("Trace", () => traceAt(f));
+    if (live || lab.log.some(m => m.host === f.host)) show("Kernel log", () => { logOf([f.host], f.time); openTab("log"); });
   }
   select(what, "Problem", [
     ["What", f.message], ["Where", `${f.host} ${problemPlace(f)}`], ["Severity", f.severity],
@@ -2286,8 +2287,9 @@ function drawProblems() {
     for (const f of problems) {
       const tr = add(body, "tr", { class: f.severity, tabindex: 0 });
       for (const c of [f.severity, ...(manyHosts ? [f.host] : []), problemPlace(f), problemTime(f), f.message]) add(tr, "td", {}, c);
-      tr.addEventListener("click", () => selectProblem(f, tr));
-      tr.addEventListener("keydown", ev => { if (ev.key === "Enter") selectProblem(f, tr); });
+      const open = openable(`problem ${f.host} ${problemPlace(f)} ${f.message}`, () => selectProblem(f, tr));
+      tr.addEventListener("click", open);
+      tr.addEventListener("keydown", ev => { if (ev.key === "Enter") open(); });
     }
   } else add(box, "span", { class: "summary" }, "No problems found");
   for (const c of lab.checks) for (const s of c.skipped) {
@@ -2981,10 +2983,11 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = 0 } = {}) {
 async function traceAt(f) {
   for (const id of ["trace-router", "trace-type", "trace-text"]) $(id).value = "";
   traceHosts = [f.host];
+  if (live) traceId = f.trace;
   openTab("trace");
   await showTrace();
   // The oldest ones may not be there.
-  const at = traceShown.findIndex(e => e.time >= f.time - 1e-6);
+  const at = traceShown.findIndex(e => e.time >= f.time - 3e-6);
   if (at < 0) return;
   if (at >= traceRows) extendTrace(at + TRACE_ROWS - traceRows);
   const row = traceBox.querySelectorAll("tr.packet")[at];
@@ -3230,7 +3233,7 @@ function divider(id, { box, variable, unit, limits, now, move, keys }) {
 }
 
 // These stay where they are when the page is loaded again.
-const SCROLLED = ["map", "details", "tunnels", "links", "history"];
+const SCROLLED = ["map", "details", "tunnels", "links", "history", "problems"];
 if (live) {
   addEventListener("pagehide", () => {
     try {
