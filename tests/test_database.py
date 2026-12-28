@@ -210,6 +210,29 @@ class KernelLog(unittest.TestCase):
                              expected)
         self.assertIsNotNone(kernellog.parse_record(b"6,12,1500000,-;eth0: link up", True))
 
+    def test_saved_crashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def save(name, when, text):
+                path = pathlib.Path(directory) / name
+                path.write_text(text)
+                os.utime(path, (when, when))
+
+            self.assertEqual(kernellog.saved_crashes(directory, 9000), [])
+            save("dmesg-efi_pstore-1", 5000, "Panic#1 Part1\n<1>[  101.500000][   T12] BUG: foo\n"
+                 "<6>[  101.600000] eth0: link up\n<0>[  102.000000] Kernel panic - not syncing: foo\n")
+            save("dmesg-efi_pstore-2", 5000, "Panic#1 Part2\n<6>[   90.000000] thunderbolt 0-1: x\n"
+                 "<30>[   91.000000] thunderbolt from user space\n")
+            save("dmesg-efi_pstore-3.enc.z", 5000, "x")
+            save("console-efi_pstore-4", 5000, "<0>[    1.000000] BUG: x\n")
+            # This is from the current boot.
+            save("dmesg-efi_pstore-5", 9500, "Oops#1 Part1\n<1>[  500.000000] BUG: bar\n")
+            self.assertEqual(kernellog.saved_crashes(directory, 9000), [[
+                {"timestamp": 90, "time": 4988, "level": 6, "text": "thunderbolt 0-1: x"},
+                {"timestamp": 101.5, "time": 4999.5, "level": 1, "text": "BUG: foo"},
+                {"timestamp": 102, "time": 5000, "level": 0, "text": "Kernel panic - not syncing: foo"},
+            ]])
+            self.assertEqual(kernellog.saved_crashes(f"{directory}/x"), [])
+
     def test_clock_offset(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "debug"

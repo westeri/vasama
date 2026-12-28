@@ -120,6 +120,11 @@ and trace can have even more. Check them before giving them to anyone else.
 Select a host or anything in it to see its kernel log. Only messages about USB4, and
 warnings and worse are sent. Use `--full-log` in the agent to send all of it.
 
+If the kernel crashes the last messages usually do not get to the collector. The agent
+sends them after the next boot if the kernel saved them with pstore, for example
+`CONFIG_EFI_VARS_PSTORE`. It needs to be mounted to `/sys/fs/pstore`, the init script
+of the images does that. The files are not removed from there.
+
 ## Security
 
 The agent does not listen on any port, and the process that uses the network does not

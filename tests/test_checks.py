@@ -7,7 +7,7 @@ import unittest
 
 import tbtools
 
-from vasama import checks
+from vasama import agent, checks
 
 from . import test_network
 from .test_topology import device
@@ -505,6 +505,32 @@ class Live(test_network.Network):
         self.assertEqual(self.checks()["findings"], [])
         self.assertEqual(len(self.checks(when)["findings"]), 2)
         self.assertEqual(events(), [("booted", "Host", ""), *found])
+
+    def test_crash(self):
+        def message(when, timestamp, text):
+            return {"time": when, "timestamp": timestamp, "level": 4, "text": text}
+
+        def events():
+            return [(e["action"], e["details"]) for e in json.loads(self.get("/api/lab")[1])["history"]]
+
+        self.send(self.client, test_network.host())
+        now = time.time()
+        # The last ones were not sent before it crashed.
+        self.database.add_log("lab2", "a", [{"seq": 7, **message(now - 100, 50, "WARNING: x")}])
+        self.database.add_log("lab2", "b", [{"seq": 0, **message(now - 20, 1, "hello")}])
+        crash = [message(now - 99, 50, "WARNING: x"), message(now - 98, 51, "BUG: y")]
+        for _ in range(2):  # The same is sent each time
+            agent.send_crashes(self.client, [crash])
+            self.assertEqual(events(), [("error", "BUG: y")])
+        self.assertEqual(self.database.next_message("lab2", "a"), 9)
+        self.assertEqual(self.checks()["findings"], [])
+        found = checks.kernel_findings("lab2", self.database.warnings("lab2", now - 50))
+        self.assertEqual([(f["message"], f["count"]) for f in found], [("BUG: y", 1), ("WARNING: x", 1)])
+        # Nothing is known about this one.
+        agent.send_crashes(self.client, [[message(now - 5000, 60, "BUG: z")]])
+        self.assertEqual(events()[0], ("error", "BUG: z"))
+        for body in (b"{}", b'{"now": 1, "messages": []}'):
+            self.assertEqual(self.client.post("/agent/crash", body), 400)
 
 
 # These are run already.

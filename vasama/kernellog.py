@@ -4,10 +4,13 @@
 The kernel gives a number to each message, so it is possible to continue from where it was left.
 """
 
+import contextlib
 import os
+import pathlib
 import re
 import time
 
+CRASHES = "/sys/fs/pstore"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 CLOCKS = "/sys/kernel/debug/sched/debug"
 CLOCK_INTERVAL = 60
@@ -96,6 +99,52 @@ class KernelLog:
                 message["time"] = round(boot_time + message["timestamp"], 6)
                 messages.append(message)
         return messages
+
+
+def parse_crash(text):
+    """Returns messages of a single part that the kernel saved when it crashed."""
+    found = []
+    for line in text.splitlines():
+        # The first line tells the reason and number of the part. There can be the CPU or thread too.
+        match = re.match(r"<(\d+)>\[\s*(\d+\.\d+)\](?:\[[^]]*\])? ?(.*)", line)
+        if not match:
+            continue
+        priority, message = int(match[1]), match[3][:MAX_TEXT]
+        if not priority >> 3 and is_related(priority & 7, message):
+            found.append({"timestamp": float(match[2]), "level": priority & 7, "text": message})
+    return found
+
+
+def saved_crashes(directory=CRASHES, booted=None):
+    """Returns messages of each crash that the firmware has kept over the boot.
+
+    These are never removed from there. The ones after the boot are in the normal log.
+    """
+    if booted is None:
+        booted = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    crashes = {}
+    try:
+        paths = sorted(pathlib.Path(directory).glob("dmesg-*"))
+    except OSError:
+        return []
+    for path in paths:
+        # Compressed ones are here only if the kernel could not read them.
+        if path.name.endswith(".z"):
+            continue
+        with contextlib.suppress(OSError):
+            # This is when it crashed, all the parts have the same.
+            when = int(path.stat().st_mtime)
+            if when < booted:
+                crashes.setdefault(when, []).extend(
+                    parse_crash(path.read_text(encoding="utf-8", errors="replace")))
+    found = []
+    for when, messages in sorted(crashes.items()):
+        if messages:
+            # The parts are from the newest to the oldest.
+            messages.sort(key=lambda m: m["timestamp"])
+            last = messages[-1]["timestamp"]
+            found.append([{**m, "time": round(when - last + m["timestamp"], 6)} for m in messages])
+    return found
 
 
 def from_state(state):

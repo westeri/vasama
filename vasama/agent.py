@@ -42,6 +42,7 @@ MAX_SETTLE = 10
 
 HEARTBEAT = 30
 PENDING_RETRY = 5
+MAX_CRASH = 500  # Messages of a single crash
 MAX_RETRY = 60
 MAX_QUEUED = 50
 MAX_STATES = 3  # These are around 1 MB each
@@ -697,6 +698,24 @@ def log_loop(client, pipe, live=True):
         time.sleep(wait)
 
 
+def send_crashes(client, crashes):
+    """Sends what was saved when the kernel crashed. The collector knows what it has already."""
+    retry = 1
+    for messages in crashes:
+        while True:
+            body = {"now": time.time(), "messages": messages[-MAX_CRASH:]}
+            try:
+                status = client.post("/agent/crash", json.dumps(body).encode())
+                if status != http.HTTPStatus.FORBIDDEN:
+                    # Older collectors do not know these.
+                    break
+                wait = PENDING_RETRY
+            except (OSError, http.client.HTTPException):
+                wait = retry
+                retry = min(retry * 2, MAX_RETRY)
+            time.sleep(wait)
+
+
 def read_lines(pipe, lines):
     """Puts lines from the pipe to a queue, None is the last one."""
     with os.fdopen(pipe, "rb") as f:
@@ -783,13 +802,14 @@ def run(args):
     try:
         key = derive_key(args.secret) if args.secret else read_key(args.key)
         client = Client(args.collector, args.ca, key)
-        saved, log_reader, saved_log = None, None, []
+        saved, log_reader, saved_log, crashes = None, None, [], []
         if args.input:
             state = topology.read_state(args.input)
             saved = topology.host("", state)
             saved_log = kernellog.from_state(state)
             saved_boot = f"state-{state.boot_time or 0}"
         else:
+            crashes = kernellog.saved_crashes()
             try:
                 log_reader = kernellog.KernelLog(args.full_log)
             except OSError as err:
@@ -827,6 +847,8 @@ def run(args):
             sender = threading.Thread(target=log_loop, args=(client, log_read_end, not saved),
                                       daemon=True)
             sender.start()
+            if crashes:
+                threading.Thread(target=send_crashes, args=(client, crashes), daemon=True).start()
             if theirs:
                 ours.close()
                 threading.Thread(target=command_loop, args=(client, theirs, args.allow_changes,

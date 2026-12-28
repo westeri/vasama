@@ -50,6 +50,8 @@ RESULT_TIMEOUT = 45
 MAX_MESSAGES = 500
 MAX_HOSTS = 100
 # Time of the agent when it was sent, None if the messages are not new.
+CRASH = {"now": (int, float), "messages": [
+    {"time": (int, float), "timestamp": (int, float), "level": int, "text": str}]}
 LOG = {"boot": str, "now": (int, float, type(None)), "messages": [kernellog.MESSAGE]}
 
 
@@ -651,13 +653,31 @@ class Collector:
         self.add_kernel_events(name, changes)
         return needed
 
+    def add_crash(self, agent, data):
+        """Adds what the kernel saved when it crashed. The agent sends these each time it starts."""
+        if (not lab.matches(data, CRASH) or not 0 < len(data["messages"]) <= MAX_MESSAGES
+                or not math.isfinite(data["now"])):
+            raise ValueError("unexpected data")
+        offset = time.time() - data["now"]
+        for m in data["messages"]:
+            if (not math.isfinite(m["time"]) or not math.isfinite(m["timestamp"])
+                    or not 0 <= m["level"] <= 7 or len(m["text"]) > kernellog.MAX_TEXT):
+                raise ValueError("invalid message")
+            m["time"] += offset
+        with self.changed:
+            if agent not in self.agents:
+                raise ValueError("not approved any more")
+            name = self.agents[agent]["name"]
+        self.add_kernel_events(name, self.new_problems(name, self.database.add_crash(name, data["messages"])))
+
     def new_problems(self, name, messages):
         """Returns events of what was not reported earlier during the same boot."""
         if not messages:
             return []
         found = checks.kernel_findings(name, self.database.warnings(name, messages[-1]["time"]))
+        new = {m["timestamp"] for m in messages}
         return [(f["first"]["time"], (f["severity"], "Kernel", f["message"]))
-                for f in reversed(found) if f["first"]["timestamp"] >= messages[0]["timestamp"]]
+                for f in reversed(found) if f["first"]["timestamp"] in new]
 
     def add_kernel_events(self, name, changes):
         """Adds events from the kernel log. Each has its own time."""
@@ -1128,6 +1148,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             self.reply(http.HTTPStatus.OK, json.dumps({"next": needed}).encode(),
                        "application/json")
+        elif self.path == "/agent/crash":
+            try:
+                collector.add_crash(agent, json.loads(body))
+            except (ValueError, RecursionError) as err:
+                print(f"Invalid crash from {agent[:16]}: {err}", file=sys.stderr)
+                self.reply(http.HTTPStatus.BAD_REQUEST)
+                return
+            self.reply(http.HTTPStatus.NO_CONTENT)
         elif self.path == "/agent/command":
             # Earlier agents only ask if changes are allowed.
             allowed = self.headers.get("X-Allow", "changes").split(", ")

@@ -41,6 +41,10 @@ start() {
 		echo "already running"
 		return
 	fi
+	# The kernel log of a crash is there after the boot
+	if [ -d /sys/fs/pstore ] && ! grep -q " /sys/fs/pstore " /proc/mounts; then
+		mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+	fi
 	PYTHONPATH=/usr/share/vasama PYTHONDONTWRITEBYTECODE=1 \\
 		setsid "$0" run >>"$LOGFILE" 2>&1 </dev/null &
 	echo $! >"$PIDFILE"

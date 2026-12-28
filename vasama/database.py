@@ -82,6 +82,7 @@ PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
 MAX_LOG = 1000000
+CRASH_TIME = 24 * 3600  # The clock of the log does not run during sleep
 PRUNE = 10000
 MAX_FOUND = 1000
 MAX_READS = 5000  # Less than 100 MB
@@ -484,6 +485,33 @@ class Database:
                 "SELECT MAX(seq) FROM log JOIN boots ON boots.id = log.boot "
                 "WHERE host = ? AND boots.boot = ?", (host, boot)).fetchone()[0]
         return None if last is None else last + 1
+
+    def add_crash(self, host, messages):
+        """Adds messages that were saved when the kernel crashed. Returns the ones that are new.
+
+        Some of them were usually sent before the crash, so that tells which boot it was.
+        """
+        def key(m):
+            return round(m["timestamp"], 6), m["text"]
+
+        with self.lock:
+            rows = []
+            for m in messages:
+                row = self.connection.execute(
+                    "SELECT log.boot, boots.boot FROM log JOIN boots ON boots.id = log.boot "
+                    "WHERE host = ? AND log.time BETWEEN ? AND ? AND abs(timestamp - ?) < 1e-6 "
+                    "AND text = ? LIMIT 1", (host, m["time"] - CRASH_TIME, m["time"] + CRASH_TIME,
+                                             m["timestamp"], m["text"])).fetchone()
+                if row:
+                    rows = self.connection.execute(
+                        "SELECT timestamp, text FROM log WHERE boot = ?", (row[0],)).fetchall()
+                    break
+            boot = row[1] if row else f"crash-{round(messages[0]['time'] - messages[0]['timestamp'])}"
+        there = {(round(timestamp, 6), text) for timestamp, text in rows}
+        new = [m for m in messages if key(m) not in there]
+        number = self.next_message(host, boot) or 0
+        self.add_log(host, boot, [{**m, "seq": number + i} for i, m in enumerate(new)])
+        return new
 
     def has_log(self, host):
         with self.lock:
