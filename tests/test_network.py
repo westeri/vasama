@@ -569,6 +569,10 @@ class Network(unittest.TestCase):
             self.assertEqual(post("/api/run", spec), (200, b'{"id": 7}'))
             start.assert_called_once_with(spec, "mika (127.0.0.1)")
 
+        self.assertEqual(post("/api/switch", {"name": "one", "port": None}), (409, b"there is no switch called one"))
+        self.assertEqual(post("/api/switch", {"name": "one", "port": 1})[0], 400)
+        self.assertEqual(post("/api/switch", {"name": "one", "port": None}, "wrong")[0], 403)
+
         self.assertEqual(self.get("/api/runs"), (200, b"[]"))
         self.assertEqual(self.get("/api/runs?id=1")[0], 404)
         self.assertEqual(self.get("/api/runs?id=x")[0], 400)

@@ -72,6 +72,23 @@ def find_link(data, host, device, adapter=None):
     raise Refused(f"there is no link in {device}" + ("" if adapter is None else f" port {adapter}"))
 
 
+def link_keys(data):
+    """Returns what tells the links apart, also when another device is connected to the same port."""
+    return {(link["name"], link["device"]["uuid"]) for link in links(data)}
+
+
+def closest(data, others):
+    """Returns the ports of the links that are not any of the others and closest to the hosts.
+
+    The links behind these come and go with them.
+    """
+    found = [link for link in links(data) if (link["name"], link["device"]["uuid"]) not in others]
+    behind_these = {(d["host"], d["device"]) for link in found for d in link["peers"] or [link["device"]]}
+    ends = [link["ends"][0] for link in found]
+    return sorted((e for e in ends if (e["host"], e["node"]) not in behind_these),
+                  key=lambda e: (e["host"], e["node"], e["adapter"] or 0))
+
+
 def at_other_end(data, link, side, retimer):
     """Returns True if the retimer is the one that the other host has too.
 

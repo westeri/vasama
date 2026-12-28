@@ -137,7 +137,8 @@ class Run:
     help = None  # In the command line
     text = None  # In the page
     danger = False  # Does it always disconnect something
-    of_hosts = False
+    target = "link"  # Or hosts or switch
+    switch = None  # Name of it
     settings = ()
     common = (
         Flag("keep_going", "Keep going if something fails", ("-k", "--keep-going"),
@@ -374,7 +375,7 @@ class Run:
 class HostRun(Run):
     """Test of one or more hosts. The other hosts that are connected to these are part of it too."""
 
-    of_hosts = True
+    target = "hosts"
     link = None
     down = "a host stayed offline"
 
@@ -396,3 +397,24 @@ class HostRun(Run):
 
     def count_drops(self):
         return 0  # There is no single link to look at
+
+
+class SwitchRun(HostRun):
+    """Test of a switch. The host where it is, and what is connected to that, are part of it."""
+
+    target = "switch"
+
+    def __init__(self, collector, data, switch, settings, who):
+        self.switch, place = switch["name"], switch["place"]
+        # It can be in any of them if it is not known.
+        names = [place["host"]] if place else [h["name"] for h in data["hosts"] if h["online"]]
+        super().__init__(collector, data, names, settings, who)
+        self.title = f"{type(self).title} {self.switch}"
+
+    @classmethod
+    def check(cls, data, switch):
+        """Raises Refused if this cannot be run on the switch."""
+        if switch["port"] is None:
+            raise Refused(f"nothing is connected with {switch['name']}")
+        if not any(h["online"] for h in data["hosts"]):
+            raise Refused("there are no hosts online")

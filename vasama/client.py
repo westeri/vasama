@@ -126,7 +126,7 @@ def table(rows):
 
 
 def list_links(collector):
-    """Returns the hosts and links with what to give to the tests, and the tests that can be run on each."""
+    """Returns the hosts, links and switches with what to give to the tests, and the tests that can be run on each."""
     data = collector.get("/api/lab")
     if "available" not in data:
         raise Error("the collector is from an earlier version, restart it")
@@ -136,14 +136,19 @@ def list_links(collector):
         e = link["ends"][0]
         found.append({"host": e["host"], "port": f"{e['node']}:{e['adapter']}", "link": link["name"],
                       "tests": data["available"][f"{e['host']} {e['node']} {e['adapter']}"]})
+    found += [{"switch": s["name"], "tests": data["available"][f"switch {s['name']}"]}
+              for s in data.get("switches", [])]
     return found
 
 
 def show_links(found):
     if not found:
         return "There are no hosts"
-    return table([("HOST", "PORT", "TESTS", "LINK"), *(
-        (r["host"], r["port"] or "-", ", ".join(r["tests"]) or "none", r["link"] or "-") for r in found)])
+    text = table([("HOST", "PORT", "TESTS", "LINK"), *(
+        (r["host"], r["port"] or "-", ", ".join(r["tests"]) or "none", r["link"] or "-")
+        for r in found if "host" in r)])
+    switches = [(r["switch"], ", ".join(r["tests"]) or "none") for r in found if "switch" in r]
+    return text + ("\n\n" + table([("SWITCH", "TESTS"), *switches]) if switches else "")
 
 
 def show_results(runs):
@@ -170,6 +175,29 @@ def show(args):
     print(json.dumps(found, indent=2) if args.json else text(found))
 
 
+def switch(args):
+    """Connects a port of a switch, or shows what is connected."""
+    try:
+        collector = Collector(args.directory, args.url)
+        if args.name is not None:
+            port = None if args.port == "off" else args.port
+            collector.connect("POST", "/api/switch", {"name": args.name, "port": port})
+        found = collector.get("/api/lab").get("switches", [])
+    except Error as err:
+        print(f"Error: {err}", file=sys.stderr)
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(found, indent=2))
+    elif not found:
+        print("There are no switches")
+    else:
+        print(table([("SWITCH", "CONNECTED", "PORTS", "PLACE"), *(
+            (s["name"], s["port"] or ("off" if s["known"] else "missing" if s["missing"] else "unknown"),
+             ", ".join(s["ports"]),
+             links.port_name(*s["place"].values()) if s["place"] else "-")
+            for s in found)]))
+
+
 def run(args):
     shown = None
 
@@ -182,8 +210,8 @@ def run(args):
     settings = {s.name: getattr(args, s.name) for s in tests.TESTS[args.test].all_settings()}
     try:
         collector = Collector(args.directory, args.url)
-        target = {"hosts": args.hosts} if tests.TESTS[args.test].of_hosts else {
-            "host": args.host, **parse_place(args.place)}
+        kind = tests.TESTS[args.test].target
+        target = {"host": args.host, **parse_place(args.place)} if kind == "link" else {kind: getattr(args, kind)}
         number = collector.start({"test": args.test, **target, "settings": settings})
         try:
             found = collector.follow(number, show)

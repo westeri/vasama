@@ -19,7 +19,7 @@ devices, or to each other.
 - Common problems are found from the registers and the trace, for example a link that is
   slower than it could be. Crashes and warnings of the kernel are there too
 - Tests of the links: receiver margining, retraining and sending data between hosts.
-  Tests of the hosts: suspend and resume
+  Tests of the hosts: suspend and resume. Tests of the switches: unplug and plug
 - Everything is in one SQLite database, and states of the hosts can be downloaded for
   the tools in [tbtools](https://github.com/intel/tbtools)
 
@@ -262,6 +262,64 @@ enables lane 1 by itself if there is another host.
 All changes are in the history with the user name given to the browser and the address.
 The name is not checked. The agent checks that the device is still the same one before
 doing anything.
+
+## Switches
+
+A switch connects its plug to one of the receptacles, so cables can be changed without
+going there. Connect it to the system with the collector, and tell about it in
+`~/.local/share/vasama/switches.json`:
+
+```json
+[{
+  "type": "ft2232h", "name": "switch1",
+  "serial": "SERIAL", "channel": "A",
+  "off": ["0x00", "0x00"],
+  "ports": {"1": ["0x01", "0x00"], "2": ["0x02", "0x00"]}
+}]
+```
+
+What is needed depends on the type. `ft2232h` is for the ones that have FT2232H from FTDI. It
+needs libftdi 1.x and permission to use the USB device. What the pins do depends on the board.
+The values are for the low and high byte of the channel, and all of the pins are outputs. Off
+is when nothing is connected. **Wrong values can break something** because the pins can control
+the power too.
+
+Then start the collector again. The switches are above the topology, each port can be turned on
+and off there. A switch can be anywhere, also behind a hub, and it can be moved. Where it is is
+found from the link that comes and goes when it is used. If the switch has been without power,
+what is connected is not known until it is used again. The same from the command line:
+
+```
+$ python3 -m vasama switch switch1 2
+$ python3 -m vasama test plug switch1 --count 50
+```
+
+Each type is one file in `vasama/switches`. To support another one, for example a switch
+that is controlled through a serial port:
+
+```python
+class MySwitch(Switch):
+    type = "mine"
+    settings = {"device": str}
+    ports = ("1", "2")
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.path = settings["device"]
+
+    def open(self):
+        self.port = ...  # Raise Error if it does not work
+
+    def select(self, port):
+        ...  # Nothing is connected if port is None
+
+    def close(self):
+        self.port.close()
+```
+
+Then add it to `TYPES` in `vasama/switches/__init__.py`. Everything is always disconnected
+between two ports, so `select()` does not need to do that. If there is a way to tell that the
+switch has been without power, add `identity()` too.
 
 ## Tests from the command line
 

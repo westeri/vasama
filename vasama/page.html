@@ -306,6 +306,20 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         border-color: var(--busy); border-left-width: 5px; }
 .past b { margin-right: auto; }
 .past[hidden] { display: none; }
+.switches { padding: 8px 14px; margin-bottom: 12px; flex: none; }
+.switches[hidden] { display: none; }
+.switches > div { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+.switches > div + div { margin-top: 8px; }
+.switches .place { margin-right: auto; }
+.switches .bad { color: var(--bad); }
+.toggle { display: inline-flex; gap: 8px; align-items: center; padding: 3px 4px; border-color: transparent; background: none; }
+.toggle i { width: 34px; height: 18px; border-radius: 9px; background: var(--off); position: relative; transition: background .15s; }
+.toggle i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+                   background: #ffffff; transition: left .15s; }
+.toggle[aria-checked="false"] i { background: var(--bad); }
+.toggle[aria-checked="true"] i { background: var(--good); }
+.toggle[aria-checked="true"] i::after { left: 18px; }
+.switches .unknown .toggle i { background: var(--off); }
 .past .what { display: block; font-weight: 400; color: var(--ink-2); }
 #split, #side { display: none; }
 @media (min-width: 1101px) {
@@ -355,6 +369,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
       <button type="button" id="past-play">Play</button>
       <button type="button" class="main" id="past-now">Back to now</button>
     </div>
+    <div class="card switches" id="switches" role="group" aria-label="Switches" hidden></div>
     <div class="card map" id="map"><div class="kinds" id="kinds"></div></div>
     <div id="split" role="separator" aria-orientation="horizontal" aria-label="Height of the topology" tabindex="0" title="Drag to resize, double click to reset"></div>
     <div class="card panel">
@@ -3520,6 +3535,60 @@ async function showRuns() {
             r.end ? duration(r.end - r.time) : "–"],
   })), "No tests have been run. Select a link or a host to start one.");
 }
+// Switches can be anywhere, so they are not part of any host. Only one port can be connected.
+function drawSwitches() {
+  const box = $("switches");
+  for (const s of live && lab.switches || []) {
+    const row = add(box, "div", s.known ? {} : { class: "unknown" });
+    add(row, "b", {}, s.name);
+    const toggles = s.ports.map(port => {
+      const name = /^\d+$/.test(port) ? `Port ${port}` : port, on = s.known && s.port === port;
+      const toggle = add(row, "button", { type: "button", class: "toggle", role: "switch", "aria-checked": on, "aria-label": `${name} of ${s.name}`,
+                                          title: !s.known ? "Not known if this is connected. Click to connect" : on ? "Connected. Click to disconnect" : "Not connected. Click to connect" });
+      add(toggle, "i");
+      toggle.append(name);
+      toggle.addEventListener("click", () => useSwitch(s, on ? null : port, name, toggles, text));
+      return toggle;
+    });
+    const edge = s.place && edges.find(e => [[e.host.name, e.node.parent, e.node.parent_adapter], ...(e.other ? [[e.to.split("/")[0], e.other.parent, e.other.parent_adapter]] : [])]
+      .some(([h, n, a]) => h === s.place.host && n === s.place.node && a === s.place.adapter));
+    const text = add(row, "span", { class: "summary place", role: "status" },
+                     s.missing ? "The switch is not there, check its USB cable" : !s.known ? "Not known what is connected" : s.port === null ? "Nothing is connected" : edge ? "" : "Nothing is seen behind this yet");
+    if (edge) add(text, "button", { type: "button", title: "Show the link" }, `${edge.other ? "" : `${edge.host.name} `}${linkName(edge)}`).addEventListener("click", edge.open);
+    for (const t of (lab.tests || []).filter(t => (lab.available?.[`switch ${s.name}`] || []).includes(t.name))) {
+      add(row, "button", { type: "button", class: t.danger ? "danger" : "" }, t.button)
+        .addEventListener("click", () => change({ ...testAction(t, s.name, t.settings), draw: () => {}, spec: () => ({ switch: s.name }) }));
+    }
+    box.hidden = false;
+  }
+}
+async function useSwitch(s, port, name, toggles, text) {
+  const send = password => askRun("/api/switch", { name: s.name, port }, password);
+  const ask = () => change({
+    title: `${port === null ? "Disconnect" : "Connect"} ${name} of ${s.name}`, ok: port === null ? "Disconnect" : "Connect", danger: true, command: {},
+    text: "This is the same as moving the cable. What is connected now is disconnected first.",
+    run: async () => {
+      const { again = false, message = "" } = await send($("change-password").value);
+      return { again, done: !message, message, margins: [] };
+    },
+  });
+  let password = null;
+  try { password = sessionStorage.getItem("change-password"); } catch { }
+  if (!password) { ask(); return; }
+  busy = true;
+  toggles.forEach(t => { t.disabled = true; });
+  text.textContent = port === null ? "Disconnecting…" : "Connecting…";
+  const { again, message } = await send(password);
+  if (again) { toggles.forEach(t => { t.disabled = false; }); ask(); return; }
+  if (message) {
+    text.textContent = message;
+    text.classList.add("bad");
+    toggles.forEach(t => { t.disabled = false; });
+    await wait(5000);  // The page can be loaded again after this
+  }
+  busy = false;
+}
+drawSwitches();
 if (live) {
   $("tab-tests").hidden = false;
   if ((lab.running || []).length) $("tab-tests").textContent = `Tests (${lab.running.length} running)`;

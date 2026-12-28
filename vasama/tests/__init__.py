@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: MIT
-"""Tests of the links and hosts. To add one, put it to its own file here and to TESTS."""
+"""Tests of the links, hosts and switches. To add one, put it to its own file here and to TESTS."""
 
 from .. import lab, links
 from ..links import Refused
 from .data import DataTest
 from .link import LinkTest
+from .plug import PlugTest
 from .reset import ResetTest
 from .suspend import SuspendTest
 
-TESTS = {t.name: t for t in (LinkTest, DataTest, ResetTest, SuspendTest)}
+TESTS = {t.name: t for t in (LinkTest, DataTest, ResetTest, SuspendTest, PlugTest)}
 LINK_SPEC = {"test": str, "host": str, "device": str, "adapter": lab.OPTIONAL_INT, "settings": None}
 HOST_SPEC = {"test": str, "hosts": [str], "settings": None}
-SPEC = (LINK_SPEC, HOST_SPEC)
+SWITCH_SPEC = {"test": str, "switch": str, "settings": None}
+SPEC = (LINK_SPEC, HOST_SPEC, SWITCH_SPEC)
+TARGETS = {"link": "a link", "hosts": "hosts", "switch": "a switch"}
 
 
 def check(spec):
@@ -20,10 +23,10 @@ def check(spec):
         raise ValueError("unexpected data")
     if spec["test"] not in TESTS:
         raise ValueError("no such test")
-    of_hosts = TESTS[spec["test"]].of_hosts
-    if of_hosts != ("hosts" in spec):
-        raise ValueError(f"this is a test of {'hosts' if of_hosts else 'a link'}")
-    if of_hosts and (not spec["hosts"] or len(set(spec["hosts"])) < len(spec["hosts"])):
+    target = TESTS[spec["test"]].target
+    if target != next((t for t in ("hosts", "switch") if t in spec), "link"):
+        raise ValueError(f"this is a test of {TARGETS[target]}")
+    if target == "hosts" and (not spec["hosts"] or len(set(spec["hosts"])) < len(spec["hosts"])):
         raise ValueError("each host must be there once")
     known = {s.name: s for s in TESTS[spec["test"]].all_settings()}
     given = spec["settings"]
@@ -39,7 +42,13 @@ def create(collector, data, spec, who):
     """Returns the test. Raises Refused if it is not possible to run it."""
     settings = check(spec)
     test = TESTS[spec["test"]]
-    if test.of_hosts:
+    if test.target == "switch":
+        switch = next((s for s in data["switches"] if s["name"] == spec["switch"]), None)
+        if not switch:
+            raise Refused(f"there is no switch called {spec['switch']}")
+        test.check(data, switch)
+        return test(collector, data, switch, settings, who)
+    if test.target == "hosts":
         hosts = {h["name"]: h for h in data["hosts"]}
         for name in spec["hosts"]:
             if name not in hosts:
@@ -52,22 +61,23 @@ def create(collector, data, spec, who):
 
 
 def available(data):
-    """Returns names of the tests that can be run on each port and host."""
-    def possible(target, of_hosts):
+    """Returns names of the tests that can be run on each port, host and switch."""
+    def possible(found, target):
         names = []
         for name, test in TESTS.items():
-            if test.of_hosts != of_hosts:
+            if test.target != target:
                 continue
             try:
-                test.check(data, target)
+                test.check(data, found)
             except Refused:
                 continue
             names.append(name)
         return names
 
-    found = {h["name"]: possible(h, True) for h in data["hosts"]}
+    found = {h["name"]: possible(h, "hosts") for h in data["hosts"]}
+    found.update({f"switch {s['name']}": possible(s, "switch") for s in data.get("switches", [])})
     for link in links.links(data):
-        names = possible(link, False)
+        names = possible(link, "link")
         for e in link["ends"]:
             found[f"{e['host']} {e['node']} {e['adapter']}"] = names
     return found

@@ -27,8 +27,8 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, lab, page, registers,
-               states, streams, suspend, tests, traces)
+from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, lab, links, page,
+               registers, states, streams, suspend, switches, tests, traces)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -36,6 +36,7 @@ MAX_RESULT = 16 << 20
 MAX_PENDING = 100
 PENDING_TIMEOUT = 600
 OFFLINE = 75  # Agents send something at least every 30 s
+SWITCH_TIME = 30  # How long it can take until the devices behind a switch are there
 LONG_POLL = 25
 SHOWN_EVENTS = 200
 MAX_EVENTS = 2000
@@ -74,6 +75,10 @@ class Store:
         self.image_secret = self.directory / "image-secret"
         self.agents = self.directory / "agents.json"
         self.pending = self.directory / "pending.json"
+        self.switches = self.directory / "switches.json"  # Written by the user
+        self.positions = self.directory / "switch-positions.json"
+        self.places = self.directory / "switch-places.json"
+        self.identities = self.directory / "switch-identities.json"
 
     def read(self, path):
         try:
@@ -141,6 +146,19 @@ class Collector:
         self.awaited = []  # Hosts that have not sent anything after the start
         self.requests = {}
         self.running = {}  # Name of the host: test that uses it
+        self.switches = {}
+        try:
+            self.switches = switches.load(store.switches)
+        except (OSError, ValueError) as err:
+            print(f"Could not use {store.switches}: {err}", file=sys.stderr)
+        # There is no way to ask the switch, so this is what was connected the last time.
+        self.positions = store.read(store.positions)
+        # The switches can be anywhere, so this is the link that came or went away with each port.
+        self.places = store.read(store.places)
+        self.switched = {}  # The ones that were just used, see set_switch()
+        self.identities = store.read(store.identities)  # See Switch.identity(), this is from when it was used
+        self.missing = set()  # Switches that are not there now
+        self.switching = set()
         for run in self.database.interrupt_runs():
             self.database.add_events(time.time(), run["hosts"][0],
                                      [("failed", run["title"], database.INTERRUPTED)])
@@ -179,6 +197,7 @@ class Collector:
             self.online = online
             self.version += 1
 
+        self.check_switches()
         awaited = self.find_awaited(now)
         if awaited != self.awaited:
             self.awaited = awaited
@@ -258,6 +277,7 @@ class Collector:
             self.hosts[agent] = host
             self.version += 1
             self.refresh()
+            self.find_switches()
             self.changed.notify_all()
 
     def save_topology(self, agent, name, host, now, changes):
@@ -511,6 +531,116 @@ class Collector:
                 except Refused as err:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
         return {**{k: result[k] for k in ("done", "message", "margins", "data", "sleep") if k in result}, "time": now}
+
+    def current_switches(self, data):
+        """Port is None if nothing is connected, and place if nothing is seen there. Needs the lock."""
+        ends = [e for link in links.links(data) for e in link["ends"]]
+        found = []
+        for name, switch in self.switches.items():
+            port = self.positions.get(name)
+            place = self.places.get(name, {}).get(port)
+            found.append({"name": name, "ports": list(switch.ports), "port": port,
+                          "known": name in self.positions, "missing": name in self.missing,
+                          "place": place if place in ends else None})
+        return found
+
+    def check_switches(self):
+        """Forgets what is connected if the switch was without power. Needs the lock."""
+        found = {name: s.identity() for name, s in self.switches.items() if name not in self.switching}
+        missing = {name for name, identity in found.items() if identity == ""}
+        lost = {name for name, identity in found.items()
+                if name in self.positions and identity != self.identities.get(name)}
+        if lost:
+            for name in lost:
+                del self.positions[name]
+            self.store.write(self.store.positions, self.positions)
+        if lost or missing != self.missing:
+            self.missing = missing
+            self.version += 1
+
+    def find_switches(self):
+        """Finds where the switches are from what changed after they were used. Needs the lock."""
+        now = time.monotonic()
+        self.switched = {name: s for name, s in self.switched.items() if now - s["time"] < SWITCH_TIME}
+        if not self.switched:
+            return
+        data = lab.combine(self.current_hosts())
+        keys = links.link_keys(data)
+        for name, used in self.switched.items():
+            others = [p for other in self.switched if other != name for p in self.places.get(other, {}).values()]
+            places = dict(self.places.get(name, {}))
+
+            def own(ends):
+                """Another one can be used at the same time. Then this is known only if it was there before."""
+                if len(self.switched) > 1:
+                    ends = [e for e in ends if e in places.values() and e not in others]
+                return ends[0] if ends else None
+
+            port, previous = self.positions.get(name), used["previous"]
+            found = own(links.closest(data, used["stayed"]))
+            gone = own(links.closest(used["before"], keys))
+            if found and port is not None:
+                places[port] = found
+                used["done"] = True
+            elif gone and previous is not None:
+                places[previous] = gone
+                used["done"] = port is None and name in self.positions
+            # The same ones can come back.
+            used["stayed"] &= keys
+            if places != self.places.get(name, {}):
+                self.places[name] = places
+                self.store.write(self.store.places, self.places)
+
+    def set_switch(self, name, port, who, run=None):
+        """Connects a port of the switch, or nothing if it is None."""
+        with self.changed:
+            switch = self.switches.get(name)
+            if not switch:
+                raise Refused(f"there is no switch called {name}")
+            if port is not None and port not in switch.ports:
+                raise Refused(f"there is no port {port} in {name}")
+            hosts = {p["host"] for p in self.places.get(name, {}).values()}
+            # It can be in any of them if it is not known.
+            self.check_running(hosts or list(self.running), run)
+            for other in self.running.values():
+                if other is not run and other.switch == name:
+                    raise Refused(f"{name} is running a test: {other.title}")
+            if name in self.switching:
+                raise Refused(f"{name} is in use")
+            self.switching.add(name)
+            previous = self.positions.pop(name, None)
+            place = self.places.get(name, {}).get(previous if port is None else port)
+            data = lab.combine(self.current_hosts())
+            # What changes after this is not because of the ones that are done.
+            self.switched = {other: s for other, s in self.switched.items() if not s["done"]}
+            self.switched[name] = {"time": time.monotonic(), "previous": previous, "before": data,
+                                   "stayed": links.link_keys(data), "done": False}
+            # What is there now cannot be behind a port that is not connected.
+            if previous not in (None, port) and any(
+                    self.places.get(name, {}).get(port) in link["ends"] for link in links.links(data)):
+                del self.places[name][port]
+        what = f"Disconnect {name}" if port is None else f"Connect port {port} of {name}"
+        action, details = "failed", "the collector failed"
+        try:
+            switch.connect(port)
+            action, details = "done", f"by {who}"
+        except switches.Error as err:
+            details = str(err)
+            raise Refused(details) from None
+        finally:
+            with self.changed:
+                self.switching.remove(name)
+                if action == "done":
+                    self.positions[name] = port
+                    self.identities[name] = switch.identity()
+                    self.store.write(self.store.identities, self.identities)
+                    self.find_switches()
+                self.store.write(self.store.positions, self.positions)
+                if not run:
+                    self.database.add_events(time.time(), place["host"] if place else "", [(action, what, details)])
+                self.version += 1
+                self.changed.notify_all()
+        return {"name": name, "port": port}
 
     def check_running(self, names, run=None):
         """Raises Refused if another test uses any of the hosts. Needs the lock."""
@@ -838,8 +968,8 @@ class Collector:
     def topology(self):
         """Returns only the hosts and how they are connected."""
         with self.changed:
-            hosts = self.current_hosts()
-        return lab.combine(hosts)
+            data = lab.combine(self.current_hosts())
+            return {**data, "switches": self.current_switches(data)}
 
     def lab(self):
         with self.changed:
@@ -849,7 +979,8 @@ class Collector:
             running = {r.number: {"id": r.number, "title": r.title, "hosts": r.hosts}
                        for r in self.running.values()}
             events = self.database.events(SHOWN_EVENTS)
-        combined = lab.combine(hosts)
+            combined = lab.combine(hosts)
+            combined["switches"] = self.current_switches(combined)
         return {**combined, "checks": self.current_problems([h["name"] for h in hosts]),
                 "sequence": sequence, "history": events, "awaited": awaited,
                 "running": list(running.values()), "tests": [t.describe() for t in tests.TESTS.values()],
@@ -1259,6 +1390,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/api/run":
             self.change(tests.SPEC, self.server.collector.start_run)
+            return
+        if self.path == "/api/switch":
+            self.change({"name": str, "port": (str, type(None))}, lambda request, who:
+                        self.server.collector.set_switch(request["name"], request["port"], who))
             return
         if self.path == "/api/stop":
             self.change({"id": int}, lambda request, who:

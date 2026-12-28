@@ -9,8 +9,8 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import client, collector, lab, links, runs, streams, tests
-from vasama.tests import link as link_test, reset as reset_test, suspend as suspend_test
+from vasama import client, collector, lab, links, runs, streams, switches, tests
+from vasama.tests import link as link_test, plug as plug_test, reset as reset_test, suspend as suspend_test
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -41,6 +41,10 @@ def retimer(adapter, index):
 def peer(name, uuid, adapter):
     return node(name, uuid, kind="xdomain", route=int(name[2:]), link=LINK, parent="0-0",
                 parent_adapter=adapter)
+
+
+def device(name, uuid, parent="0-0", adapter=1):
+    return node(name, uuid, route=int(name[2:]), link=LINK, parent=parent, parent_adapter=adapter)
 
 
 def host(uuid, *nodes, adapter=1, retimers=()):
@@ -122,8 +126,8 @@ class Runs(unittest.TestCase):
                 "lost": 0, "wrong": 0, "send_rate": None, "rate": 0 if latency else 30e9, "problem": "",
                 "latency": LATENCY if latency and e["send"] else None, **values}
 
-    def start(self, test="link", name="lab1", device="0-0", adapter=1, hosts=None, **settings):
-        target = {"hosts": hosts} if hosts else {"host": name, "device": device, "adapter": adapter}
+    def start(self, test="link", name="lab1", device="0-0", adapter=1, hosts=None, switch=None, **settings):
+        target = {"hosts": hosts} if hosts else {"switch": switch} if switch else {"host": name, "device": device, "adapter": adapter}
         return self.collector.start_run({"test": test, **target, "settings": settings}, "me")["id"]
 
     def wait(self, number):
@@ -527,6 +531,234 @@ class Runs(unittest.TestCase):
         command = {"operation": "suspend", "state": "s2idle", "seconds": 5}
         with unittest.mock.patch.object(collector, "RESULT_TIMEOUT", 0.05):
             self.assertTrue(self.collector.change("lab1", command, "me")["done"])
+
+    # Plug test
+
+    def add_switch(self, port="1"):
+        """The hosts are connected through the switch."""
+        def connect(selected):
+            self.connected.append(selected)
+            if self.switch_error:
+                raise switches.Error(self.switch_error)
+            if selected and self.stays_out:
+                return
+            self.send("a", None if selected else host(HOST_UUID))
+            self.send("b", None if selected else host(PEER_UUID, adapter=3))
+
+        self.connected, self.switch_error, self.stays_out = [], "", False
+        switch = switches.Switch({"name": "one"})
+        switch.ports = ("1", "2")
+        switch.connect = connect
+        self.collector.switches = {"one": switch}
+        self.collector.positions = {"one": port}
+        for name, value in (("INTERVAL", 0.01), ("GONE_TIME", 0.1), ("BACK_TIME", 0.1)):
+            patch = unittest.mock.patch.object(plug_test, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_plug(self):
+        self.connect()
+        self.add_switch()
+        self.assertEqual(self.collector.lab()["available"]["switch one"], ["plug"])
+        run = self.run_test("plug", switch="one", count=2, seconds=0, pause=0)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(self.connected, [None, "1"] * 2)
+        self.assertRegex(run["summary"], "^2 of 2 plugs, back in ")
+        self.assertEqual((run["title"], run["hosts"]), ("Test plug of one", ["lab1", "lab2"]))
+
+    def test_switch_place(self):
+        self.connect()
+        self.add_switch()
+        place = lambda: self.collector.lab()["switches"][0]["place"]
+        self.assertIsNone(place())
+        self.collector.set_switch("one", None, "me")
+        self.assertIsNone(place())
+        self.assertEqual(self.collector.places, {"one": {"1": {"host": "lab1", "node": "0-0", "adapter": 1}}})
+        self.collector.set_switch("one", "1", "me")
+        self.assertEqual(place(), {"host": "lab1", "node": "0-0", "adapter": 1})
+        self.assertEqual(self.start_collector().places, self.collector.places)
+
+        # Now it is behind a hub of the other host, and there is nothing in the first port.
+        hub, disk = device("0-1", "hub"), device("0-301", "disk", parent="0-1", adapter=3)
+        both = {None: [hub], "1": [hub], "2": [hub, disk]}
+        self.collector.switches["one"].connect = lambda port: self.send("b", host(PEER_UUID, *both[port]))
+        self.send("a", host(HOST_UUID))
+        self.send("b", host(PEER_UUID, hub))
+        self.collector.set_switch("one", "2", "me")
+        self.assertEqual(place(), {"host": "lab2", "node": "0-1", "adapter": 3})
+        self.assertEqual(self.run_test("plug", switch="one", count=1, seconds=0)["hosts"], ["lab2"])
+        self.collector.set_switch("one", "1", "me")
+        self.assertIsNone(place())
+
+        # The hub and what is behind it come together.
+        both.update({None: [], "2": [hub, disk]})
+        self.collector.set_switch("one", None, "me")
+        self.collector.set_switch("one", "2", "me")
+        self.assertEqual(place(), {"host": "lab2", "node": "0-0", "adapter": 1})
+
+    def test_switch_between_devices(self):
+        self.connect()
+        self.add_switch()
+        behind = {"1": [device("0-1", "dock"), device("0-301", "disk", parent="0-1", adapter=3)],
+                  "2": [device("0-1", "hub"), device("0-501", "x", parent="0-1", adapter=5),
+                        device("0-701", "y", parent="0-1", adapter=7)]}
+        self.send("b", host(PEER_UUID, adapter=3))
+        # The host may not tell separately that the previous ones are gone.
+        for separate in (True, False):
+            def connect(port, separate=separate):
+                if separate or port is None:
+                    self.send("a", host(HOST_UUID))
+                if port is not None:
+                    self.send("a", host(HOST_UUID, *behind[port]))
+
+            self.collector.places = {}
+            self.collector.switches["one"].connect = connect
+            connect("1")
+            for port in ("2", "1", "2", "1"):
+                self.collector.set_switch("one", port, "me")
+                found = self.collector.lab()
+                self.assertEqual(found["switches"][0]["place"], {"host": "lab1", "node": "0-0", "adapter": 1})
+                self.assertEqual([n["uuid"] for n in found["hosts"][0]["nodes"][1:]], [n["uuid"] for n in behind[port]])
+                self.assertEqual(self.run_test("plug", switch="one", count=1, seconds=0)["outcome"], "passed")
+
+    def test_switch_loses_power(self):
+        self.connect()
+        self.add_switch()
+        switch = self.collector.switches["one"]
+        state = lambda: [self.collector.lab()["switches"][0][k] for k in ("port", "known", "missing")]
+        switch.identity = lambda: "1"
+        self.assertEqual(state(), [None, False, False])  # Not known when it was used
+        self.collector.set_switch("one", "2", "me")
+        self.assertEqual(state(), ["2", True, False])
+        restarted = self.start_collector()
+        restarted.switches = {"one": switch}
+        self.assertEqual(restarted.lab()["switches"][0]["port"], "2")
+        switch.identity = lambda: ""
+        version = self.collector.version
+        self.assertEqual(state(), [None, False, True])
+        self.assertGreater(self.collector.version, version)
+        # It is there again, also when nobody noticed that it was gone.
+        switch.identity = lambda: "2"
+        self.assertEqual(state(), [None, False, False])
+        self.assertFalse(restarted.lab()["switches"][0]["known"])
+        self.collector.set_switch("one", "2", "me")
+        self.assertEqual(state(), ["2", True, False])
+
+    def test_two_switches(self):
+        self.connect()
+        self.add_switch()
+        there = {"one": [], "two": []}
+        behind = {"one": device("0-1", "dock"), "two": device("0-3", "hub", adapter=3)}
+
+        def send(name, port):
+            there[name] = [behind[name]] if port == "1" else []
+            self.send("a", host(HOST_UUID, *there["one"], *there["two"]))
+
+        for name in there:
+            switch = switches.Switch({"name": name})
+            switch.ports = ("1", "2")
+            switch.connect = lambda port: None
+            self.collector.switches[name] = switch
+        self.collector.positions = {"one": None, "two": None}
+        self.send("b", host(PEER_UUID, adapter=3))
+        send("one", None)
+        places = lambda: [s["place"] and s["place"]["adapter"] for s in self.collector.lab()["switches"]]
+
+        # No way to tell which one is which.
+        for name in there:
+            self.collector.set_switch(name, "1", "me")
+        for name in there:
+            send(name, "1")
+        self.assertEqual(places(), [None, None])
+
+        # One after another, the first one is already found when the second is used.
+        self.collector.switched = {}
+        for name in there:
+            send(name, None)
+        for name in there:
+            self.collector.set_switch(name, "1", "me")
+            send(name, "1")
+        self.assertEqual(places(), [1, 3])
+
+        # The places are known now, so these can be used at the same time.
+        for port in (None, "1"):
+            for name in there:
+                self.collector.set_switch(name, port, "me")
+            for name in reversed(there):
+                send(name, port)
+        self.assertEqual(places(), [1, 3])
+
+    def test_switch_place_if_position_is_not_known(self):
+        self.connect()
+        self.add_switch()
+        self.collector.positions = {}
+        connect = self.collector.switches["one"].connect
+
+        def reconnect(port):
+            connect(None)
+            connect(port)
+            self.send("a", self.hosts["a"])
+            self.send("b", self.hosts["b"])
+
+        self.stays_out = True
+        self.collector.switches["one"].connect = reconnect
+        self.collector.set_switch("one", "2", "me")
+        self.assertEqual(self.collector.lab()["switches"][0]["place"], {"host": "lab1", "node": "0-0", "adapter": 1})
+
+    def test_plug_does_not_come_back(self):
+        self.connect()
+        self.add_switch()
+        self.stays_out = True
+        run = self.run_test("plug", switch="one", count=2, seconds=0)
+        self.assertEqual(run["reason"], "lab1 0-1 did not come back, lab2 0-3 did not come back (unplug 1 of 2)")
+
+    def test_plug_is_connected_after_stop(self):
+        self.connect()
+        self.add_switch()
+        number = self.start("plug", switch="one", seconds=60)
+        while not self.connected:
+            time.sleep(0.01)
+        with self.assertRaisesRegex(links.Refused, "running a test"):
+            self.collector.set_switch("one", "2", "me")
+        self.collector.stop_run(number)
+        self.assertEqual(self.wait(number)["outcome"], "stopped")
+        self.assertEqual(self.connected, [None, "1"])
+
+    def test_plug_nothing_happens(self):
+        self.connect()
+        self.add_switch()
+        self.collector.switches["one"].connect = lambda port: None
+        run = self.run_test("plug", switch="one", seconds=0)
+        self.assertIn("nothing was disconnected", run["reason"])
+
+    def test_switch(self):
+        self.connect()
+        self.add_switch()
+        self.assertEqual(self.collector.set_switch("one", None, "me"), {"name": "one", "port": None})
+        with self.assertRaisesRegex(links.Refused, "nothing is connected"):
+            self.start("plug", switch="one")
+        with self.assertRaisesRegex(links.Refused, "no switch called"):
+            self.start("plug", switch="two")
+        with self.assertRaisesRegex(ValueError, "test of a switch"):
+            self.start("plug", hosts=["lab1"])
+        self.collector.set_switch("one", "2", "me")
+        self.assertEqual(self.start_collector().positions, {"one": "2"})
+        self.switch_error = "broken"
+        with self.assertRaisesRegex(links.Refused, "broken"):
+            self.collector.set_switch("one", "1", "me")
+        found = self.collector.lab()
+        self.assertEqual(found["switches"], [
+            {"name": "one", "ports": ["1", "2"], "port": None, "known": False, "missing": False, "place": None}])
+        self.assertEqual([(e["action"], e["what"], e["details"]) for e in found["history"] if "one" in e["what"]], [
+            ("failed", "Connect port 1 of one", "broken"), ("done", "Connect port 2 of one", "by me"),
+            ("done", "Disconnect one", "by me")])
+        for name, port in (("two", "1"), ("one", "3")):
+            with self.assertRaisesRegex(links.Refused, "there is no"):
+                self.collector.set_switch(name, port, "me")
+
+    def test_switch_settings_are_broken(self):
+        self.store.switches.write_text("x")
+        self.assertEqual(self.start_collector().switches, {})
 
     # Adding tests
 

@@ -134,14 +134,32 @@ def show_tests(args):
     client.show(args)
 
 
+def switch(args):
+    from . import client
+
+    if args.name and not args.port:
+        args.parser.error("the port is missing")
+    client.switch(args)
+
+
+def add_common(command):
+    command.add_argument("--json", action="store_true", help="write everything as JSON")
+    command.add_argument("-d", "--directory", default=data_directory(),
+                         help="directory of the collector")
+    command.add_argument("--url", help="address of the collector, https://HOST[:PORT]")
+
+
+def add_switch(commands):
+    parser = commands.add_parser(
+        "switch", help="connect a port of a switch, the collector must be running on this system")
+    parser.add_argument("name", nargs="?", help="name of the switch, shows all of them if not given")
+    parser.add_argument("port", nargs="?", help="port to connect, or off")
+    add_common(parser)
+    parser.set_defaults(run=switch, parser=parser)
+
+
 def add_test(commands):
     from . import tests
-
-    def add_common(command):
-        command.add_argument("--json", action="store_true", help="write everything as JSON")
-        command.add_argument("-d", "--directory", default=data_directory(),
-                             help="directory of the collector")
-        command.add_argument("--url", help="address of the collector, https://HOST[:PORT]")
 
     parser = commands.add_parser(
         "test", help="test links and show the results, the collector must be running on this system",
@@ -150,7 +168,9 @@ def add_test(commands):
     commands = parser.add_subparsers(dest="test", required=True)
     for name, found in tests.TESTS.items():
         command = commands.add_parser(name, help=found.help)
-        if found.of_hosts:
+        if found.target == "switch":
+            command.add_argument("switch", help="name of the switch")
+        elif found.target == "hosts":
             command.add_argument("hosts", nargs="+", metavar="host", help="name of the host, all of them are "
                                                                           "tested at the same time")
         else:
@@ -211,6 +231,7 @@ def main():
     # The hosts have only what the agent needs.
     if importlib.util.find_spec(".tests", __package__):
         add_test(commands)
+        add_switch(commands)
 
     args = parser.parse_args()
     args.run(args)
