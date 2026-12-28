@@ -38,21 +38,26 @@ def link(device):
     }
 
 
+CL_STATES = ("CL0s", "CL1", "CL2")
+
+
 def lanes(router, adapter):
-    """Returns what is needed for changing the speed and the lanes."""
-    unknown = {"speeds": [], "target_speed": None, "lanes": None}
+    """Returns how the lanes are set up, and what is needed for changing the speed and the lanes."""
+    unknown = {"speeds": [], "target_speed": None, "lanes": None, "cl_states": None}
     try:
         other = router.adapter(adapter.number + 1)
         if not other.is_lane1:
             return unknown
-        supported = adapter.register("LANE_ADP_CS_0").fields()["Supported Link Speeds"]
+        support = adapter.register("LANE_ADP_CS_0").fields()
         first, second = (a.register("LANE_ADP_CS_1").fields() for a in (adapter, other))
     except LookupError:
         return unknown
     return {
-        "speeds": changes.supported_speeds(supported),
+        "speeds": changes.supported_speeds(support["Supported Link Speeds"]),
         "target_speed": changes.target_speed(first["Target Link Speed"]),
         "lanes": 0 if first["Lane Disable"] else 1 if second["Lane Disable"] else 2,
+        "cl_states": {"supported": [s for s in CL_STATES if support.get(f"{s} Support")],
+                      "enabled": [s for s in CL_STATES if first.get(f"{s} Enable")]},
     }
 
 

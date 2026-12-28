@@ -101,7 +101,7 @@ class Topology(unittest.TestCase):
             device("0-3", "device", 3, unique_id="4"),
         ))
         port = {"adapter": 1, "state": "CL0", "upstream": False, "route": 1, "speeds": [2, 3],
-                "target_speed": 3, "lanes": 2, "credits": None}
+                "target_speed": 3, "lanes": 2, "credits": None, "cl_states": None}
         for n in previous["nodes"]:
             n["ports"] = [port]
         previous["tunnels"] = [
@@ -188,7 +188,8 @@ class Topology(unittest.TestCase):
                 if name not in names:
                     raise KeyError(name)
                 values = {"Supported Link Speeds": 14, "Target Link Speed": 12,
-                          "Lane Disable": disabled[lane]}
+                          "Lane Disable": disabled[lane], "CL0s Support": 1, "CL1 Support": 1,
+                          "CL2 Support": 0, "CL0s Enable": 1, "CL1 Enable": 0, "CL2 Enable": 0}
                 return types.SimpleNamespace(fields=lambda: values)
             found = {i + 1: types.SimpleNamespace(
                 number=i + 1, state="CL0", is_lane0=not i, is_lane1=bool(i), is_upstream=False,
@@ -199,10 +200,12 @@ class Topology(unittest.TestCase):
             port, = topology.ports(router(disabled))
             self.assertTrue(lab.matches(port, lab.PORT))
             self.assertEqual((port["speeds"], port["target_speed"], port["lanes"]), ([2, 3, 4], 3, lanes))
+            self.assertEqual(port["cl_states"], {"supported": ["CL0s", "CL1"], "enabled": ["CL0s"]})
         port, = topology.ports(router((0, 0), names=()))
         self.assertTrue(lab.matches(port, lab.PORT))
         self.assertEqual((port["speeds"], port["lanes"]), ([], None))
         self.assertIsNone(port["credits"], "earlier tbtools")
+        self.assertIsNone(port["cl_states"])
 
     def test_credits(self):
         def pool(name, used, total):

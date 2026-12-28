@@ -367,7 +367,7 @@ class Network(unittest.TestCase):
         self.approve(self.key, "lab2")
         hub = {**host("hub")["nodes"][0], "id": "0-1", "route": 1, "parent": "0-0", "name": "Hub"}
         port = {"adapter": 1, "state": "CL0", "upstream": False, "route": None, "speeds": [],
-                "target_speed": None, "lanes": None, "credits": None}
+                "target_speed": None, "lanes": None, "credits": None, "cl_states": None}
         tunnel = {"kind": "PCIe", "src": "0-0:9", "dst": "0-1:9", "route": [], "details": None,
                   "paths": []}
         with_ports = host(nodes=[{**host()["nodes"][0], "ports": [port]}])

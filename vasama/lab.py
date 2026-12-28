@@ -16,11 +16,14 @@ OPTIONAL_INT = (int, type(None))
 LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": None, "tx_lanes": None}
 # Speeds are generations of the link that the port supports, target is the highest one it tries to
 # use. Lanes is how many of them are enabled. These are not known for all routers.
+# CL states are the low power states of the link. The ones that are enabled are used when it is idle.
 # Paths is how many of them enter the router through the port, each needs credits.
 CREDITS = {"pools": [{"name": str, "used": int, "total": int}], "shared": int, "paths": int}
+CL_STATES = {"supported": [str], "enabled": [str]}
 PORT = {
     "adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT, "speeds": [int],
     "target_speed": OPTIONAL_INT, "lanes": OPTIONAL_INT, "credits": (CREDITS, type(None)),
+    "cl_states": (CL_STATES, type(None)),
 }
 # Plugged tells if there is a monitor, it is only known for DP OUT.
 ADAPTER = {
@@ -84,7 +87,7 @@ REFRESH = {"operation": "refresh"}
 
 # What the earlier agents do not send.
 MISSING = {
-    "ports": {"speeds": [], "target_speed": None, "lanes": None, "credits": None},
+    "ports": {"speeds": [], "target_speed": None, "lanes": None, "credits": None, "cl_states": None},
     "adapters": {"plugged": None},
 }
 

@@ -22,7 +22,7 @@ LATENCY = {"count": 5, "typical": 10.5, "slow": 12, "worst": 40, "pause": 80}
 
 def port(adapter, **values):
     return {"adapter": adapter, "state": None, "upstream": False, "route": None, "speeds": [2, 3],
-            "target_speed": 3, "lanes": 2, "credits": None, **values}
+            "target_speed": 3, "lanes": 2, "credits": None, "cl_states": None, **values}
 
 
 def node(name, uuid, **values):

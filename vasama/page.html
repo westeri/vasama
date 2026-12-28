@@ -138,7 +138,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .adapters td { padding: 2px 8px 2px 0; }
 .adapters td:first-child { text-align: right; color: var(--ink-2); }
 .adapters .dot::before { content: "●"; margin-right: 5px; }
-.adapters .active, .adapters .low { color: var(--good); }
+.adapters .active, .adapters .low, td .low { color: var(--good); }
+svg .label .low { fill: var(--good); font-weight: 600; }
+td .low { font-weight: 600; }
 .adapters .dot.low::before { content: "◐"; }
 .adapters .training { color: var(--busy); }
 .adapters .disabled, .adapters .none { color: var(--off); }
@@ -2153,16 +2155,39 @@ const linkActions = e => [
   ...(e.other ? [...laneActions(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter),
                  ...resetAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter)] : []),
 ];
+// Low power states that the link can use when it is idle, both ends should have the same ones.
+function linkEnds(e) {
+  const near = index.get(e.from), far = e.other ? index.get(e.to) : near, node = far && (e.other ? far.node : e.node);
+  const adapter = e.other ? e.other.parent_adapter : upstream(e.node);
+  return [[near, near.node, e.node.parent_adapter], [far, node, adapter]].map(([place, n, a]) => ({
+    name: `${e.other && !e.loop ? `${place.host.name} ` : ""}${portName(n.id, a)}`, port: n.ports.find(p => p.adapter === a) }));
+}
+function clStates(e) {
+  const known = linkEnds(e).filter(({ port }) => port?.cl_states);
+  const text = ({ enabled, supported }) => enabled.length ? enabled.join(", ")
+    : supported.length ? `not enabled, supports ${supported.join(", ")}` : "not supported";
+  const texts = known.map(({ port }) => text(port.cl_states));
+  return new Set(texts).size > 1 ? known.map(({ name }, i) => `${name}: ${texts[i]}`).join("; ") : texts[0] || "";
+}
+// Both ends must have it, or it is not used. Null if these are not known.
+function enabledStates(e) {
+  const known = linkEnds(e).map(({ port }) => port?.cl_states?.enabled).filter(Boolean);
+  return known.length ? known[0].filter(s => known.every(k => k.includes(s))) : null;
+}
+function statesCell(found) {
+  if (!found?.length) return found ? "–" : "";
+  const text = document.createElement("span");
+  text.className = "low";
+  text.textContent = found.join(", ");
+  return text;
+}
 function selectLink(e) {
   select(e, "Link", [
-    ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)],
+    ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)], ["CL states", clStates(e)],
     ["Lanes", laneText(index.get(e.from).node.ports.find(p => p.adapter === e.node.parent_adapter))],
     ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
   ], null, linkActions(e));
-  const near = index.get(e.from), far = e.other ? index.get(e.to) : null;
-  const farPort = far ? e.other.parent_adapter : upstream(e.node), farNode = far ? far.node : e.node;
-  showCredits(document.querySelector("#details .actions"), [[near, near.node, e.node.parent_adapter], [far || near, farNode, farPort]]
-    .map(([place, n, a]) => [`${far && !e.loop ? `${place.host.name} ` : ""}${portName(n.id, a)}`, n.ports.find(p => p.adapter === a)]));
+  showCredits(document.querySelector("#details .actions"), linkEnds(e).map(({ name, port }) => [name, port]));
   registersOf(e.host, index.get(e.from).node, e.node.parent_adapter);
   logOf(e.other && !e.loop ? [e.host.name, index.get(e.to).host.name] : [e.host.name]);
 }
@@ -2189,7 +2214,11 @@ for (const e of edges) {
   const at = e.loop && e.mid !== e.mid2 ? { x: e.mid + 12, y: e.gap - 9, anchor: "start" }
            : e.other ? { x: Math.max(e.mid, e.mid2) + 12, y: e.gap + 4, anchor: "start" }
                      : { x: e.x2 - 6 - index.get(e.to).left, y: (step > 0 && step < 26 ? e.y1 : e.y2) - 9, anchor: "end" };
-  add(svg, "text", { class: "label", x: at.x, y: at.y, "text-anchor": at.anchor }, speed(e.node.link));
+  const label = add(svg, "text", { class: "label", x: at.x, y: at.y, "text-anchor": at.anchor }, speed(e.node.link)), low = enabledStates(e)?.at(-1);
+  if (low) {
+    label.append(" · ");
+    add(label, "tspan", { class: "low" }, low);
+  }
 }
 
 // Both hosts see all the retimers of the link between them. Show each only at the end it is closer to.
@@ -2414,8 +2443,8 @@ table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
     : d.allocated_up !== undefined ? `↑ ${d.allocated_up} ↓ ${d.allocated_down} Mb/s` : "–";
   return { what: t, kind: t.kind_, cells: [t.kind, t.host.name, t.src, t.dst, mbps], run: openable(`tunnel ${t.host.name} ${t.kind} ${t.src} ${t.dst}`, () => selectTunnel(t)) };
 }), starting ? "Waiting for the hosts" : "No tunnels");
-table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
-  what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: e.open,
+table("links", ["Link", "Host", "Speed", "Mode", "CL states"], edges.map(e => ({
+  what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link), statesCell(enabledStates(e))], run: e.open,
 })), starting ? "Waiting for the hosts" : "Nothing is connected");
 
 // What the checks found from the last saved state and trace of each host.

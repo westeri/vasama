@@ -15,7 +15,7 @@ def is_same(old, new):
         nodes = [
             {**{k: n[k] for k in ("id", "uuid", "link", "authorized", "nvm_version", "retimers")},
              "plugged": [a["adapter"] for a in n["adapters"] if a["plugged"]],
-             "lanes": [(p["adapter"], p["lanes"], p["target_speed"], p["credits"]) for p in n["ports"]]}
+             "lanes": [(p["adapter"], p["lanes"], p["target_speed"], p["credits"], p["cl_states"]) for p in n["ports"]]}
             for n in host["nodes"]
         ]
         return nodes, sorted((t["kind"], t["src"], t["dst"]) for t in host["tunnels"])
