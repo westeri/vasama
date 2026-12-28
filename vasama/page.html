@@ -14,7 +14,7 @@
   --page: #e9f1fa; --surface: #ffffff; --ink: #10233a; --text: #2a3f58; --ink-2: #51667f;
   --line: #dae6f2; --link: #a9bfd6; --focus: #0063b8; --hover: #eef5fc;
   --dp: #257de0; --pcie: #f47230; --usb3: #00b894; --dma: #10233a;
-  --bad: #c93233; --good: #00805f; --busy: #966300; --off: #6b84a0; --brand: linear-gradient(90deg, #071c33, #14507f);
+  --bad: #c93233; --good: #00805f; --busy: #966300; --xdomain: #7b3fc4; --off: #6b84a0; --brand: linear-gradient(90deg, #071c33, #14507f);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -22,7 +22,7 @@
     --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --text: #bccbdc; --ink-2: #93abc5;
     --line: #1d3650; --link: #35557a; --focus: #62b0f5; --hover: #142b45;
     --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #e6eff9;
-    --bad: #f07a7b; --good: #2fcca8; --busy: #f0b43c; --off: #6b84a0; --brand: linear-gradient(90deg, #0a2138, #11436b);
+    --bad: #f07a7b; --good: #2fcca8; --busy: #f0b43c; --xdomain: #c39bf8; --off: #6b84a0; --brand: linear-gradient(90deg, #0a2138, #11436b);
   }
 }
 :root[data-theme="dark"] {
@@ -30,7 +30,7 @@
   --page: #071525; --surface: #0d1f33; --ink: #e6eff9; --text: #bccbdc; --ink-2: #93abc5;
   --line: #1d3650; --link: #35557a; --focus: #62b0f5; --hover: #142b45;
   --dp: #338ced; --pcie: #e76624; --usb3: #00a888; --dma: #e6eff9;
-  --bad: #f07a7b; --good: #2fcca8; --busy: #f0b43c; --off: #6b84a0; --brand: linear-gradient(90deg, #0a2138, #11436b);
+  --bad: #f07a7b; --good: #2fcca8; --busy: #f0b43c; --xdomain: #c39bf8; --off: #6b84a0; --brand: linear-gradient(90deg, #0a2138, #11436b);
 }
 * { box-sizing: border-box; scrollbar-color: var(--link) var(--surface); }
 body { margin: 0; background: var(--page); color: var(--ink);
@@ -280,6 +280,8 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .trace .sent td.type { color: var(--focus); }
 .trace .received td.type { color: var(--good); }
 .trace .event td.type { color: var(--busy); }
+.trace .xdomain td.type { color: var(--xdomain); }
+.trace .write td.type, .trace .plug td.type { font-weight: 600; }
 .trace .bad td.type, .trace td.bad { color: var(--bad); }
 .trace td.contents { white-space: normal; padding: 4px 0 10px 24px; }
 .trace .contents td, .trace .contents td:nth-child(-n+2) { color: var(--text); background: none; }
@@ -3328,6 +3330,9 @@ const isAccess = e => /^(Read|Write) /.test(e.type);
 const eventOf = e => isAccess(e) ? "" : e.registers.flatMap(([, i]) => e.decoded[i].fields)
   .filter(f => f.name === "Event Code").map(f => f.text || `0x${hex(f.value)}`).join();
 const isBad = e => e.dropped || /error/i.test(e.type) || eventOf(e).startsWith("ERR_");
+// Selects the color, the same as in the page of tbtrace.
+const packetKind = e => (isBad(e) ? "bad" : e.type.startsWith("Inter-Domain ") ? "xdomain" : !isAccess(e) ? "event" : e.sent ? "sent" : "received") +
+  (e.type.startsWith("Write ") ? " write" : e.type.startsWith("Hot Plug ") ? " plug" : "");
 const registerText = r => `${r.name || ""} 0x${hex(r.value, 8)}`;
 function drawTrace(rows = TRACE_ROWS) {
   const text = $("trace-text").value.toLowerCase(), type = $("trace-type").value, router = $("trace-router").value;
@@ -3350,7 +3355,7 @@ function extendTrace(count = TRACE_ROWS) {
   const body = traceBox.querySelector("tbody");
   for (const e of traceShown.slice(traceRows, traceRows + count)) {
     const previous = traceShown[traceRows++ - 1];
-    const kind = isBad(e) ? "bad" : !isAccess(e) ? "event" : e.sent ? "sent" : "received";
+    const kind = packetKind(e);
     const tr = add(body, "tr", { class: `packet ${kind}`, tabindex: 0, "aria-expanded": false });
     const time = new Date(e.time * 1000);
     const micros = String(Math.floor(e.time % 1 * 1e6 + 0.5) % 1000000).padStart(6, "0");
