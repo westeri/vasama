@@ -179,10 +179,11 @@ class Database:
                 [(round(time, 1), host, *change) for change in changes])
 
     def events(self, count):
-        """Returns last events, the newest first."""
+        """Returns last events, the newest first. They can be added later than they happened."""
         with self.lock:
             rows = self.connection.execute(
-                "SELECT time, host, action, what, details FROM events ORDER BY id DESC LIMIT ?",
+                "SELECT time, host, action, what, details FROM events "
+                "ORDER BY time DESC, id DESC LIMIT ?",
                 (count,)).fetchall()
         return [dict(zip(("time", "host", "action", "what", "details"), row)) for row in rows]
 

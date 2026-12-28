@@ -529,7 +529,7 @@ class Live(test_network.Network):
         self.assertEqual([(f["message"], f["count"]) for f in found], [("BUG: y", 1), ("WARNING: x", 1)])
         # Nothing is known about this one.
         agent.send_crashes(self.client, [[message(now - 5000, 60, "BUG: z")]])
-        self.assertEqual(events()[0], ("error", "BUG: z"))
+        self.assertEqual(events(), [("error", "BUG: y"), ("error", "BUG: z")])
         for body in (b"{}", b'{"now": 1, "messages": []}'):
             self.assertEqual(self.client.post("/agent/crash", body), 400)
 

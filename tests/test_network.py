@@ -350,12 +350,13 @@ class Network(unittest.TestCase):
         self.send(self.client, with_hub)
         events = json.loads(self.get("/api/lab")[1])["history"]
         self.assertEqual([(e["action"], e["what"], e["details"]) for e in reversed(events)], [
-            ("removed", "Hub (0-1)", ""),
+            # This was sent later than it happened.
             ("removed", "PCIe tunnel", "0-0:9 to 0-1:9"),
+            ("removed", "Hub (0-1)", ""),
             ("added", "Hub (0-1)", "20 Gb/s x2"),
             ("added", "PCIe tunnel", "0-0:9 to 0-1:9"),
         ])
-        self.assertAlmostEqual(events[1]["time"] - events[2]["time"], 100, delta=2)
+        self.assertAlmostEqual(events[2]["time"] - events[3]["time"], 100, delta=2)
         # It is there after restart too.
         again = database.Database(self.store.database)
         self.addCleanup(again.close)
