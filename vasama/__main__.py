@@ -218,7 +218,7 @@ def main():
                        help="create the key from this and UUID of the system instead")
     command.add_argument("--user", default="nobody", help="user that the network process runs as")
     command.add_argument("--allow-changes", action="store_true",
-                         help="allow port reset, PCIe authorization, margining and tracing from the page")
+                         help="allow changes from the page, such as port reset, margining, tracing and suspend")
     command.add_argument("--allow-register-writes", action="store_true",
                          help="allow writing any register from the page, this can hang the host")
     command.add_argument("--full-log", action="store_true",

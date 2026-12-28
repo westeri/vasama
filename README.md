@@ -18,9 +18,10 @@ devices, or to each other.
 - Trace of the control packets, also from two hosts at the same time
 - Common problems are found from the registers and the trace, for example a link that is
   slower than it could be. Crashes and warnings of the kernel are there too
-- Tests of the links: receiver margining, retraining and sending data between hosts.
+- Tests of the links: receiver margining, retraining, port reset and sending data between hosts.
   Tests of the hosts: suspend and resume. Tests of the switches: unplug and
   plug, and other devices during suspend
+- Cables can be changed from the page if there is a switch for them
 - Everything is in one SQLite database, and states of the hosts can be downloaded for
   the tools in [tbtools](https://github.com/intel/tbtools)
 
@@ -34,13 +35,15 @@ Vasama is Finnish for a bolt or an arrow.
 
 ## Requirements
 
-- Collector: any Unix with Python 3.9 or later and the `openssl` command
+- Collector: any Unix with Python 3.9 or later and the `openssl` command. Python needs to
+  support TLS 1.3. The one that comes with macOS does not, so install a newer one there
 - Agent: Linux with Python 3.9 or later, debugfs and the Python module of tbtools
 - Registers of the saved states and finding of the problems: the Python module of tbtools
   in the collector too
 
-Nothing else is needed from outside of the Python standard library. Some of the
-features depend on the kernel version and configuration, these are told below.
+Nothing else is needed from outside of the Python standard library, except for the
+switches of the cables. Some of the features depend on the kernel version and
+configuration, these are told below.
 
 ## Getting started
 
@@ -144,6 +147,9 @@ states of the links and adapters change also without that, so the details of a r
 tell when they were read. Use Update to read them again. This wakes up the
 hardware, so it is not done all the time, and a link that was in a low power state
 can be shown as active because of that.
+
+The Links tab and the details of a link have the low power states (CL states) that are
+enabled. The link can use these when it is idle, it is not in them all the time.
 
 DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor
 is connected, and all of them are blue when a tunnel uses them. If a monitor is
@@ -250,7 +256,7 @@ By default nothing can be changed from the page. Start the agent with
   <img src="docs/data-test.png" alt="Speed and latency of a link between two hosts">
 </picture>
 
-Select a router or a link on the page to see them. Changes need another password
+Select a host, a router or a link on the page to see them. Changes need another password
 that is in `~/.local/share/vasama/change-password`. The browser tab remembers it
 until it is closed.
 
@@ -325,7 +331,7 @@ switch has been without power, add `identity()` too.
 
 ## Tests from the command line
 
-The collector runs the tests of the links and hosts, so the page can be closed in the meantime. All
+The collector runs the tests of the links, hosts and switches, so the page can be closed in the meantime. All
 of them are in the Tests tab. They can be started from scripts too, on the same system
 with the collector:
 
@@ -335,7 +341,7 @@ $ python3 -m vasama test data host1 0-3 --time 600 --json
 $ python3 -m vasama test suspend host1 host2 --count 10
 ```
 
-`test list` shows the hosts and links and what can be run on them, and `test results` what has been
+`test list` shows the hosts, links and switches and what can be run on them, and `test results` what has been
 run. The link is given as a port of a router, or as the device it goes to. Exit status is 0 if
 the test passed, 1 if it failed and 2 if it could not be run or was stopped. The test ends
 when something fails, use `--keep-going` to count the failures instead. A kernel crash
