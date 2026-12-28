@@ -5,8 +5,9 @@ from .. import lab, links
 from ..links import Refused
 from .data import DataTest
 from .link import LinkTest
+from .reset import ResetTest
 
-TESTS = {t.name: t for t in (LinkTest, DataTest)}
+TESTS = {t.name: t for t in (LinkTest, DataTest, ResetTest)}
 SPEC = {"test": str, "host": str, "device": str, "adapter": lab.OPTIONAL_INT, "settings": None}
 
 

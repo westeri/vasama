@@ -10,7 +10,7 @@ import unittest
 import unittest.mock
 
 from vasama import collector, links, runs, streams, tests
-from vasama.tests import link as link_test
+from vasama.tests import link as link_test, reset as reset_test
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -366,6 +366,57 @@ class Runs(unittest.TestCase):
         self.assertEqual(run["outcome"], "failed")
         self.assertEqual(self.collector.running, {})
 
+    # Reset test
+
+    def reset(self, *lost):
+        """The link goes down and comes back, except the given times."""
+        def answer(name, command):
+            self.assertEqual((name, command["operation"], command["adapter"]), ("lab1", "reset-port", 1))
+            number = len(self.commands)
+            self.send("a", host(HOST_UUID))
+            if number not in lost:
+                threading.Timer(0.05, self.send, "a").start()
+            return {}
+        self.answer = answer
+
+    def test_reset(self):
+        self.connect()
+        self.reset()
+        with unittest.mock.patch.object(reset_test, "INTERVAL", 0.01):
+            run = self.run_test("reset", count=3, pause=0)
+        self.assertEqual((run["outcome"], run["reason"], run["results"]["done"]), ("passed", "", 3))
+        self.assertEqual([(v["label"], v["unit"]) for v in run["results"]["values"]],
+                         [("Time until everything is back", "s")] * 3)
+        self.assertIn("3 of 3 resets, back in 0.", run["summary"])
+
+    def test_reset_fails(self):
+        self.connect()
+        self.reset(2)
+        with (unittest.mock.patch.object(reset_test, "INTERVAL", 0.01),
+              unittest.mock.patch.object(reset_test, "BACK_TIME", 0.3)):
+            run = self.run_test("reset", count=3, pause=0)
+        self.assertEqual((run["outcome"], run["reason"]), (
+            "failed", "lab1 0-1 did not come back (reset 2 of 3)"))
+
+    def test_reset_checks_everything_behind(self):
+        hub = node("0-1", "x", route=1, link=LINK, parent="0-0", parent_adapter=1)
+        disk = node("0-301", "y", route=0x301, link=LINK, parent="0-1", parent_adapter=3)
+        other = node("0-3", "z", route=3, link=LINK, parent="0-0", parent_adapter=3)
+        self.connect(host(HOST_UUID, hub, disk, other))
+        data = self.collector.topology()
+        self.assertEqual(list(links.behind(data, links.find_link(data, "lab1", "0-1")).values()),
+                         ["lab1 0-1", "lab1 0-301"])
+
+        def answer(name, command):
+            self.send("a", host(HOST_UUID, other))
+            self.send("a", host(HOST_UUID, hub, other))
+            return {}
+        self.answer = answer
+        with (unittest.mock.patch.object(reset_test, "INTERVAL", 0.01),
+              unittest.mock.patch.object(reset_test, "BACK_TIME", 0.1)):
+            run = self.run_test("reset", count=1)
+        self.assertIn("lab1 0-301 did not come back", run["reason"])
+
     # Adding tests
 
     def test_new_test(self):
@@ -394,7 +445,7 @@ class Runs(unittest.TestCase):
     def test_available(self):
         self.connect()
         found = self.collector.lab()["available"]
-        self.assertEqual(found, {"lab1 0-0 1": ["link", "data"], "lab2 0-0 3": ["link", "data"]})
+        self.assertEqual(found, {"lab1 0-0 1": ["link", "data", "reset"], "lab2 0-0 3": ["link", "data", "reset"]})
         for test in tests.TESTS.values():
             for setting in test.all_settings():
                 self.assertTrue(setting.is_valid(setting.default), setting.name)
