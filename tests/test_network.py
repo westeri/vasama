@@ -792,6 +792,15 @@ class Network(unittest.TestCase):
                 thread.join()
         self.assertEqual(found, [200] * 4)
 
+    def test_order(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        # The later ones seem to be older because they got here faster.
+        for i in range(6):
+            self.client.post("/agent/state", json.dumps(host(nodes=host()["nodes"] * (i % 2))).encode(), i / 9)
+        events = json.loads(self.get("/api/lab")[1])["history"]
+        self.assertEqual([e["action"] for e in events], ["added", "removed", "added", "removed", "added"])
+
     def test_queue(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")

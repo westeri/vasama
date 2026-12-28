@@ -37,6 +37,8 @@ PENDING_TIMEOUT = 600
 OFFLINE = 75  # Agents send something at least every 30 s
 LONG_POLL = 25
 SHOWN_EVENTS = 200
+MAX_EVENTS = 2000
+JITTER = 1
 MAX_CHECKED = 200
 
 MAX_CHANGE = 4096
@@ -124,6 +126,7 @@ class Collector:
         self.database = database.Database(store.database)
         # Earlier versions used these.
         self.database.import_files(store.events, store.changes)
+        self.updated = {}  # Time of the last topology
         self.seen = {}
         self.pending = {}
         self.agents = {}
@@ -243,6 +246,10 @@ class Collector:
                     changes += history.tunnel_changes(self.complete[agent], host)
                 self.complete[agent] = host
             now = time.time() - age
+            # These come in the right order but how long it takes to get here is not always the same.
+            if 0 < self.updated.get(agent, 0) - now < JITTER:
+                now = self.updated[agent]
+            self.updated[agent] = now
             name = self.agents[agent]["name"]
             self.save_topology(agent, name, host, now, changes)
             self.database.add_events(now, name, changes)
@@ -983,6 +990,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.OK, json.dumps(found, separators=(",", ":")).encode(),
                        "application/json")
 
+    def find_events(self, query):
+        """Returns more of the history than what is in the page."""
+        values = {k: v[0] for k, v in query.items()}
+        show = values.get("show", "")
+        numbers = {"count": str(SHOWN_EVENTS), **{k: v for k, v in values.items() if k != "show"}}
+        if (show not in database.SHOWN
+                or not numbers.keys() <= {"count", "around", "before", "before_id", "newer", "newer_id"}
+                or not all(re.fullmatch(r"[0-9]{1,18}(\.[0-9]{1,6})?", v, flags=re.ASCII)
+                           for v in numbers.values())):
+            self.reply(http.HTTPStatus.BAD_REQUEST, b"invalid value")
+            return
+
+        def place(name):
+            return (float(numbers[name]), int(float(numbers.get(f"{name}_id", "0")))) if name in numbers else None
+
+        events, count = self.server.collector.database, min(int(float(numbers["count"])), MAX_EVENTS)
+        found = (events.events_around(float(numbers["around"]), count, show) if "around" in numbers
+                 else events.events(count, show, place("before"), place("newer")))
+        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+
     def find_log(self, query):
         def value(name, convert):
             return convert(query[name][0]) if name in query else None
@@ -1055,6 +1082,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.OK if changed else http.HTTPStatus.NO_CONTENT)
         elif url.path == "/api/log":
             self.find_log(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/events":
+            self.find_events(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/crashes":
             self.find_crashes(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/registers":

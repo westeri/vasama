@@ -45,7 +45,7 @@ class Database(unittest.TestCase):
         changes.write_text(json.dumps(change) + "\n")
         for _ in range(2):
             self.database.import_files(events, changes)
-            self.assertEqual(self.database.events(10), [event])
+            self.assertEqual(self.database.events(10), [{"id": 1, **event}])
             self.assertEqual(self.database.changes(), [{**change, "margins": []}])
         self.assertTrue(pathlib.Path(f"{events}.old").exists())
 
@@ -158,6 +158,17 @@ class Database(unittest.TestCase):
         for i in range(10):
             self.database.add_events(i, "a", [("added" if i % 2 else "removed", "Agent", "")])
         self.assertEqual([e["time"] for e in self.database.events_around(5, 4)], [7, 6, 5, 4])
+
+        def times(**values):
+            return [e["time"] for e in self.database.events(2, **values)]
+        last = self.database.events(1)[0]
+        self.assertEqual(times(before=(last["time"], last["id"])), [last["time"] - 1, last["time"] - 2])
+        first = self.database.events_around(5, 2)[1]
+        self.assertEqual(times(newer=(first["time"], first["id"])), [7, 6])
+        self.assertEqual(times(show="problems"), [])
+        self.database.add_events(6.5, "a", [("error", "Kernel", "x"), ("done", "Reset", "")])
+        self.assertEqual(times(show="problems"), [6.5])
+        self.assertEqual([e["action"] for e in self.database.events(9, "changes", (6.6, 0), (6, 1000))], ["error"])
         self.assertEqual(self.database.offline_since("a", 4.5), 4)
         self.assertEqual(self.database.offline_since("a", 5), None)
         self.assertEqual(self.database.offline_since("b", 4.5), None)

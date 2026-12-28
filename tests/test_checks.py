@@ -497,6 +497,14 @@ class Live(test_network.Network):
                     for e in json.loads(self.get("/api/lab")[1])["history"] if e["what"] in ("Kernel", "Host")]
         found = [("error", "Kernel", "BUG: foo"), ("warning", "Kernel", "WARNING: foo.c:1 at foo+0x1/0x2")]
         self.assertEqual(events(), found)
+        (event,) = json.loads(self.get("/api/events?show=problems&count=1")[1])
+        self.assertEqual(event["details"], "BUG: foo")
+        (event,) = json.loads(self.get(
+            f"/api/events?show=problems&before={event['time']}&before_id={event['id']}")[1])
+        self.assertEqual(event["details"], "WARNING: foo.c:1 at foo+0x1/0x2")
+        self.assertEqual(json.loads(self.get("/api/events?show=notes&around=5")[1]), [])
+        for query in ("show=x", "before=x", "foo=1", "count=-1"):
+            self.assertEqual(self.get(f"/api/events?{query}")[0], 400)
         # These were before the boot.
         when = time.time()
         time.sleep(0.2)

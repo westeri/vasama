@@ -368,6 +368,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
           <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
         </div>
         <form class="log-tools" id="history-tools" hidden>
+          <select id="history-show" aria-label="Show"><option value="">Everything</option><option value="changes">Without operations</option><option value="problems">Boots and kernel problems</option><option value="notes">Notes</option></select>
           <button type="button" id="history-note">Add note</button>
           <label for="history-time">Show topology at</label>
           <input id="history-time" type="datetime-local" step="1" required>
@@ -2341,30 +2342,107 @@ function showEvent(e) {
   else logOf([], e.time);
   openTab("log");
 }
+const historyBox = $("history"), HISTORY_COUNT = 200;
+let moreBefore = false, moreAfter = false, historyAsked = 0, historyBusy = false;
+function historyRow(e) {
+  const saved = hasSaved && e.time >= lab.saved_since;
+  const run = () => saved ? goTo(e.time, hostsOf(e)) : showEvent(e);
+  const tr = document.createElement("tr");
+  tr.event = e;
+  tr.tabIndex = 0;
+  tr.className = e.time === past ? "now" : "";
+  tr.title = saved ? "Show the topology after this" : "Show the kernel log around this";
+  tr.addEventListener("click", run);
+  tr.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target === tr) run(); });
+  add(tr, "td", { class: "num" }, new Date(e.time * 1000).toLocaleString());
+  add(tr, "td", {}, e.host || "All");
+  add(tr, "td", { class: e.action }, e.action);
+  add(tr, "td", {}, e.what);
+  add(tr, "td", {}, e.details);
+  add(add(tr, "td"), "button", { type: "button", title: "Show the kernel log around this" }, "Log")
+    .addEventListener("click", ev => { ev.stopPropagation(); showEvent(e); });
+  return tr;
+}
+function drawHistory(events) {
+  historyBox.replaceChildren();
+  if (!events.length) {
+    add(historyBox, "span", { class: "summary" }, $("history-show").value ? "Nothing found" : "Nothing has changed yet");
+    return;
+  }
+  const t = add(historyBox, "table"), head = add(add(t, "thead"), "tr");
+  for (const c of ["Time", "Host", "Change", "What", "Details", ""]) add(head, "th", { scope: "col" }, c);
+  add(t, "tbody").append(...events.map(historyRow));
+}
+async function findEvents(values) {
+  const response = await fetch(`/api/events?${new URLSearchParams({ show: $("history-show").value, count: HISTORY_COUNT, ...values })}`);
+  if (response.status !== 200) throw new Error(response.status);
+  return response.json();
+}
+// Shows the last ones, or the ones around the moment that is shown.
+async function showHistory(count = HISTORY_COUNT, top = 0) {
+  const mine = ++historyAsked;
+  try {
+    const events = await findEvents({ count, ...(past !== null && { around: past }) });
+    if (mine !== historyAsked) return;
+    drawHistory(events);
+    const later = events.filter(e => e.time > past).length;
+    moreBefore = (past === null ? events.length : events.length - later) >= Math.floor(count / (past === null ? 1 : 2));
+    moreAfter = past !== null && later >= Math.floor(count / 2);
+    if (past === null) historyBox.scrollTop = top;
+    else historyBox.querySelectorAll("tbody tr")[Math.min(later, events.length - 1)]?.scrollIntoView({ block: "center" });
+  } catch {
+    if (mine === historyAsked) historyBox.replaceChildren("Failed to get the history");
+  }
+}
+// Gets more when either end is close.
+async function extendHistory() {
+  const body = historyBox.querySelector("tbody");
+  if (historyBusy || !body) return;
+  const down = moreBefore && historyBox.scrollHeight - historyBox.scrollTop - historyBox.clientHeight < LOG_NEAR;
+  const up = !down && moreAfter && historyBox.scrollTop < LOG_NEAR;
+  if (!down && !up) return;
+  historyBusy = true;
+  const mine = historyAsked;
+  try {
+    const { time, id } = (down ? body.lastChild : body.firstChild).event;
+    const events = await findEvents(down ? { before: time, before_id: id } : { newer: time, newer_id: id });
+    if (mine !== historyAsked) return;
+    const rows = events.map(historyRow), height = historyBox.scrollHeight, top = historyBox.scrollTop;
+    if (down) {
+      body.append(...rows);
+      moreBefore = events.length >= HISTORY_COUNT;
+    } else {
+      body.prepend(...rows);
+      historyBox.scrollTop = top + historyBox.scrollHeight - height;
+      moreAfter = events.length >= HISTORY_COUNT;
+    }
+  } catch { }  // Tried again when it is scrolled the next time
+  finally { historyBusy = false; }
+}
 if (lab.history) {
   $("tab-history").hidden = false;
-  if (!lab.history.length) add($("history"), "span", { class: "summary" }, "Nothing has changed yet");
-  else {
-    const t = add($("history"), "table");
-    const head = add(add(t, "thead"), "tr");
-    for (const c of ["Time", "Host", "Change", "What", "Details", ""]) add(head, "th", { scope: "col" }, c);
-    const body = add(t, "tbody");
-    for (const e of lab.history) {
-      const saved = hasSaved && e.time >= lab.saved_since;
-      const run = () => saved ? goTo(e.time, hostsOf(e)) : showEvent(e);
-      const tr = add(body, "tr", { tabindex: 0, class: e.time === past ? "now" : "",
-        title: saved ? "Show the topology after this" : "Show the kernel log around this" });
-      tr.addEventListener("click", run);
-      tr.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target === tr) run(); });
-      add(tr, "td", { class: "num" }, new Date(e.time * 1000).toLocaleString());
-      add(tr, "td", {}, e.host || "All");
-      add(tr, "td", { class: e.action }, e.action);
-      add(tr, "td", {}, e.what);
-      add(tr, "td", {}, e.details);
-      add(add(tr, "td"), "button", { type: "button", title: "Show the kernel log around this" }, "Log")
-        .addEventListener("click", ev => { ev.stopPropagation(); showEvent(e); });
-    }
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem("history")); } catch { }
+  if (saved) $("history-show").value = saved.show;
+  // What is in the page is enough if nothing else was asked for.
+  if (saved && (saved.show || (past === null && saved.count > HISTORY_COUNT))) {
+    showHistory(past === null ? Math.max(saved.count, HISTORY_COUNT) : HISTORY_COUNT, saved.top);
+  } else {
+    drawHistory(lab.history);
+    const later = lab.history.filter(e => e.time > past).length;
+    moreBefore = past === null ? lab.history.length >= HISTORY_COUNT : lab.history.length - later >= HISTORY_COUNT / 2;
+    moreAfter = past !== null && later >= HISTORY_COUNT / 2;
   }
+  $("history-show").addEventListener("change", () => showHistory());
+  historyBox.addEventListener("scroll", extendHistory);
+  // The page is loaded again when something changes.
+  addEventListener("pagehide", () => {
+    try {
+      const kept = past === null && !leaving;
+      sessionStorage.setItem("history", JSON.stringify({ show: $("history-show").value,
+        count: kept ? historyBox.querySelectorAll("tbody tr").length : 0, top: kept ? historyBox.scrollTop : 0 }));
+    } catch { }
+  });
 }
 
 if (hasSaved) {

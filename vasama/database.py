@@ -82,6 +82,15 @@ PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
 MAX_LOG = 1000000
+MAX_ID = (1 << 63) - 1
+EVENT = ("id", "time", "host", "action", "what", "details")
+# What can be selected from the events.
+SHOWN = {
+    "": "1",
+    "changes": "action NOT IN ('requested', 'done', 'failed')",
+    "problems": "action IN ('error', 'warning', 'booted')",
+    "notes": "action = 'note'",
+}
 CRASH_TIME = 24 * 3600  # The clock of the log does not run during sleep
 PRUNE = 10000
 MAX_FOUND = 1000
@@ -178,26 +187,31 @@ class Database:
                 "INSERT INTO events (time, host, action, what, details) VALUES (?, ?, ?, ?, ?)",
                 [(round(time, 1), host, *change) for change in changes])
 
-    def events(self, count):
-        """Returns last events, the newest first. They can be added later than they happened."""
-        with self.lock:
-            rows = self.connection.execute(
-                "SELECT time, host, action, what, details FROM events "
-                "ORDER BY time DESC, id DESC LIMIT ?",
-                (count,)).fetchall()
-        return [dict(zip(("time", "host", "action", "what", "details"), row)) for row in rows]
+    def events(self, count, show="", before=None, newer=None):
+        """Returns last events, the newest first. They can be added later than they happened.
 
-    def events_around(self, time, count):
-        """Returns events before and after the given time, the newest first."""
-        columns = "id, time, host, action, what, details"
+        Show is one of SHOWN. Before and newer are time and ID of an event, and the ones closest to
+        it are returned.
+        """
+        where, values = [SHOWN[show]], []
+        if before is not None:
+            where.append("(time, id) < (?, ?)")
+            values.extend(before)
+        if newer is not None:
+            where.append("(time, id) > (?, ?)")
+            values.extend(newer)
+        order = "DESC" if newer is None else "ASC"
         with self.lock:
             rows = self.connection.execute(
-                f"SELECT * FROM (SELECT {columns} FROM events WHERE time <= ? "
-                "ORDER BY time DESC, id DESC LIMIT ?) UNION ALL "
-                f"SELECT * FROM (SELECT {columns} FROM events WHERE time > ? "
-                "ORDER BY time, id LIMIT ?)", (time, count // 2, time, count // 2)).fetchall()
-        rows.sort(key=lambda row: (row[1], row[0]), reverse=True)
-        return [dict(zip(("time", "host", "action", "what", "details"), row[1:])) for row in rows]
+                f"SELECT {', '.join(EVENT)} FROM events WHERE {' AND '.join(where)} "
+                f"ORDER BY time {order}, id {order} LIMIT ?", (*values, count)).fetchall()
+        return [dict(zip(EVENT, row)) for row in (rows if newer is None else reversed(rows))]
+
+    def events_around(self, time, count, show=""):
+        """Returns events before and after the given time, the newest first."""
+        place = time, MAX_ID
+        return (self.events(count // 2, show, newer=place)
+                + self.events(count // 2, show, before=place))
 
     def offline_since(self, host, time):
         """Returns when the host went offline, None if it was online at the given time.
@@ -207,7 +221,8 @@ class Database:
         with self.lock:
             row = self.connection.execute(
                 "SELECT time, action, what FROM events WHERE host = ? AND time <= ? "
-                "AND action NOT IN ('note', 'error', 'warning') ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
+                "AND action NOT IN ('note', 'error', 'warning') "
+                "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
         return row[0] if row and row[1:] == ("removed", "Agent") else None
 
     def save_topology(self, time, host, topology, replace=None):
