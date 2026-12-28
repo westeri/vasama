@@ -265,6 +265,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .trace td:last-child, .trace th:last-child { width: 100%; }
 .trace .packet { cursor: pointer; }
 .trace .packet:hover td, .trace .packet:focus-visible td, .trace .open td { background: var(--hover); }
+.trace .near td { background: var(--hover); box-shadow: inset 0 1px var(--link), inset 0 -1px var(--link); }
 .trace td:nth-child(-n+2) { color: var(--ink-2); }
 .trace .sent td.type { color: var(--focus); }
 .trace .received td.type { color: var(--good); }
@@ -2991,6 +2992,7 @@ async function traceAt(f) {
   if (at < 0) return;
   if (at >= traceRows) extendTrace(at + TRACE_ROWS - traceRows);
   const row = traceBox.querySelectorAll("tr.packet")[at];
+  row.classList.add("near");
   row.scrollIntoView({ block: "center" });
   row.focus({ preventScroll: true });
 }
