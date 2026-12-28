@@ -253,7 +253,7 @@ def run_margining(device, command):
     other = device.adapter(command["adapter"] + 1)
     if other.is_lane1 and other.state.startswith("CL") and other.state != "CLd":
         lanes.append("1")
-    speed = (supported_speeds(lane_fields(adapter)["Current Link Speed"]) or [None])[0]
+    speed = link_speed(lane_fields(adapter))
     if not margining.caps["hardware"]:
         return [{**m, "speed": speed} for m in run_software(margining, command["test"], lanes)]
     if margining.caps["all_lanes"]:
@@ -319,6 +319,10 @@ def lane_fields(adapter):
     return adapter.register("LANE_ADP_CS_1", cached=False).fields()
 
 
+def link_speed(fields):
+    return (supported_speeds(fields["Current Link Speed"]) or [None])[0]
+
+
 def wait_link(adapter):
     """Waits until the link is up again. Returns speed of it."""
     deadline = time.monotonic() + LINK_TIME
@@ -327,7 +331,7 @@ def wait_link(adapter):
         with contextlib.suppress(OSError):
             fields = lane_fields(adapter)
             if fields["Adapter State"] in LINK_UP:
-                return (supported_speeds(fields["Current Link Speed"]) or [None])[0]
+                return link_speed(fields)
         time.sleep(0.2)
     raise ValueError("the link did not come up again")
 
@@ -353,7 +357,9 @@ def retrain(device, number, speed):
     reset_port(device, number)
     if before["Adapter State"] in LINK_UP:
         found = wait_link(lane0)
-        if found != speed:
+        # The other end can be slower, so the same speed as before is fine if nothing was changed.
+        same = target_speed(before["Target Link Speed"]) == speed
+        if found != speed and not (same and found == link_speed(before)):
             raise ValueError(f"the link is Gen {found} now, the other end or the cable may not "
                              f"support Gen {speed}")
 

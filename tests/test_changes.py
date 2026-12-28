@@ -221,6 +221,17 @@ class Changes(unittest.TestCase):
             self.run_change({**RETRAIN, "speed": 4}, port.device())
         self.assertEqual((port.target, port.resets), ([14, 14], 1))
 
+    def test_retrain_slower_peer(self):
+        # The target is higher than what the other end supports.
+        port = Lanes(target=14, supported=14, peer=3)
+        self.run_change({**RETRAIN, "speed": 4}, port.device())
+        self.assertEqual((port.target, port.resets), ([14, 14], 1))
+        # It gets slower than it was.
+        port = Lanes(target=14, supported=14, peer=4)
+        self.sleep.side_effect = lambda _: setattr(port, "peer", 3)
+        with self.assertRaisesRegex(ValueError, "Gen 3 now"):
+            self.run_change({**RETRAIN, "speed": 4}, port.device())
+
     def test_retrain_refused(self):
         for port, speed in ((Lanes(), 4), (Lanes(upstream=True), 2), (Lanes(disabled=(1, 1)), 2),
                             (Lanes(supported=14, disabled=(0, 1)), 4)):
