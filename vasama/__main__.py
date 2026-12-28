@@ -2,6 +2,7 @@
 """Command line of vasama."""
 
 import argparse
+import importlib.util
 import json
 import os
 import pathlib
@@ -128,34 +129,21 @@ def test(args):
 
 
 def add_test(commands):
+    from . import tests
+
     parser = commands.add_parser(
         "test", help="test a link, the collector must be running on this system",
         description="Exit status is 0 if the test passed, 1 if it failed and 2 if it could not be run "
                     "or was stopped.")
     commands = parser.add_subparsers(dest="test", required=True)
-    for name, text in (("link", "measure margins of all the receivers of a link"),
-                       ("data", "send data between two hosts")):
-        command = commands.add_parser(name, help=text)
+    for name, found in tests.TESTS.items():
+        command = commands.add_parser(name, help=found.help)
         command.add_argument("host", help="name of the host")
         command.add_argument("place", metavar="PORT",
                              help="lane adapter of a router such as 0-0:1, or a device such as 0-1 for the "
                                   "link to it")
-        if name == "link":
-            command.add_argument("-n", "--trainings", type=int, default=0, metavar="COUNT",
-                                 help="train the link this many times and measure again after each. This "
-                                      "disconnects everything behind the port")
-            command.add_argument("-m", "--margins", action="append", choices=("voltage", "time"),
-                                 help="measure only these, both by default")
-        else:
-            command.add_argument("-t", "--time", type=int, default=10, metavar="SECONDS",
-                                 help="how long to send, 10 by default")
-            command.add_argument("--one-at-a-time", action="store_true",
-                                 help="do not send to both directions at the same time")
-        command.add_argument("-k", "--keep-going", action="store_true",
-                             help="count the failures and continue, ends only if the link stays down or a "
-                                  "kernel crashes")
-        command.add_argument("--strict", action="store_true",
-                             help="warnings from the kernels make the test fail too")
+        for setting in found.all_settings():
+            setting.add_option(command)
         command.add_argument("--json", action="store_true", help="write all the results as JSON")
         command.add_argument("-q", "--quiet", action="store_true", help="do not show the progress")
         command.add_argument("-d", "--directory", default=data_directory(),
@@ -199,7 +187,9 @@ def main():
     command.set_defaults(run=agent)
 
     add_collector(commands)
-    add_test(commands)
+    # The hosts have only what the agent needs.
+    if importlib.util.find_spec(".tests", __package__):
+        add_test(commands)
 
     args = parser.parse_args()
     args.run(args)

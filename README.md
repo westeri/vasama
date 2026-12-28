@@ -275,6 +275,27 @@ the test passed, 1 if it failed and 2 if it could not be run or was stopped. The
 when something fails, use `--keep-going` to count the failures instead. A kernel crash
 always fails the test, warnings from the kernel only with `--strict`.
 
+Each test is one file in `vasama/tests`. It tells what can be set and what it does, and the
+page and the command line are made from that. To add one:
+
+```python
+class MyTest(Run):
+    name, title, button = "mine", "Test something of link", "Test something"
+    help = text = "What this does"
+    settings = (Number("count", "Times", 10, ("-n", "--count"), "how many times", 1, 1000),)
+
+    def execute(self):
+        for number in self.repeat(self.settings["count"]):
+            with self.attempt(f"time {number}"):
+                result = self.change(host, command)
+                if not result["done"]:
+                    raise Failure(result["message"])
+                self.add_value("Something", value, "ms")
+```
+
+Then add it to `TESTS` in `vasama/tests/__init__.py`. The values are drawn in the page. The
+agent does only what it knows, see `COMMANDS` in `vasama/changes.py`.
+
 ## Without the collector
 
 Take the state with `tbdump --export` and open it in the browser. This needs the Python

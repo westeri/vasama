@@ -28,8 +28,8 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, database, history, image, kernellog, lab, page, registers,
-               runs, states, streams, traces)
-from .runs import Refused
+               states, streams, tests, traces)
+from .links import Refused
 
 MAX_STATE = 4 << 20
 MAX_RESULT = 16 << 20
@@ -490,7 +490,7 @@ class Collector:
 
     def start_run(self, spec, who):
         """Starts a test, returns ID of it."""
-        run = runs.create(self, self.lab(), runs.check(spec), who)
+        run = tests.create(self, self.topology(), spec, who)
         with self.changed:
             self.check_running(run.hosts)
             for name in run.hosts:
@@ -778,37 +778,49 @@ class Collector:
     def sequence(self):
         return f"{self.instance}-{self.version}"
 
+    def current_hosts(self):
+        """Needs the lock."""
+        self.refresh()
+        hosts = [
+            {
+                # This is shared by the threads and combine() adds to these.
+                **json.loads(json.dumps(self.hosts[i])),
+                "name": self.agents[i]["name"],
+                "online": online,
+                "readable": i in self.readable,
+                "testable": i in self.changeable and "data" in self.allowed[i],
+                "refreshable": i in self.readable and "refresh" in self.allowed[i],
+                "changeable": i in self.changeable,
+                "saveable": i in self.readable and "state" in self.allowed[i],
+                "traceable": i in self.changeable and "trace" in self.allowed[i],
+                "writable": i in self.writable,
+                "last_seen": int(self.seen.get(i, 0)),
+                "agent": self.version_of.get(i),
+                "agent_current": self.version_of.get(i) == self.agent_version,
+            }
+            for i, online in self.online.items()
+        ]
+        return sorted(hosts, key=lambda h: h["name"])
+
+    def topology(self):
+        """Returns only the hosts and how they are connected."""
+        with self.changed:
+            hosts = self.current_hosts()
+        return lab.combine(hosts)
+
     def lab(self):
         with self.changed:
-            self.refresh()
-            hosts = [
-                {
-                    # This is shared by the threads and combine() adds to these.
-                    **json.loads(json.dumps(self.hosts[i])),
-                    "name": self.agents[i]["name"],
-                    "online": online,
-                    "readable": i in self.readable,
-                    "testable": i in self.changeable and "data" in self.allowed[i],
-                    "refreshable": i in self.readable and "refresh" in self.allowed[i],
-                    "changeable": i in self.changeable,
-                    "saveable": i in self.readable and "state" in self.allowed[i],
-                    "traceable": i in self.changeable and "trace" in self.allowed[i],
-                    "writable": i in self.writable,
-                    "last_seen": int(self.seen.get(i, 0)),
-                    "agent": self.version_of.get(i),
-                    "agent_current": self.version_of.get(i) == self.agent_version,
-                }
-                for i, online in self.online.items()
-            ]
+            hosts = self.current_hosts()
             sequence = self.sequence()
             awaited = self.awaited
             running = {r.number: {"id": r.number, "title": r.title, "hosts": r.hosts}
                        for r in self.running.values()}
             events = self.database.events(SHOWN_EVENTS)
-        hosts.sort(key=lambda h: h["name"])
-        return {**lab.combine(hosts), "checks": self.current_problems([h["name"] for h in hosts]),
+        combined = lab.combine(hosts)
+        return {**combined, "checks": self.current_problems([h["name"] for h in hosts]),
                 "sequence": sequence, "history": events, "awaited": awaited,
-                "running": list(running.values()),
+                "running": list(running.values()), "tests": [t.describe() for t in tests.TESTS.values()],
+                "available": tests.available(combined),
                 "saved_since": self.database.first_topology()}
 
     def past_lab(self, when):
@@ -1201,7 +1213,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self.server.collector.change(request["host"], request["command"], who))
             return
         if self.path == "/api/run":
-            self.change(runs.SPEC, self.server.collector.start_run)
+            self.change(tests.SPEC, self.server.collector.start_run)
             return
         if self.path == "/api/stop":
             self.change({"id": int}, lambda request, who:

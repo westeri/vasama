@@ -9,7 +9,8 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import collector, runs, streams
+from vasama import collector, links, runs, streams, tests
+from vasama.tests import link as link_test
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -146,15 +147,15 @@ class Runs(unittest.TestCase):
     def test_links(self):
         self.connect()
         data = self.collector.lab()
-        (link,) = runs.links(data)
+        (link,) = links.links(data)
         self.assertEqual(link["name"], "lab1 0-0 port 1 – lab2 0-0 port 3")
         self.assertEqual([p["device"] for p in link["peers"]], ["0-1", "0-3"])
         for args in (("lab1", "0-0", 1), ("lab1", "0-1"), ("lab2", "0-0", 3), ("lab2", "0-3")):
-            self.assertEqual(runs.find_link(data, *args), link)
+            self.assertEqual(links.find_link(data, *args), link)
         for args in (("lab1", "0-0", 3), ("lab1", "0-3"), ("lab1", "0-0"), ("lab3", "0-1")):
-            with self.assertRaises(runs.Refused):
-                runs.find_link(data, *args)
-        self.assertEqual([r["name"] for r in runs.receivers(data, link)],
+            with self.assertRaises(links.Refused):
+                links.find_link(data, *args)
+        self.assertEqual([r["name"] for r in links.receivers(data, link)],
                          ["lab1 0-0 port 1", "lab2 0-0 port 3"])
 
     def test_retimers(self):
@@ -163,7 +164,7 @@ class Runs(unittest.TestCase):
                      host(PEER_UUID, peer("0-3", HOST_UUID, 3), adapter=3,
                           retimers=[retimer(3, 1), retimer(3, 2)]))
         data = self.collector.lab()
-        self.assertEqual([r["name"] for r in runs.receivers(data, runs.links(data)[0])],
+        self.assertEqual([r["name"] for r in links.receivers(data, links.links(data)[0])],
                          ["lab1 0-0 port 1", "lab1 0-0 port 1 retimer 1",
                           "lab2 0-0 port 3 retimer 1", "lab2 0-0 port 3"])
 
@@ -175,7 +176,7 @@ class Runs(unittest.TestCase):
         run = self.run_test(margins=["voltage"], device="0-1", adapter=None)
         self.assertEqual((run["outcome"], run["hosts"]), ("passed", ["lab1"]))
         self.assertEqual([(c["device"], c["adapter"]) for _, c in self.commands], [("0-0", 1), ("0-1", 2)])
-        with self.assertRaisesRegex(runs.Refused, "two hosts"):
+        with self.assertRaisesRegex(links.Refused, "two hosts"):
             self.start("data")
 
     def test_same_host(self):
@@ -260,7 +261,7 @@ class Runs(unittest.TestCase):
             RETRAIN in self.operations() and c["operation"] == MARGINING) else {}
         run = self.run_test(trainings=2)
         self.assertEqual(run["reason"], "lab1 0-0 port 1: no (training 1 of 2)")
-        self.assertEqual(self.operations(), [MARGINING] * 4 + [RETRAIN] + [MARGINING] * runs.TRIES)
+        self.assertEqual(self.operations(), [MARGINING] * 4 + [RETRAIN] + [MARGINING] * link_test.TRIES)
 
     def test_link_stays_down(self):
         self.connect()
@@ -329,9 +330,9 @@ class Runs(unittest.TestCase):
         started.wait(5)
         self.assertEqual([r["id"] for r in self.collector.lab()["running"]], [number])
         reset = {"operation": "reset-port", "device": "0-0", "uuid": PEER_UUID, "adapter": 3}
-        with self.assertRaisesRegex(runs.Refused, "running a test: Test link"):
+        with self.assertRaisesRegex(links.Refused, "running a test: Test link"):
             self.collector.change("lab2", reset, "me")
-        with self.assertRaisesRegex(runs.Refused, "running a test"):
+        with self.assertRaisesRegex(links.Refused, "running a test"):
             self.start("data")
         self.collector.stop_run(number)
         (run,) = self.collector.runs(number)
@@ -339,7 +340,7 @@ class Runs(unittest.TestCase):
         go.set()
         run = self.wait(number)
         self.assertEqual((run["outcome"], len(self.commands)), ("stopped", 1))
-        with self.assertRaises(runs.Refused):
+        with self.assertRaises(links.Refused):
             self.collector.stop_run(number)
         self.assertTrue(self.collector.change("lab2", reset, "me")["done"])
 
@@ -359,11 +360,46 @@ class Runs(unittest.TestCase):
 
     def test_collector_fails(self):
         self.connect()
-        with (unittest.mock.patch.object(runs.LinkTest, "measure", side_effect=KeyError("x")),
+        with (unittest.mock.patch.object(link_test.LinkTest, "measure", side_effect=KeyError("x")),
               unittest.mock.patch("traceback.print_exc")):
             run = self.run_test()
         self.assertEqual(run["outcome"], "failed")
         self.assertEqual(self.collector.running, {})
+
+    # Adding tests
+
+    def test_new_test(self):
+        class New(runs.Run):
+            name, title, button, help = "new", "Try", "Try", "try it"
+            settings = (runs.Number("count", "Count", 2, ("--count",), "", 1, 5),)
+
+            def execute(self):
+                for number in self.repeat(self.settings["count"]):
+                    with self.attempt(f"number {number}"):
+                        if number == 2:
+                            raise runs.Failure("two")
+                        self.add_value("Speed", number * 1.5, "m/s")
+
+        self.connect()
+        with unittest.mock.patch.dict(tests.TESTS, new=New):
+            data = self.collector.lab()
+            self.assertIn("new", data["available"]["lab2 0-0 3"])
+            self.assertEqual([s["name"] for s in data["tests"][-1]["settings"]], ["count", "keep_going"])
+            run = self.run_test("new", count=3, keep_going=True)
+            self.assertEqual((run["outcome"], run["summary"]), ("failed", "Speed 1.5 – 4.5 m/s"))
+            self.assertEqual(len(run["results"]["failures"]), 1)
+            with self.assertRaisesRegex(ValueError, "invalid count"):
+                self.start("new", count=6)
+
+    def test_available(self):
+        self.connect()
+        found = self.collector.lab()["available"]
+        self.assertEqual(found, {"lab1 0-0 1": ["link", "data"], "lab2 0-0 3": ["link", "data"]})
+        for test in tests.TESTS.values():
+            for setting in test.all_settings():
+                self.assertTrue(setting.is_valid(setting.default), setting.name)
+                for value, _ in getattr(setting, "choices", ()):
+                    self.assertTrue(setting.is_valid(value), setting.name)
 
     # Data test
 

@@ -583,6 +583,7 @@ class Network(unittest.TestCase):
         self.assertEqual(self.run_client("link", "lab2", "0-0:3"), (
             2, "", "Error: there is no host called lab2\n"))
         self.assertIn("is not a port", self.run_client("link", "lab2", "x")[2])
+        self.assertIn("invalid margins value: 'x'", self.run_client("link", "lab2", "0-0:3", "-m", "x")[2])
         run = {
             "id": 7, "title": "Test link x", "outcome": "passed", "reason": "", "summary": "lowest 50 mV",
             "results": {"failures": [], "kernel": [], "receivers": [{"name": "x", "failed": {"time": "no"}}]},

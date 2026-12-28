@@ -12,7 +12,7 @@ import sys
 import time
 import urllib.parse
 
-from . import certificates
+from . import certificates, tests
 
 PASSED, FAILED, NOT_RUN = 0, 1, 2
 CONNECTION_WAIT = 60  # The collector can be restarted
@@ -121,11 +121,7 @@ def run(args):
             print(text, file=sys.stderr, flush=True)
         shown = text
 
-    settings = {"keep_going": args.keep_going, "strict": args.strict}
-    if args.test == "link":
-        settings.update(margins=args.margins or ["voltage", "time"], trainings=args.trainings)
-    else:
-        settings.update(seconds=args.time, both=not args.one_at_a_time)
+    settings = {s.name: getattr(args, s.name) for s in tests.TESTS[args.test].all_settings()}
     try:
         collector = Collector(args.directory, args.url)
         number = collector.start(
