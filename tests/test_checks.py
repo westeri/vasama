@@ -321,12 +321,13 @@ class Kernel(unittest.TestCase):
             (3, "WARNING: drivers/foo/bar.c:15 at foo_bar+0x8c/0xb0 [foo], CPU#0: python3/813"),
             (4, "WARNING: CPU: 1 PID: 12 at kernel/foo.c:1 foo+0x1/0x2"),
             (5, "WARNING: possible circular locking dependency detected"),
-            (6, "foo 0-1: failed to read, DEBUG: 1"),
+            (6, f"WARNING: {where}, CPU#2: python3/813"),
+            (7, "foo 0-1: failed to read, DEBUG: 1"),
         ), [
-            ("warning", 1, 2, f"WARNING: {where}"),
-            ("warning", 3, 1, "WARNING: drivers/foo/bar.c:15 at foo_bar+0x8c/0xb0 [foo]"),
-            ("warning", 4, 1, "WARNING: kernel/foo.c:1 foo+0x1/0x2"),
+            ("warning", 6, 3, f"WARNING: {where}"),
             ("warning", 5, 1, "WARNING: possible circular locking dependency detected"),
+            ("warning", 4, 1, "WARNING: kernel/foo.c:1 foo+0x1/0x2"),
+            ("warning", 3, 1, "WARNING: drivers/foo/bar.c:15 at foo_bar+0x8c/0xb0 [foo]"),
         ])
 
     def test_crashes(self):
@@ -339,10 +340,10 @@ class Kernel(unittest.TestCase):
             (300, "watchdog: BUG: soft lockup - CPU#1 stuck for 26s! [foo:12]"),
             (400, "rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:"),
         ), [
-            ("error", 1, 1, "BUG: kernel NULL pointer dereference, address: 0000000000000010"),
-            ("error", 200, 1, "INFO: task foo:12 blocked for more than 120 seconds."),
-            ("error", 300, 1, "watchdog: BUG: soft lockup - CPU#1 stuck for 26s! [foo:12]"),
             ("error", 400, 1, "rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:"),
+            ("error", 300, 1, "watchdog: BUG: soft lockup - CPU#1 stuck for 26s! [foo:12]"),
+            ("error", 200, 1, "INFO: task foo:12 blocked for more than 120 seconds."),
+            ("error", 1, 1, "BUG: kernel NULL pointer dereference, address: 0000000000000010"),
         ])
 
 
@@ -483,6 +484,7 @@ class Live(test_network.Network):
             # This works without the state too.
             (found,) = self.checks()["findings"]
             self.assertEqual((found["count"], found["node"], found["severity"]), (i - 1, None, "warning"))
+            self.assertEqual((found["first"]["timestamp"], found["timestamp"]), (102, 100 + i))
         found = crashes(f"?after={before['last']}")
         self.assertEqual([(f["host"], f["count"]) for f in found["findings"]], [("lab2", 2)])
         self.assertEqual(crashes(f"?after={found['last']}")["findings"], [])

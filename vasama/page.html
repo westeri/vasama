@@ -1233,7 +1233,7 @@ async function kernelReports(after = null) {
 function reportText(findings) {
   const totals = new Map();
   for (const f of findings) totals.set(f.host, (totals.get(f.host) || 0) + f.count);
-  return [...totals].map(([host, n]) => `Kernel of ${host} reported ${count(n, "problem")} during this, see Problems`).join(" · ");
+  return [...totals].map(([host, n]) => `Kernel of ${host} reported problems ${count(n, "time")} during this, see Problems`).join(" · ");
 }
 $("change").querySelector("form").addEventListener("submit", async ev => {
   ev.preventDefault();
@@ -2279,14 +2279,15 @@ table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
 // What the checks found from the last saved state and trace of each host.
 const manyHosts = (lab.checks || []).length > 1;
 const problems = (lab.checks || []).flatMap(c => c.findings.map(f => ({ ...f, trace: c.trace })));
-const problemTime = f => {
+const problemTime = f => {  // The last one if there are many
   if (f.time === null) return "";
   const time = new Date(f.time * 1000), today = time.toDateString() === new Date().toDateString();
   const clock = `${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")}`;
   return live && !today ? `${time.toLocaleDateString()} ${clock}` : clock;
 };
+const bootTime = f => `${new Date(f.time * 1000).toLocaleString()}, ${f.timestamp.toFixed(6)} from boot`;
 const problemPlace = f => f.node === null ? "Kernel" : f.node + (f.retimer !== null ? ` port ${f.adapter} retimer ${f.retimer}` : f.adapter !== null ? ` port ${f.adapter}` : "");
-const problemText = f => f.count > 1 ? `${f.message} (${f.count} times)` : f.message;
+const problemText = f => f.count > 1 ? `${f.message} (${f.count} times since ${problemTime(f.first)})` : f.message;
 function selectProblem(f, tr) {
   const key = `${f.host}/${f.node}`, place = index.get(key);
   const retimer = place && f.retimer !== null && place.node.retimers.find(r => r.adapter === f.adapter && r.index === f.retimer);
@@ -2301,7 +2302,7 @@ function selectProblem(f, tr) {
   }
   select(what, "Problem", [
     ["What", f.message], ["Times", f.count > 1 ? f.count : null], ["Where", `${f.host} ${problemPlace(f)}`], ["Severity", f.severity],
-    [f.count > 1 ? "First" : "Time", f.time === null ? null : `${new Date(f.time * 1000).toLocaleString()}, ${f.timestamp.toFixed(6)} from boot`],
+    ["First", f.count > 1 ? bootTime(f.first) : null], [f.count > 1 ? "Last" : "Time", f.time === null ? null : bootTime(f)],
     ["See", f.reference],
   ], null, actions);
   tr.classList.add("selected");

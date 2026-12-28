@@ -374,7 +374,10 @@ def is_crash(text):
 
 
 def kernel_findings(name, messages):
-    """Returns crashes and warnings in the kernel log, the same ones only once."""
+    """Returns crashes and warnings in the kernel log, the last one first.
+
+    The same ones are there only once with the time of the last one.
+    """
     found = {}
     crashed = None
     for m in messages:
@@ -391,11 +394,13 @@ def kernel_findings(name, messages):
         text = RUNNING.sub("", text)
         key = re.sub(r"\b(0x)?[0-9a-f]{8,}\b", "", text)
         if key not in found:
-            found[key] = {**finding("error" if is_error else "warning", text, None, None,
-                                    timestamp=m["timestamp"]),
-                          "host": name, "node": None, "time": m["time"], "count": 0}
-        found[key]["count"] += 1
-    return list(found.values())
+            found[key] = {**finding("error" if is_error else "warning", text, None, None),
+                          "host": name, "node": None, "count": 0,
+                          "first": {"time": m["time"], "timestamp": m["timestamp"]}}
+        # Added again so that these are in the order of the last ones.
+        same = found.pop(key)
+        found[key] = {**same, "time": m["time"], "timestamp": m["timestamp"], "count": same["count"] + 1}
+    return list(reversed(found.values()))
 
 
 def add_kernel(result, messages):
