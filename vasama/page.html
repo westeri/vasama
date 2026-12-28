@@ -396,7 +396,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <select id="trace-router" aria-label="Router"></select>
         <select id="trace-type" aria-label="Packets"><option value="">All packets</option><option value="Write">Writes</option><option value="Read">Reads</option><option value="other">Everything else</option><option value="bad">Errors</option></select>
         <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
-        <button type="button" id="trace-save" title="For tbtrace dump --input">Download</button>
+        <button type="button" id="trace-save" title="Packets, registers and kernel log, for tbtrace dump --html --input">Download</button>
         <button type="button" id="trace-run"></button>
       </div>
       <div class="pane problems" id="problems" role="tabpanel" aria-labelledby="tab-problems" tabindex="0" hidden></div>
@@ -3410,7 +3410,7 @@ if (hasTrace) {
   $("trace-run").addEventListener("click", runTrace);
   // There is one file for each host.
   $("trace-save").addEventListener("click", () => {
-    for (const { id } of traceGroup) download(`/api/trace?id=${id}&raw=1`);
+    for (const { id } of traceGroup) download(`/api/trace?id=${id}&raw=full`);
   });
   traceBox.addEventListener("scroll", () => {
     if (traceRows < traceShown.length && traceBox.scrollHeight - traceBox.scrollTop - traceBox.clientHeight < TRACE_NEAR) extendTrace();

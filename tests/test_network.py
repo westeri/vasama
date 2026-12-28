@@ -810,6 +810,26 @@ class Network(unittest.TestCase):
         events = json.loads(self.get("/api/lab")[1])["history"]
         self.assertEqual([e["what"] for e in events], ["Stop tracing"] * 2 + ["Start tracing"] * 2)
 
+    def test_trace_with_registers(self):
+        self.start_agent()
+        now, db = time.time(), self.server.collector.database
+        raw = "# tracer: nop\n a-1 [0] ..... 100.500000: tb_tx: x\n a-1 [0] ..... 102.500000: tb_rx: y"
+        entries = [{"time": now - 4}, {"time": now - 2}]
+        db.add_trace(now, "lab2", {"entries": entries, "registers": [], "lost": 0, "raw": raw})
+        # The state was not saved.
+        self.assertEqual(self.get("/api/trace?id=1&raw=full"), (200, raw.encode()))
+
+        db.add_state(now + 1, "lab2", None, "change", b'{"format": 1, "devices": [1], "boot_time": 5, "time": 6}')
+        # The host was suspended for 50 s after the boot.
+        db.add_log("lab2", "1", [
+            {"seq": i, "time": now - age, "timestamp": 52.5 - age, "level": level, "text": text}
+            for i, (age, level, text) in enumerate(((60, 6, "old"), (3, 4, "one"), (2, None, "two\nlines")))])
+        state = json.loads(self.get("/api/trace?id=1&raw=full")[1])
+        self.assertEqual((state["devices"], state["trace"]), ([1], raw.split("\n")))
+        self.assertEqual((state["time"], state["boot_time"]), (round(now), round(now - 104.5)))
+        self.assertEqual(state["dmesg"], ["<4>[  101.500000] one", "[  102.500000] two", "lines"])
+        self.assertEqual(self.get("/api/trace?id=1&raw=1"), (200, raw.encode()))
+
     def test_trace_fails(self):
         self.start_agent()
         with (unittest.mock.patch.object(changes, "run", return_value=[]),

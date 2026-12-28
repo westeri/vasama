@@ -183,8 +183,8 @@ because reading those would fill the trace.
 Select a packet to see the contents. Requests are shown with the answer and how long
 it took, and answers with what was asked.
 
-Download gives the trace as it was in the kernel, use `tbtrace dump --input` to
-see it. Only trace on a system where nobody else uses the trace buffer of the
+Download gives a file that has the packets, the kernel log at that time and the
+registers of the devices. `tbtrace dump --html --input` makes a page of it. Only trace on a system where nobody else uses the trace buffer of the
 kernel.
 
 ## Images

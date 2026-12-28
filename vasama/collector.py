@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, checks, compare, database, history, image, kernellog, lab, page, registers,
+from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, lab, page, registers,
                states, streams, tests, traces)
 from .links import Refused
 
@@ -329,6 +329,18 @@ class Collector:
         """Returns the raw trace, and time of the last packet."""
         entries = self.database.find_trace(number)["entries"]
         return self.database.find_raw_trace(number)[2], entries[-1]["time"] if entries else None
+
+    def trace_state(self, number):
+        """Returns state that has the trace too, None if the state was not saved."""
+        trace = self.database.find_trace(number)
+        name, when, raw = self.database.find_raw_trace(number)
+        found = self.database.state_at(name, when)
+        if not found:
+            return None
+        times = [e["time"] for e in trace["entries"]] or [when]
+        messages = self.database.messages(name, times[0] - export.AROUND, times[-1] + export.AROUND)
+        return export.trace_state(self.database.find_state(found["id"])[2], trace,
+                                  raw.decode(errors="replace"), messages)
 
     def current_problems(self, names):
         with self.checking:
@@ -1069,7 +1081,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             found = database.find_raw_trace(int(number))
             if found:
                 host, created, raw = found
-                self.download(raw, host, created, "trace", "text/plain; charset=utf-8")
+                state = query["raw"][0] == "full" and self.server.collector.trace_state(int(number))
+                if state:
+                    self.download(state, host, created, "json", "application/json")
+                else:
+                    self.download(raw, host, created, "trace", "text/plain; charset=utf-8")
                 return
         else:
             found = database.find_trace(int(number))

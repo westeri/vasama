@@ -556,6 +556,16 @@ class Database:
                 "FROM boots WHERE host = ?", (host,)).fetchall()
         return max((started for started, in rows if started is not None and started <= time), default=0)
 
+    def messages(self, host, since, until):
+        """Returns the kernel log between the times. All of it is from the same boot."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT log.boot, log.time, timestamp, level, text FROM log JOIN boots ON boots.id = log.boot "
+                "WHERE host = ? AND log.time BETWEEN ? AND ? ORDER BY log.boot, seq",
+                (host, since, until)).fetchall()
+        return [dict(zip(("time", "timestamp", "level", "text"), row[1:])) for row in rows
+                if row[0] == rows[-1][0]]
+
     def add_run(self, run):
         """Returns ID of the test."""
         with self.lock, self.connection as db:
