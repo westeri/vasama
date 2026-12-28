@@ -2403,11 +2403,13 @@ async function findLog(extra = {}) {
     if (response.status !== 200) throw new Error(response.status);
     return response.json();
   }
-  const end = extra.before_id === undefined ? lab.log.length : extra.before_id;
-  const messages = lab.log.map((m, id) => ({ ...m, id })).slice(0, end).filter(m =>
+  const { before, before_id, newer, newer_id } = extra;
+  const messages = lab.log.map((m, id) => ({ ...m, id })).filter(m =>
+    (before === undefined || m.time < before || (m.time === before && m.id < before_id)) &&
+    (newer === undefined || m.time > newer || (m.time === newer && m.id > newer_id)) &&
     logHosts.includes(m.host) && m.text.toLowerCase().includes(text.toLowerCase()) &&
     (level === "" || (m.level !== null && m.level <= level)));
-  return { messages: messages.slice(-LOG_COUNT), last: 0 };
+  return { messages: newer === undefined ? messages.slice(-LOG_COUNT) : messages.slice(0, LOG_COUNT), last: 0 };
 }
 function logLines(messages) {
   return messages.map(m => {
