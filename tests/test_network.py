@@ -546,6 +546,33 @@ class Network(unittest.TestCase):
             self.start_agent()
             self.assertEqual(json.loads(self.change(RESET)[1]), {"done": False, "message": "broken", "margins": []})
 
+    def test_runs(self):
+        self.start_agent()
+        spec = {"test": "link", "host": "lab2", "device": "0-0", "adapter": 3, "settings": {}}
+
+        def post(path, data, password=None):
+            context = ssl.create_default_context(cafile=self.store.certificate)
+            connection = http.client.HTTPSConnection("127.0.0.1", self.port, context=context)
+            with contextlib.closing(connection):
+                auth = base64.b64encode(b"mika:" + self.server.password).decode()
+                connection.request("POST", path, json.dumps(data), {
+                    "Authorization": f"Basic {auth}",
+                    "X-Change-Password": password or self.server.change_password.decode()})
+                response = connection.getresponse()
+                return response.status, response.read()
+        self.assertEqual(post("/api/run", spec), (409, b"there is no link in 0-0 port 3"))
+        self.assertEqual(post("/api/run", {**spec, "test": "x"})[0], 400)
+        self.assertEqual(post("/api/stop", {"id": 1})[0], 409)
+        for path, data in (("/api/run", spec), ("/api/stop", {"id": 1})):
+            self.assertEqual(post(path, data, "wrong")[0], 403)
+        with unittest.mock.patch.object(self.server.collector, "start_run", return_value={"id": 7}) as start:
+            self.assertEqual(post("/api/run", spec), (200, b'{"id": 7}'))
+            start.assert_called_once_with(spec, "mika (127.0.0.1)")
+
+        self.assertEqual(self.get("/api/runs"), (200, b"[]"))
+        self.assertEqual(self.get("/api/runs?id=1")[0], 404)
+        self.assertEqual(self.get("/api/runs?id=x")[0], 400)
+
     def test_margins(self):
         margin = {"lane": 0, "margin": "low", "eye": None, "value": 97.5, "unit": "mV", "exceeds": False,
                   "limit": 200, "speed": 3, "ber": 1e-6}

@@ -28,7 +28,8 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, database, history, image, kernellog, lab, page, registers,
-               states, streams, traces)
+               runs, states, streams, traces)
+from .runs import Refused
 
 MAX_STATE = 4 << 20
 MAX_RESULT = 16 << 20
@@ -38,6 +39,7 @@ OFFLINE = 75  # Agents send something at least every 30 s
 LONG_POLL = 25
 SHOWN_EVENTS = 200
 MAX_EVENTS = 2000
+MAX_RUNS = 200
 JITTER = 1
 MAX_CHECKED = 200
 
@@ -55,10 +57,6 @@ MAX_HOSTS = 100
 CRASH = {"now": (int, float), "messages": [
     {"time": (int, float), "timestamp": (int, float), "level": int, "text": str}]}
 LOG = {"boot": str, "now": (int, float, type(None)), "messages": [kernellog.MESSAGE]}
-
-
-class Refused(Exception):
-    pass
 
 
 class Store:
@@ -142,6 +140,10 @@ class Collector:
         self.started = time.monotonic()
         self.awaited = []  # Hosts that have not sent anything after the start
         self.requests = {}
+        self.running = {}  # Name of the host: test that uses it
+        for run in self.database.interrupt_runs():
+            self.database.add_events(time.time(), run["hosts"][0],
+                                     [("failed", run["title"], database.INTERRUPTED)])
         self.checking = threading.Lock()
         self.checked = {}  # What was found from each state and trace
         self.problems = {}  # What is shown now
@@ -409,11 +411,13 @@ class Collector:
                 request["result"] = result
                 self.changed.notify_all()
 
-    def log_change(self, name, action, command, who, message="", margins=(), data=()):
+    def log_change(self, name, action, command, who, message="", margins=(), data=(), run=None):
         """Returns time of the event. Needs the lock."""
         now = time.time()
         what = changes.describe(command)
         self.database.add_change(now, name, who, action, command, message, margins, data)
+        if run:
+            return now  # There is only one event of the whole test
         if streams.is_test(command) and (
                 action == "requested" or action == "done" and not streams.describe_data(data)
                 or message == streams.IN_USE):
@@ -427,6 +431,12 @@ class Collector:
 
     def change(self, name, command, who):
         """Makes a change on a host and waits for the result."""
+        result = self.make_change(name, command, who)
+        del result["time"]
+        return result
+
+    def make_change(self, name, command, who, run=None):
+        """Run is the test this is part of. Returns time of the change too."""
         changes.check(command)
         with self.changed:
             self.refresh()
@@ -440,9 +450,14 @@ class Collector:
                 raise Refused("the agent is too old for this")
             if streams.is_test(command) and "data" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
-            self.wait_previous(agent, only_reads=True)
+            # The test can be looked at while it is running.
+            if not changes.is_trace(command):
+                self.check_running([name], run)
+            self.wait_previous(agent, only_reads=run is None)
+            if not changes.is_trace(command):
+                self.check_running([name], run)  # It can have been started when this was waiting
             request = self.add_request(agent, command)
-            self.log_change(name, "requested", command, who)
+            self.log_change(name, "requested", command, who, run=run)
             requested = time.time()
             self.wait_result(agent, request)
             result = request["result"]
@@ -456,7 +471,7 @@ class Collector:
                 except Refused as err:
                     result = {**result, "message": f"could not read the trace: {err}"}
             now = self.log_change(name, "done" if result["done"] else "failed", command, who,
-                                  result["message"][:200], result["margins"], result.get("data", []))
+                                  result["message"][:200], result["margins"], result.get("data", []), run)
             if request["result"] and self.is_failure(command, result) and "state" in self.allowed[agent]:
                 # Before the next step of the test changes anything.
                 try:
@@ -464,7 +479,65 @@ class Collector:
                     self.database.add_state(now, name, self.topology_of(agent, name), "failed", contents)
                 except Refused as err:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
-        return {k: result[k] for k in ("done", "message", "margins", "data") if k in result}
+        return {**{k: result[k] for k in ("done", "message", "margins", "data") if k in result}, "time": now}
+
+    def check_running(self, names, run=None):
+        """Raises Refused if another test uses any of the hosts. Needs the lock."""
+        for name in names:
+            other = self.running.get(name)
+            if other and other is not run:
+                raise Refused(f"{name} is running a test: {other.title}")
+
+    def start_run(self, spec, who):
+        """Starts a test, returns ID of it."""
+        run = runs.create(self, self.lab(), runs.check(spec), who)
+        with self.changed:
+            self.check_running(run.hosts)
+            for name in run.hosts:
+                self.wait_previous(self.find_agent(name), only_reads=True)
+            self.check_running(run.hosts)
+            run.last = self.database.last_message()
+            run.number = self.database.add_run(run.contents())
+            self.running.update(dict.fromkeys(run.hosts, run))
+            self.version += 1
+            self.changed.notify_all()
+        threading.Thread(target=self.do_run, args=(run,), daemon=True).start()
+        return {"id": run.number}
+
+    def do_run(self, run):
+        run.run()
+        with self.changed:
+            for name in run.hosts:
+                del self.running[name]
+            contents = run.contents()
+            self.database.update_run(contents)
+            action = "done" if run.outcome in ("passed", "stopped") else "failed"
+            details = "; ".join(filter(None, (
+                "stopped" if run.outcome == "stopped" else "", run.reason, run.summary)))
+            self.database.add_events(run.end, run.hosts[0], [(action, run.title, details or f"by {run.who}")])
+            self.version += 1
+            self.changed.notify_all()
+
+    def find_running(self, number):
+        with self.changed:
+            return next((r for r in self.running.values() if r.number == number), None)
+
+    def stop_run(self, number):
+        """The test ends after the change that is going on."""
+        run = self.find_running(number)
+        if not run:
+            raise Refused("the test is not running")
+        run.stop.set()
+        return {"id": number}
+
+    def runs(self, number=None):
+        """Returns the latest tests, or everything of one of them."""
+        if number is None:
+            return self.database.runs(MAX_RUNS)
+        run = self.find_running(number)
+        if run:
+            return [{**run.contents(), "progress": run.progress()}]
+        return self.database.runs(1, number)
 
     @staticmethod
     def is_read(command):
@@ -729,10 +802,13 @@ class Collector:
             ]
             sequence = self.sequence()
             awaited = self.awaited
+            running = {r.number: {"id": r.number, "title": r.title, "hosts": r.hosts}
+                       for r in self.running.values()}
             events = self.database.events(SHOWN_EVENTS)
         hosts.sort(key=lambda h: h["name"])
         return {**lab.combine(hosts), "checks": self.current_problems([h["name"] for h in hosts]),
                 "sequence": sequence, "history": events, "awaited": awaited,
+                "running": list(running.values()),
                 "saved_since": self.database.first_topology()}
 
     def past_lab(self, when):
@@ -820,7 +896,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return None
         return self.rfile.read(int(length))
 
-    def change(self):
+    def change(self, schema, make):
+        """Handles request that needs the password for changes."""
         if not self.is_viewer():
             self.refuse(http.HTTPStatus.UNAUTHORIZED)
             return
@@ -837,9 +914,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         who = self.who()
         try:
             request = json.loads(body)
-            if not lab.matches(request, {"host": str, "command": None}):
+            if not lab.matches(request, schema):
                 raise ValueError("unexpected data")
-            result = self.server.collector.change(request["host"], request["command"], who)
+            result = make(request, who)
         except (ValueError, RecursionError) as err:
             self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
         except Refused as err:
@@ -1039,6 +1116,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(http.HTTPStatus.OK, json.dumps({"messages": messages, "last": last}).encode(),
                    "application/json")
 
+    def find_runs(self, query):
+        try:
+            number = int(query["id"][0]) if "id" in query else None
+            found = self.server.collector.runs(number)
+        except (ValueError, OverflowError):
+            self.reply(http.HTTPStatus.BAD_REQUEST)
+            return
+        if number is not None and not found:
+            self.reply(http.HTTPStatus.NOT_FOUND)
+            return
+        self.reply(http.HTTPStatus.OK, json.dumps(found if number is None else found[0]).encode(),
+                   "application/json")
+
     def find_crashes(self, query):
         after = query.get("after", [None])[0]
         if after is not None and not re.fullmatch("[0-9]{1,18}", after):
@@ -1084,6 +1174,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_log(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/events":
             self.find_events(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/runs":
+            self.find_runs(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/crashes":
             self.find_crashes(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/registers":
@@ -1105,7 +1197,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path == "/api/change":
-            self.change()
+            self.change({"host": str, "command": None}, lambda request, who:
+                        self.server.collector.change(request["host"], request["command"], who))
+            return
+        if self.path == "/api/run":
+            self.change(runs.SPEC, self.server.collector.start_run)
+            return
+        if self.path == "/api/stop":
+            self.change({"id": int}, lambda request, who:
+                        self.server.collector.stop_run(request["id"]))
             return
         if self.path == "/api/registers":
             self.read_host({"host": str, "command": None}, self.server.collector.read_registers)

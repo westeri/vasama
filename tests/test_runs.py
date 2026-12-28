@@ -1,0 +1,441 @@
+# SPDX-License-Identifier: MIT
+"""Runs the tests of the collector on two hosts that are not real."""
+
+import json
+import pathlib
+import tempfile
+import threading
+import time
+import unittest
+import unittest.mock
+
+from vasama import collector, runs, streams
+
+from .test_topology import HOST_UUID, PEER_UUID
+
+LINK = {"mode": "USB4", "rx_speed": 20, "rx_lanes": 2, "tx_speed": 20, "tx_lanes": 2}
+RETRAIN, MARGINING = "retrain", "margining"
+LATENCY = {"count": 5, "typical": 10.5, "slow": 12, "worst": 40, "pause": 80}
+
+
+def port(adapter, **values):
+    return {"adapter": adapter, "state": None, "upstream": False, "route": None, "speeds": [2, 3],
+            "target_speed": 3, "lanes": 2, "credits": None, **values}
+
+
+def node(name, uuid, **values):
+    return {
+        "id": name, "kind": "router", "domain": 0, "route": 0, "uuid": uuid, "vendor_id": 1,
+        "device_id": 1, "vendor": None, "name": None, "generation": 4, "usb4_version": 1,
+        "nvm_version": None, "authorized": None, "link": None, "ports": [], "adapters": [],
+        "parent": None, "parent_adapter": None, "retimers": [], **values,
+    }
+
+
+def retimer(adapter, index):
+    return {"id": f"0-0:{adapter}.{index}", "adapter": adapter, "index": index, "vendor_id": 1,
+            "device_id": 2, "vendor": None, "nvm_version": None}
+
+
+def peer(name, uuid, adapter):
+    return node(name, uuid, kind="xdomain", route=int(name[2:]), link=LINK, parent="0-0",
+                parent_adapter=adapter)
+
+
+def host(uuid, *nodes, adapter=1, retimers=()):
+    return {
+        "name": "", "complete": True, "kernel": "7.4.0", "time": 1, "errors": [], "tunnels": [],
+        "nodes": [node("0-0", uuid, ports=[port(adapter)], retimers=list(retimers)), *nodes],
+    }
+
+
+def margin(value=50, **values):
+    return {"lane": 0, "margin": "low", "eye": None, "value": value, "unit": "mV", "exceeds": False,
+            "limit": 100, "speed": 3, "ber": 1e-6, **values}
+
+
+class Runs(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = collector.Store(pathlib.Path(directory.name))
+        self.store.write(self.store.agents, {"a": {"name": "lab1"}, "b": {"name": "lab2"}})
+        self.collector = self.start_collector()
+        self.commands = []  # Host and command
+        self.ended = False
+        self.addCleanup(setattr, self, "ended", True)
+        self.answer = lambda name, command: {}
+        for name, value in (("SETTLE", 0.01), ("LINK_WAIT", 0.3), ("LOG_WAIT", 0)):
+            patch = unittest.mock.patch.object(runs, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def start_collector(self):
+        started = collector.Collector(self.store)
+        self.addCleanup(started.database.close)
+        return started
+
+    def connect(self, first=None, second=None):
+        self.hosts = {
+            "a": first or host(HOST_UUID, peer("0-1", PEER_UUID, 1)),
+            "b": second or host(PEER_UUID, peer("0-3", HOST_UUID, 3), adapter=3),
+        }
+        for agent in self.hosts:
+            self.send(agent)
+            threading.Thread(target=self.serve, args=(agent,), daemon=True).start()
+        for _ in range(100):
+            if all(h["changeable"] for h in self.collector.lab()["hosts"]):
+                return
+            time.sleep(0.01)
+        self.fail("the agents do not wait for requests")
+
+    def send(self, agent, data=None):
+        self.collector.is_approved(agent, "", "")
+        self.collector.update(agent, json.loads(json.dumps(data or self.hosts[agent])))
+
+    def serve(self, agent):
+        name = {"a": "lab1", "b": "lab2"}[agent]
+        while not self.ended:
+            request = self.collector.take_request(agent, ["registers", "changes", "data"])
+            if not request:
+                return
+            command = request["command"]
+            self.commands.append((name, command))
+            result = {"id": request["id"], "done": True, "message": "", "margins": []}
+            if command["operation"] == MARGINING:
+                result["margins"] = [margin()]
+            if streams.is_test(command):
+                result["data"] = [self.data(e, command) for e in command["ends"]] if command["step"] in (
+                    "latency", "run") else []
+            self.collector.set_result(agent, {**result, **self.answer(name, command)})
+
+    @staticmethod
+    def data(e, command, **values):
+        latency = command["step"] == "latency"
+        return {"device": e["device"], "sent": 0, "received": 0 if latency else 1000, "errors": 0,
+                "lost": 0, "wrong": 0, "send_rate": None, "rate": 0 if latency else 30e9, "problem": "",
+                "latency": LATENCY if latency and e["send"] else None, **values}
+
+    def start(self, test="link", name="lab1", device="0-0", adapter=1, **settings):
+        return self.collector.start_run(
+            {"test": test, "host": name, "device": device, "adapter": adapter, "settings": settings},
+            "me")["id"]
+
+    def wait(self, number):
+        for _ in range(1000):
+            (run,) = self.collector.runs(number)
+            if "progress" not in run:
+                return run
+            time.sleep(0.01)
+        self.fail("the test does not end")
+
+    def run_test(self, *args, **settings):
+        return self.wait(self.start(*args, **settings))
+
+    def log(self, agent, text, level=4):
+        self.sequence = getattr(self, "sequence", 0) + 1
+        self.collector.add_log(agent, {"boot": "1", "now": time.time(), "messages": [
+            {"seq": self.sequence, "time": time.time(), "timestamp": float(self.sequence), "level": level,
+             "text": text}]})
+
+    def operations(self):
+        return [c["operation"] for _, c in self.commands]
+
+    # Links
+
+    def test_links(self):
+        self.connect()
+        data = self.collector.lab()
+        (link,) = runs.links(data)
+        self.assertEqual(link["name"], "lab1 0-0 port 1 – lab2 0-0 port 3")
+        self.assertEqual([p["device"] for p in link["peers"]], ["0-1", "0-3"])
+        for args in (("lab1", "0-0", 1), ("lab1", "0-1"), ("lab2", "0-0", 3), ("lab2", "0-3")):
+            self.assertEqual(runs.find_link(data, *args), link)
+        for args in (("lab1", "0-0", 3), ("lab1", "0-3"), ("lab1", "0-0"), ("lab3", "0-1")):
+            with self.assertRaises(runs.Refused):
+                runs.find_link(data, *args)
+        self.assertEqual([r["name"] for r in runs.receivers(data, link)],
+                         ["lab1 0-0 port 1", "lab2 0-0 port 3"])
+
+    def test_retimers(self):
+        # Both hosts see both of them.
+        self.connect(host(HOST_UUID, peer("0-1", PEER_UUID, 1), retimers=[retimer(1, 1), retimer(1, 2)]),
+                     host(PEER_UUID, peer("0-3", HOST_UUID, 3), adapter=3,
+                          retimers=[retimer(3, 1), retimer(3, 2)]))
+        data = self.collector.lab()
+        self.assertEqual([r["name"] for r in runs.receivers(data, runs.links(data)[0])],
+                         ["lab1 0-0 port 1", "lab1 0-0 port 1 retimer 1",
+                          "lab2 0-0 port 3 retimer 1", "lab2 0-0 port 3"])
+
+    def test_device(self):
+        # Not another host.
+        device = node("0-1", "x", route=1, link=LINK, parent="0-0", parent_adapter=1,
+                      ports=[port(2, upstream=True)])
+        self.connect(host(HOST_UUID, device))
+        run = self.run_test(margins=["voltage"], device="0-1", adapter=None)
+        self.assertEqual((run["outcome"], run["hosts"]), ("passed", ["lab1"]))
+        self.assertEqual([(c["device"], c["adapter"]) for _, c in self.commands], [("0-0", 1), ("0-1", 2)])
+        with self.assertRaisesRegex(runs.Refused, "two hosts"):
+            self.start("data")
+
+    def test_same_host(self):
+        self.connect(host(HOST_UUID, peer("0-1", HOST_UUID, 1)))
+        run = self.run_test("data")
+        self.assertEqual((run["outcome"], len(run["results"]["ends"])), ("passed", 1))
+        (e,) = self.commands[-1][1]["ends"]
+        self.assertEqual((e["in_hopid"], e["send"], e["receive"]), (e["out_hopid"], True, True))
+
+    # Link test
+
+    def test_link(self):
+        self.connect()
+        run = self.run_test(trainings=2)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(self.operations(), [MARGINING] * 4 + ([RETRAIN] + [MARGINING] * 4) * 2)
+        self.assertEqual(run["results"]["trainings"], 2)
+        self.assertEqual(run["results"]["kernels"], {"lab1": "7.4.0", "lab2": "7.4.0"})
+        for r in run["results"]["receivers"]:
+            self.assertEqual([(m["training"], m["test"]) for m in r["runs"]],
+                             [(i, test) for i in range(3) for test in ("voltage", "time")])
+        self.assertIn("lowest 50 mV", run["summary"])
+        # Only one line of the whole test, but the results are where they have always been.
+        self.assertEqual([(e["action"], e["what"]) for e in self.collector.lab()["history"]
+                          if "link" in e["what"]], [("done", run["title"])])
+        self.assertEqual(len(self.collector.database.margins(HOST_UUID, 1, None)), 6)
+        (listed,) = self.collector.runs()
+        self.assertNotIn("results", listed)
+        self.assertEqual(listed["outcome"], "passed")
+
+    def test_cannot_be_measured(self):
+        self.connect()
+        self.answer = lambda name, c: {"done": False, "message": "no time", "margins": []} if (
+            c.get("test") == "time" or name == "lab2") else {}
+        run = self.run_test(trainings=1)
+        self.assertEqual(run["outcome"], "passed")
+        self.assertEqual([r["failed"] for r in run["results"]["receivers"]],
+                         [{"time": "no time"}, {"voltage": "no time", "time": "no time"}])
+        # Not tried again after the training.
+        self.assertEqual(self.operations(), [MARGINING] * 4 + [RETRAIN, MARGINING])
+
+        self.answer = lambda name, c: {"done": False, "message": "broken", "margins": []}
+        run = self.run_test(trainings=1)
+        self.assertEqual((run["outcome"], run["reason"]), ("failed", "none of the receivers could be measured"))
+
+    def test_impossible(self):
+        self.connect()
+        values = iter([101, 60, 101, 102])
+        self.answer = lambda name, c: {"margins": [margin(next(values))]}
+        run = self.run_test(margins=["voltage"])
+        first, second = run["results"]["receivers"]
+        self.assertEqual(first["runs"][0]["margins"][0]["value"], 60)
+        self.assertEqual((second["runs"], list(second["failed"])), ([], ["voltage"]))
+
+    def fail_training(self, *numbers):
+        def answer(name, command):
+            count = self.operations().count(RETRAIN)
+            if command["operation"] == RETRAIN and count in numbers:
+                return {"done": False, "message": "the link is Gen 2 now"}
+            return {}
+        self.answer = answer
+
+    def test_training_fails(self):
+        self.connect()
+        self.fail_training(2)
+        run = self.run_test(trainings=4)
+        self.assertEqual((run["outcome"], run["reason"]),
+                         ("failed", "the link is Gen 2 now (training 2 of 4)"))
+        self.assertEqual((run["results"]["trainings"], self.operations().count(RETRAIN)), (1, 2))
+
+    def test_keep_going(self):
+        self.connect()
+        self.fail_training(2, 3)
+        run = self.run_test(trainings=4, keep_going=True)
+        self.assertEqual((run["outcome"], run["reason"]), (
+            "failed", "2 failed, the first one was training 2 of 4: the link is Gen 2 now"))
+        self.assertEqual((run["results"]["trainings"], self.operations().count(RETRAIN)), (2, 4))
+
+    def test_measuring_fails_after_training(self):
+        self.connect()
+        self.answer = lambda name, c: {"done": False, "message": "no", "margins": []} if (
+            RETRAIN in self.operations() and c["operation"] == MARGINING) else {}
+        run = self.run_test(trainings=2)
+        self.assertEqual(run["reason"], "lab1 0-0 port 1: no (training 1 of 2)")
+        self.assertEqual(self.operations(), [MARGINING] * 4 + [RETRAIN] + [MARGINING] * runs.TRIES)
+
+    def test_link_stays_down(self):
+        self.connect()
+
+        def answer(name, command):
+            if command["operation"] != RETRAIN:
+                return {}
+            self.send("b", host(PEER_UUID, adapter=3))
+            return {"done": False, "message": "no link"}
+        self.answer = answer
+        run = self.run_test(trainings=5, keep_going=True)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertIn("the link stayed down", run["reason"])
+        self.assertEqual(self.operations().count(RETRAIN), 1)
+
+    def test_drops(self):
+        self.connect()
+
+        def answer(name, command):
+            # Down and up again.
+            if command["operation"] == RETRAIN or len(self.commands) == 1:
+                self.send("a", host(HOST_UUID))
+                self.send("a")
+            return {}
+        self.answer = answer
+        run = self.run_test(trainings=2)
+        self.assertEqual((run["outcome"], run["reason"], run["results"]["drops"]),
+                         ("failed", "the link went down 1 time", 1))
+
+    def test_kernel(self):
+        self.connect()
+
+        def report(agent, text):
+            def answer(name, command):
+                if len(self.commands) == 1:
+                    self.log(agent, text)
+                return {}
+            self.commands.clear()
+            self.answer = answer
+        warning = "WARNING: CPU: 1 PID: 2 at drivers/x.c:3 x+0x1/0x2"
+        report("a", warning)
+        run = self.run_test()
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", "the kernel of lab1 reported warnings"))
+        self.assertEqual(len(run["results"]["kernel"]), 1)
+        report("b", warning)
+        self.assertEqual(self.run_test(strict=True)["outcome"], "failed")
+        # These were there already.
+        report("a", "all is well")
+        self.assertEqual(self.run_test(strict=True)["outcome"], "passed")
+
+        report("b", "BUG: kernel NULL pointer dereference, address: 0000000000000000")
+        run = self.run_test(trainings=3, keep_going=True)
+        self.assertEqual((run["outcome"], run["reason"]), ("failed", "the kernel of lab2 crashed"))
+        self.assertEqual(len(self.commands), 1)
+
+    def test_stop(self):
+        self.connect()
+        started, go = threading.Event(), threading.Event()
+
+        def answer(name, command):
+            started.set()
+            go.wait(5)
+            return {}
+        self.answer = answer
+        number = self.start(trainings=5)
+        started.wait(5)
+        self.assertEqual([r["id"] for r in self.collector.lab()["running"]], [number])
+        reset = {"operation": "reset-port", "device": "0-0", "uuid": PEER_UUID, "adapter": 3}
+        with self.assertRaisesRegex(runs.Refused, "running a test: Test link"):
+            self.collector.change("lab2", reset, "me")
+        with self.assertRaisesRegex(runs.Refused, "running a test"):
+            self.start("data")
+        self.collector.stop_run(number)
+        (run,) = self.collector.runs(number)
+        self.assertTrue(run["progress"]["stopping"])
+        go.set()
+        run = self.wait(number)
+        self.assertEqual((run["outcome"], len(self.commands)), ("stopped", 1))
+        with self.assertRaises(runs.Refused):
+            self.collector.stop_run(number)
+        self.assertTrue(self.collector.change("lab2", reset, "me")["done"])
+
+    def test_interrupted(self):
+        self.connect()
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.answer = lambda name, command: go.wait(5) and {}
+        number = self.start()
+        again = self.start_collector()
+        (run,) = again.runs(number)
+        self.assertEqual((run["outcome"], run["reason"]), ("interrupted", "the collector was restarted"))
+        self.assertEqual(again.database.events(1)[0]["what"], run["title"])
+        self.assertEqual(self.start_collector().database.interrupt_runs(), [])
+        go.set()
+        self.wait(number)
+
+    def test_collector_fails(self):
+        self.connect()
+        with (unittest.mock.patch.object(runs.LinkTest, "measure", side_effect=KeyError("x")),
+              unittest.mock.patch("traceback.print_exc")):
+            run = self.run_test()
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual(self.collector.running, {})
+
+    # Data test
+
+    def steps(self, name="lab1"):
+        return [c["step"] for n, c in self.commands if n == name]
+
+    def test_data(self):
+        self.connect()
+        run = self.run_test("data", seconds=70)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(self.steps(), ["reserve", "open", "latency"] + ["run"] * 5)
+        self.assertEqual([c["seconds"] for n, c in self.commands if n == "lab1"][3:], [15] * 4 + [10])
+        self.assertEqual(run["results"]["latency"], LATENCY)
+        self.assertEqual(run["results"]["speed"], 40e9)
+        for e in run["results"]["ends"]:
+            self.assertEqual((e["seconds"], e["received"], e["rates"]), (70, 5000, [30e9] * 5))
+        self.assertEqual(run["summary"], "30.0 and 30.0 Gb/s, round trip 10.5 µs, no errors")
+        # The other end has the same HopIDs in the other direction.
+        first, second = (next(c["ends"][0] for n, c in self.commands if n == name) for name in ("lab1", "lab2"))
+        self.assertEqual((first["in_hopid"], first["out_hopid"]), (second["out_hopid"], second["in_hopid"]))
+
+    def test_one_at_a_time(self):
+        self.connect()
+        run = self.run_test("data", seconds=10, both=False)
+        self.assertEqual([(c["ends"][0]["send"], c["ends"][0]["receive"]) for n, c in self.commands
+                          if n == "lab1" and c["step"] == "run"], [(True, False), (False, True)])
+        self.assertEqual([e["seconds"] for e in run["results"]["ends"]], [10, 10])
+
+    def test_hopid_in_use(self):
+        self.connect()
+        self.answer = lambda name, c: {"done": False, "message": streams.IN_USE} if (
+            c["ends"][0]["in_hopid"] < 12 and name == "lab2") else {}
+        self.assertEqual(self.run_test("data")["outcome"], "passed")
+        self.assertEqual(self.steps()[:4], ["reserve"] * 3 + ["open"])
+        self.answer = lambda name, c: {"done": False, "message": "no stream"}
+        run = self.run_test("data")
+        self.assertEqual((run["outcome"], run["reason"]), ("failed", "lab1: no stream; lab2: no stream"))
+
+    def test_no_latency(self):
+        self.connect()
+        self.answer = lambda name, c: {"data": [self.data(c["ends"][0], c, latency=None, problem="nothing came")]} if (
+            c["step"] == "latency") else {}
+        run = self.run_test("data")
+        self.assertIn("latency could not be measured: nothing came", run["reason"])
+
+    def lose(self, *numbers):
+        def answer(name, command):
+            if name == "lab1" and self.steps().count("run") in numbers and command["step"] == "run":
+                return {"data": [self.data(command["ends"][0], command, lost=3)]}
+            return {}
+        self.answer = answer
+
+    def test_data_is_lost(self):
+        self.connect()
+        self.lose(2, 3)
+        run = self.run_test("data", seconds=40)
+        self.assertEqual((run["outcome"], run["reason"]), ("failed", "lab1: 3 errors (after 10 seconds)"))
+        self.assertEqual(self.steps().count("run"), 2)
+        self.commands.clear()
+        run = self.run_test("data", seconds=40, keep_going=True)
+        self.assertEqual((run["outcome"], len(run["results"]["failures"])), ("failed", 2))
+        self.assertEqual((self.steps().count("run"), run["results"]["ends"][0]["lost"]), (4, 6))
+
+    def test_invalid(self):
+        self.connect()
+        for test, settings in (("other", {}), ("link", {"trainings": -1}), ("link", {"trainings": True}),
+                               ("link", {"margins": []}), ("link", {"margins": ["x"]}), ("link", {"seconds": 1}),
+                               ("data", {"seconds": 0}), ("data", {"seconds": 1.5}), ("data", {"both": 1})):
+            with self.subTest(test=test, settings=settings), self.assertRaises(ValueError):
+                self.start(test, **settings)
+        self.assertEqual(self.collector.runs(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

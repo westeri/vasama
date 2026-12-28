@@ -116,11 +116,13 @@ class Database(unittest.TestCase):
     def test_upgrade(self):
         self.database.add_events(1, "a", [("added", "x", "")])
         drop = ["DROP TABLE states; DROP TABLE topologies;", "DROP TABLE traces;", "DROP TABLE reads;"]
-        data = "ALTER TABLE changes DROP COLUMN data;"
+        runs = "DROP TABLE runs;"
+        data = runs + "ALTER TABLE changes DROP COLUMN data;"
         for old in (data + "".join(drop) + "PRAGMA user_version = 1",
                     data + "".join(drop[:2]) + "PRAGMA user_version = 2",
                     data + drop[0] + "PRAGMA user_version = 3", data + "DROP TABLE states; PRAGMA user_version = 4",
-                    "DROP TABLE states; PRAGMA user_version = 5", ""):
+                    runs + "DROP TABLE states; PRAGMA user_version = 5",
+                    runs + "PRAGMA user_version = 6", ""):
             self.database.changes()  # Finds out what the other one changed
             self.database.connection.executescript(old)
             other = database.Database(self.directory / "vasama.db")

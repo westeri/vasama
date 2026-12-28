@@ -19,7 +19,7 @@ except ImportError:
 
 from . import changes, kernellog
 
-VERSION = 6
+VERSION = 7
 SCHEMA = """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, action TEXT NOT NULL,
@@ -77,12 +77,24 @@ CREATE INDEX states_topology ON states (topology);
 CREATE INDEX states_host ON states (host, time);
 CREATE INDEX states_reason ON states (reason, id);
 """
-ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES, 5: DATA, 6: STATES}
+# Added in version 7. Tests that the collector has run. Outcome is "running", "passed", "failed",
+# "stopped" or "interrupted". The rest is JSON.
+RUNS = """
+CREATE TABLE runs (
+    id INTEGER PRIMARY KEY, time REAL NOT NULL, end REAL, test TEXT NOT NULL, who TEXT NOT NULL,
+    title TEXT NOT NULL, link TEXT NOT NULL, hosts TEXT NOT NULL, settings TEXT NOT NULL,
+    outcome TEXT NOT NULL, reason TEXT NOT NULL, summary TEXT NOT NULL, results TEXT NOT NULL
+);
+"""
+ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES, 5: DATA, 6: STATES, 7: RUNS}
 PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
 MAX_LOG = 1000000
 MAX_ID = (1 << 63) - 1
+RUN = ("id", "time", "end", "test", "who", "title", "link", "hosts", "settings", "outcome", "reason",
+       "summary", "results")
+RUN_JSON = ("link", "hosts", "settings", "results")
 EVENT = ("id", "time", "host", "action", "what", "details")
 # What can be selected from the events.
 SHOWN = {
@@ -91,6 +103,7 @@ SHOWN = {
     "problems": "action IN ('error', 'warning', 'booted')",
     "notes": "action = 'note'",
 }
+INTERRUPTED = "the collector was restarted"
 CRASH_TIME = 24 * 3600  # The clock of the log does not run during sleep
 PRUNE = 10000
 MAX_FOUND = 1000
@@ -542,6 +555,50 @@ class Database:
                 "SELECT (SELECT time - timestamp FROM log WHERE boot = boots.id ORDER BY seq LIMIT 1) "
                 "FROM boots WHERE host = ?", (host,)).fetchall()
         return max((started for started, in rows if started is not None and started <= time), default=0)
+
+    def add_run(self, run):
+        """Returns ID of the test."""
+        with self.lock, self.connection as db:
+            return db.execute(
+                f"INSERT INTO runs ({', '.join(RUN[1:])}) VALUES ({', '.join('?' * (len(RUN) - 1))})",
+                self.run_values(run)).lastrowid
+
+    def update_run(self, run):
+        with self.lock, self.connection as db:
+            db.execute(f"UPDATE runs SET {', '.join(f'{k} = ?' for k in RUN[1:])} WHERE id = ?",
+                       [*self.run_values(run), run["id"]])
+
+    @staticmethod
+    def run_values(run):
+        return [json.dumps(run[k]) if k in RUN_JSON else run[k] for k in RUN[1:]]
+
+    def runs(self, limit, number=None):
+        """Returns the latest tests without the results, the newest first. If ID is given, returns
+        only that one with everything."""
+        columns = [k for k in RUN if number is not None or k != "results"]
+        where, value = ("id = ?", number) if number is not None else ("?", 1)
+        with self.lock:
+            rows = self.connection.execute(
+                f"SELECT {', '.join(columns)} FROM runs WHERE {where} ORDER BY id DESC LIMIT ?",
+                (value, limit)).fetchall()
+        return [{k: json.loads(v) if k in RUN_JSON else v for k, v in zip(columns, row)} for row in rows]
+
+    def interrupt_runs(self):
+        """Marks the tests that were running when the collector ended. Returns them."""
+        with self.lock, self.connection as db:
+            rows = db.execute("SELECT id, time, title, hosts FROM runs WHERE outcome = 'running'").fetchall()
+            db.execute("UPDATE runs SET outcome = 'interrupted', reason = ? WHERE outcome = 'running'",
+                       (INTERRUPTED,))
+        return [{"id": number, "time": time, "title": title, "hosts": json.loads(hosts)}
+                for number, time, title, hosts in rows]
+
+    def removed(self, host, device, after):
+        """Returns how many times the device has been disconnected."""
+        with self.lock:
+            return self.connection.execute(
+                "SELECT COUNT(*) FROM events WHERE host = ? AND action = 'removed' AND time >= ? "
+                "AND substr(what, -length(?)) = ?",
+                (host, round(after, 1), *[f"({device})"] * 2)).fetchone()[0]
 
     def warnings(self, host, time):
         """Returns warnings and worse from the boot that was running at the given time."""
