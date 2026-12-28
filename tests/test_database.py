@@ -222,6 +222,12 @@ class KernelLog(unittest.TestCase):
                  "<6>[  101.600000] eth0: link up\n<0>[  102.000000] Kernel panic - not syncing: foo\n")
             save("dmesg-efi_pstore-2", 5000, "Panic#1 Part2\n<6>[   90.000000] thunderbolt 0-1: x\n"
                  "<30>[   91.000000] thunderbolt from user space\n")
+            # The same crash is saved again right after.
+            save("dmesg-efi_pstore-6", 5000, "Oops#1 Part1\n<1>[  101.500000][   T12] BUG: foo\n")
+            save("dmesg-efi_pstore-7", 5001, "Panic#2 Part1\n<0>[  102.000000] Kernel panic - not syncing: foo\n"
+                 "<4>[  102.500000] foo\n")
+            # This is from another boot.
+            save("dmesg-efi_pstore-8", 6000, "Oops#1 Part1\n<1>[  50.000000] BUG: foo\n")
             save("dmesg-efi_pstore-3.enc.z", 5000, "x")
             save("console-efi_pstore-4", 5000, "<0>[    1.000000] BUG: x\n")
             # This is from the current boot.
@@ -230,6 +236,9 @@ class KernelLog(unittest.TestCase):
                 {"timestamp": 90, "time": 4988, "level": 6, "text": "thunderbolt 0-1: x"},
                 {"timestamp": 101.5, "time": 4999.5, "level": 1, "text": "BUG: foo"},
                 {"timestamp": 102, "time": 5000, "level": 0, "text": "Kernel panic - not syncing: foo"},
+                {"timestamp": 102.5, "time": 5001, "level": 4, "text": "foo"},
+            ], [
+                {"timestamp": 50, "time": 6000, "level": 1, "text": "BUG: foo"},
             ]])
             self.assertEqual(kernellog.saved_crashes(f"{directory}/x"), [])
 

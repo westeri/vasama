@@ -323,6 +323,7 @@ class Kernel(unittest.TestCase):
             (5, "WARNING: possible circular locking dependency detected"),
             (6, f"WARNING: {where}, CPU#2: python3/813"),
             (7, "foo 0-1: failed to read, DEBUG: 1"),
+            (8, "WARNING: kernel stack frame pointer at 0000000000000001 in foo:0 has bad value 0"),
         ), [
             ("warning", 6, 3, f"WARNING: {where}"),
             ("warning", 5, 1, "WARNING: possible circular locking dependency detected"),

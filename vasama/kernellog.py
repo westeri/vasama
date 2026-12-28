@@ -139,12 +139,18 @@ def saved_crashes(directory=CRASHES, booted=None):
                     parse_crash(path.read_text(encoding="utf-8", errors="replace")))
     found = []
     for when, messages in sorted(crashes.items()):
-        if messages:
-            # The parts are from the newest to the oldest.
-            messages.sort(key=lambda m: m["timestamp"])
-            last = messages[-1]["timestamp"]
-            found.append([{**m, "time": round(when - last + m["timestamp"], 6)} for m in messages])
-    return found
+        if not messages:
+            continue
+        last = max(m["timestamp"] for m in messages)
+        crash = {(m["timestamp"], m["text"]): {**m, "time": round(when - last + m["timestamp"], 6)}
+                 for m in messages}
+        # The log is saved again if it crashes more than once, and most of it is the same.
+        if found and not crash.keys().isdisjoint(found[-1]):
+            found[-1] = {**crash, **found[-1]}
+        else:
+            found.append(crash)
+    # The parts are from the newest to the oldest.
+    return [sorted(crash.values(), key=lambda m: m["timestamp"]) for crash in found]
 
 
 def from_state(state):

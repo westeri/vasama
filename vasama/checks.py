@@ -33,7 +33,8 @@ STATE_TRAINING = 1
 CRASHES = re.compile(
     r"\bBUG: |kernel BUG at |Kernel panic|\bOops: |Internal error: |general protection fault"
     r"|Unable to handle kernel |INFO: task .* blocked for more than |rcu: INFO: .*detected .*stall")
-WARNINGS = re.compile(r"^(WARNING: |UBSAN: )")
+# The stack can be broken when it is printed, that is not another problem.
+WARNINGS = re.compile(r"^(WARNING: (?!kernel stack )|UBSAN: )")
 # These tell where it was running, and that is different each time.
 RUNNING = re.compile(r",? CPU#\d+: .*$|\bCPU: \d+ PID: \d+ (at )?")
 # Many lines are printed about the same crash.
