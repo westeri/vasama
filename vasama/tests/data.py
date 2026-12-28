@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Sends data between two hosts."""
 
-import concurrent.futures
 import time
 
 from .. import links, streams
@@ -59,8 +58,7 @@ class DataTest(Run):
             })["ends"].append({
                 "device": p["device"], "uuid": p["uuid"], "in_hopid": self.hop[i],
                 "out_hopid": self.hop[1 - i], "send": i in send, "receive": i in receive})
-        with concurrent.futures.ThreadPoolExecutor(len(commands)) as pool:
-            results = dict(zip(commands, pool.map(self.change, commands, commands.values())))
+        results = self.change_all(commands)
         found = [next((d for d in results[p["host"]].get("data", []) if d["device"] == p["device"]), None)
                  for p in peers]
         return found, "; ".join(f"{host}: {r['message']}" for host, r in results.items() if not r["done"])

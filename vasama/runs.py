@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Tests that consist of many changes. The collector runs these, so the page can be closed."""
 
+import concurrent.futures
 import contextlib
 import json
 import threading
 import time
 import traceback
 
-from . import lab, links
+from . import history, lab, links
 from .links import Refused
 
 SETTLE = 3  # The driver is still setting up the link
@@ -123,7 +124,7 @@ class Choice(Setting):
 
 
 class Run:
-    """One test. This does everything through the collector.
+    """One test of a link. This does everything through the collector.
 
     The tests are in their own files in the tests directory. Each tells what it is and what can be
     set, and the page and the command line are made from that. Execute does the test and summarize
@@ -131,23 +132,30 @@ class Run:
     """
 
     name = None  # In the command line
-    title = None  # Name of the link comes after this
+    title = None  # Name of the link or the hosts comes after this
     button = None
     help = None  # In the command line
     text = None  # In the page
     danger = False  # Does it always disconnect something
+    of_hosts = False
     settings = ()
     common = (
         Flag("keep_going", "Keep going if something fails", ("-k", "--keep-going"),
-             "count the failures and continue, ends only if the link stays down or a kernel crashes"),
+             "count the failures and continue, ends only if the link or a host stays down, or a kernel "
+             "crashes"),
         Flag("strict", None, ("--strict",), "warnings from the kernels make the test fail too"),
     )
 
     def __init__(self, collector, data, link, settings, who):
+        self.link = link
+        self.prepare(collector, data, link["name"], {e["host"] for e in link["ends"]}, settings, who)
+
+    def prepare(self, collector, data, target, hosts, settings, who):
+        """No other test can use the hosts at the same time."""
         self.collector, self.who = collector, who
-        self.test, self.settings, self.link = self.name, settings, link
-        self.title = f"{self.title} {link['name']}"
-        self.hosts = sorted({e["host"] for e in self.link["ends"]})
+        self.test, self.settings = self.name, settings
+        self.title = f"{self.title} {target}"
+        self.hosts = sorted(hosts)
         kernels = {h["name"]: h["kernel"] for h in data["hosts"]}
         self.number = None
         self.time = time.time()
@@ -234,6 +242,26 @@ class Run:
         self.check_kernel()
         return result
 
+    def change_all(self, commands):
+        """Makes a change on each host at the same time. Returns the results of the hosts."""
+        with concurrent.futures.ThreadPoolExecutor(len(commands)) as pool:
+            return dict(zip(commands, pool.map(self.change, commands, commands.values())))
+
+    def connected(self, data):
+        """Returns what the test can disconnect, see links.behind()."""
+        return links.behind(data, self.link)
+
+    def missing(self, expected):
+        """Returns what is different from what was connected."""
+        found, problems = self.connected(self.collector.topology()), []
+        for key, old in sorted(expected.items(), key=lambda e: e[1]["name"]):
+            if key not in found:
+                problems.append(f"{old['name']} did not come back")
+            elif links.is_slower(found[key]["link"], old["link"]):
+                problems.append(f"link of {old['name']} is {history.speed(found[key]['link'])}, "
+                                f"it was {history.speed(old['link'])}")
+        return problems
+
     def check_kernel(self):
         found = self.collector.crashes(self.last)["findings"]
         with self.lock:
@@ -274,19 +302,23 @@ class Run:
         with self.lock:
             self.results["values"].append({"time": time.time(), "label": label, "value": value, "unit": unit})
 
+    down = "the link stayed down"
+
+    def is_up(self, data):
+        return any((link["ends"], link["peers"], link["device"])
+                   == (self.link["ends"], self.link["peers"], self.link["device"]) for link in links.links(data))
+
     def wait_link(self):
-        """Waits until all the hosts see the link again."""
+        """Waits until all the hosts are there and see the link again."""
         end = time.monotonic() + LINK_WAIT
         while True:
             self.wait(min(SETTLE, LINK_WAIT))
             data = self.collector.topology()
             online = {h["name"] for h in data["hosts"] if h["online"]}
-            if online.issuperset(self.hosts) and any(
-                    (link["ends"], link["peers"], link["device"])
-                    == (self.link["ends"], self.link["peers"], self.link["device"]) for link in links.links(data)):
+            if online.issuperset(self.hosts) and self.is_up(data):
                 return
             if time.monotonic() > end:
-                raise Fatal("the link stayed down")
+                raise Fatal(self.down)
 
     def count_drops(self):
         """Returns how many times the link went down without a reason."""
@@ -337,3 +369,30 @@ class Run:
             self.outcome = "failed" if reasons else "stopped" if stopped else "passed"
             self.reason = "; ".join(reasons) or warning
             self.summary = self.summarize()
+
+
+class HostRun(Run):
+    """Test of one or more hosts. The other hosts that are connected to these are part of it too."""
+
+    of_hosts = True
+    link = None
+    down = "a host stayed offline"
+
+    def __init__(self, collector, data, names, settings, who):
+        self.names = names
+        others = {e["host"] for ends in data["connections"] if any(e["host"] in names for e in ends) for e in ends}
+        online = {h["name"] for h in data["hosts"] if h["online"]}
+        self.prepare(collector, data, " and ".join(names), {*names, *(others & online)}, settings, who)
+
+    @classmethod
+    def check(cls, data, host):
+        """Raises Refused if this cannot be run on the host."""
+
+    def connected(self, data):
+        return links.around(data, self.names)
+
+    def is_up(self, data):
+        return True
+
+    def count_drops(self):
+        return 0  # There is no single link to look at

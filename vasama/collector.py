@@ -28,7 +28,7 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, lab, page, registers,
-               states, streams, tests, traces)
+               states, streams, suspend, tests, traces)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -401,7 +401,7 @@ class Collector:
                 if isinstance(d, dict):
                     d.setdefault("latency", None)  # The first agents did not have it
         if not any(lab.matches(result, r) for r in (
-                changes.RESULT, changes.DATA_RESULT, registers.RESULT, traces.RESULT,
+                changes.RESULT, changes.DATA_RESULT, changes.SLEEP_RESULT, registers.RESULT, traces.RESULT,
                 states.RESULT)):
             raise ValueError("unexpected data")
         if len(result.get("margins", [])) > changes.MAX_MARGINS:
@@ -465,13 +465,16 @@ class Collector:
             # The test can be looked at while it is running.
             if not changes.is_trace(command):
                 self.check_running([name], run)
+            if suspend.is_suspend(command) and "suspend" not in self.allowed[agent]:
+                raise Refused("the agent is too old for this")
             self.wait_previous(agent, only_reads=run is None)
             if not changes.is_trace(command):
                 self.check_running([name], run)  # It can have been started when this was waiting
             request = self.add_request(agent, command)
             self.log_change(name, "requested", command, who, run=run)
             requested = time.time()
-            self.wait_result(agent, request)
+            self.wait_result(agent, request, command["seconds"] + suspend.RETRY_TIME
+                             if suspend.is_suspend(command) else 0)
             result = request["result"]
             if not result:
                 result = {"done": False, "margins": [], "message": "no result, it may have been done"
@@ -491,7 +494,7 @@ class Collector:
                     self.database.add_state(now, name, self.topology_of(agent, name), "failed", contents)
                 except Refused as err:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
-        return {**{k: result[k] for k in ("done", "message", "margins", "data") if k in result}, "time": now}
+        return {**{k: result[k] for k in ("done", "message", "margins", "data", "sleep") if k in result}, "time": now}
 
     def check_running(self, names, run=None):
         """Raises Refused if another test uses any of the hosts. Needs the lock."""
@@ -586,11 +589,12 @@ class Collector:
         self.changed.notify_all()
         return request
 
-    def wait_result(self, agent, request):
+    def wait_result(self, agent, request, extra=0):
+        """Extra is how many seconds longer than usual it can take."""
         try:
             begin = time.monotonic()
             while not request["result"]:
-                timeout = RESULT_TIMEOUT if request["started"] else START_TIMEOUT
+                timeout = RESULT_TIMEOUT + extra if request["started"] else START_TIMEOUT
                 left = begin + timeout - time.monotonic()
                 if left <= 0:
                     break
@@ -801,6 +805,7 @@ class Collector:
                 "online": online,
                 "readable": i in self.readable,
                 "testable": i in self.changeable and "data" in self.allowed[i],
+                "suspendable": i in self.changeable and "suspend" in self.allowed[i],
                 "refreshable": i in self.readable and "refresh" in self.allowed[i],
                 "changeable": i in self.changeable,
                 "saveable": i in self.readable and "state" in self.allowed[i],

@@ -610,6 +610,14 @@ class Database:
                 "AND substr(what, -length(?)) = ?",
                 (host, round(after, 1), *[f"({device})"] * 2)).fetchone()[0]
 
+    def added_at(self, host, device, after):
+        """Returns when the device was connected the last time after the given time, None if it was not."""
+        with self.lock:
+            return self.connection.execute(
+                "SELECT MAX(time) FROM events WHERE host = ? AND action = 'added' AND time >= ? "
+                "AND substr(what, -length(?)) = ?",
+                (host, round(after, 1), *[f"({device})"] * 2)).fetchone()[0]
+
     def warnings(self, host, time):
         """Returns warnings and worse from the boot that was running at the given time."""
         with self.lock:

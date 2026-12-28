@@ -18,7 +18,8 @@ devices, or to each other.
 - Trace of the control packets, also from two hosts at the same time
 - Common problems are found from the registers and the trace, for example a link that is
   slower than it could be. Crashes and warnings of the kernel are there too
-- Tests of the links: receiver margining, retraining and sending data between hosts
+- Tests of the links: receiver margining, retraining and sending data between hosts.
+  Tests of the hosts: suspend and resume
 - Everything is in one SQLite database, and states of the hosts can be downloaded for
   the tools in [tbtools](https://github.com/intel/tbtools)
 
@@ -234,6 +235,8 @@ By default nothing can be changed from the page. Start the agent with
   data is checked. The CPU or the host controller can limit the speed. Latency is
   measured first, that is the round trip of a 4 kB message. It depends mostly on the
   hosts, so compare it to the earlier ones
+- Suspend of the host. The real time clock wakes it up, so that needs to work. If it
+  does not, somebody has to go there
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/link-test-dark.png">
@@ -261,16 +264,17 @@ doing anything.
 
 ## Tests from the command line
 
-The collector runs the tests of the links, so the page can be closed in the meantime. All
+The collector runs the tests of the links and hosts, so the page can be closed in the meantime. All
 of them are in the Tests tab. They can be started from scripts too, on the same system
 with the collector:
 
 ```
 $ python3 -m vasama test link host1 0-0:3 --trainings 20
 $ python3 -m vasama test data host1 0-3 --time 600 --json
+$ python3 -m vasama test suspend host1 host2 --count 10
 ```
 
-`test list` shows the links and what can be run on them, and `test results` what has been
+`test list` shows the hosts and links and what can be run on them, and `test results` what has been
 run. The link is given as a port of a router, or as the device it goes to. Exit status is 0 if
 the test passed, 1 if it failed and 2 if it could not be run or was stopped. The test ends
 when something fails, use `--keep-going` to count the failures instead. A kernel crash
@@ -294,7 +298,8 @@ class MyTest(Run):
                 self.add_value("Something", value, "ms")
 ```
 
-Then add it to `TESTS` in `vasama/tests/__init__.py`. The values are drawn in the page. The
+Then add it to `TESTS` in `vasama/tests/__init__.py`. Use `HostRun` instead if it is for
+hosts, `self.names` has the names of them. The values are drawn in the page. The
 agent does only what it knows, see `COMMANDS` in `vasama/changes.py`.
 
 ## Without the collector

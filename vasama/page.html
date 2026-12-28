@@ -1591,22 +1591,45 @@ function linkReceivers(e) {
 // The collector tells what the tests are and what can be set in them.
 const runSpec = e => ({ host: e.host.name, device: e.node.parent, adapter: e.node.parent_adapter });
 function testActions(e) {
-  const { host, device, adapter } = runSpec(e), names = lab.available?.[`${host} ${device} ${adapter}`] || [];
-  return lab.tests ? lab.tests.filter(t => names.includes(t.name)).flatMap(t => {
+  const { host, device, adapter } = runSpec(e), possible = lab.available?.[`${host} ${device} ${adapter}`] || [];
+  return lab.tests ? lab.tests.filter(t => possible.includes(t.name)).flatMap(t => {
     // What the charts of these need before the test.
     const extra = t.name === "link" ? wholeLink(e) : t.name === "data" ? dataEnds(e) : { draw: () => {} };
     if (!extra) return [];
     const settings = t.settings.filter(s => !(extra.without || []).includes(s.name));
-    // The first list is above the password.
-    const first = settings[0]?.choices?.length ? settings[0] : null, others = settings.filter(s => s !== first);
-    return [{
-      title: `${t.title} ${linkName(e)}`, ok: "Run", button: t.button, text: t.text, danger: t.danger, margining: true, device: "", where: " Link",
-      choice: first && { key: "test", label: first.label, options: first.choices.map(([, text], i) => [i, text]),
-                         value: first.choices.findIndex(([v]) => sameValue(v, first.default)) },
-      command: {}, form: box => settingsForm(box, others, t.danger), run: runTest, test: t.name, spec: runSpec(e), first,
-      settings: () => ({ ...(first && { [first.name]: firstValue() }), ...settingValues(others) }), ...extra,
-    }];
+    return [{ ...testAction(t, linkName(e), settings), where: " Link", spec: () => runSpec(e), ...extra }];
   }) : [];
+}
+function testAction(t, target, settings) {
+  // The first list is above the password.
+  const first = settings[0]?.choices?.length ? settings[0] : null, others = settings.filter(s => s !== first);
+  return {
+    title: `${t.title} ${target}`, ok: "Run", button: t.button, text: t.text, danger: t.danger, margining: true, device: "",
+    choice: first && { key: "test", label: first.label, options: first.choices.map(([, text], i) => [i, text]),
+                       value: first.choices.findIndex(([v]) => sameValue(v, first.default)) },
+    command: {}, form: box => settingsForm(box, others, t.danger), run: runTest, test: t.name, first,
+    settings: () => ({ ...(first && { [first.name]: firstValue() }), ...settingValues(others) }),
+  };
+}
+// Other hosts can be tested at the same time.
+function hostTests(h) {
+  const possible = (t, { name }) => (lab.available?.[name] || []).includes(t.name);
+  return (lab.tests || []).filter(t => possible(t, h)).map(t => {
+    const action = testAction(t, h.name, t.settings), others = hosts.filter(o => o !== h && possible(t, o));
+    let inputs = [];
+    return {
+      ...action, where: " Host", draw: () => {},
+      form: box => {
+        inputs = others.map(o => {
+          const label = add(box, "label", { class: "check" }), input = add(label, "input", { type: "checkbox" });
+          label.append(`Test ${o.name} at the same time`);
+          return [o.name, input];
+        });
+        action.form(box);
+      },
+      spec: () => ({ hosts: [h.name, ...inputs.filter(([, input]) => input.checked).map(([name]) => name)] }),
+    };
+  });
 }
 const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const firstValue = () => current.first.choices[$("change-value").selectedIndex][0];
@@ -1735,7 +1758,7 @@ async function readJson(url) {
 }
 async function runTest(show) {
   const { test, spec, settings } = current;
-  const { id, again = false, message } = await askRun("/api/run", { test, ...spec, settings: settings() }, $("change-password").value);
+  const { id, again = false, message } = await askRun("/api/run", { test, ...spec(), settings: settings() }, $("change-password").value);
   return id ? await followRun(id, show) : { again, done: false, margins: [], message };
 }
 // Shows the test until it ends or the dialog is closed.
@@ -2054,7 +2077,7 @@ function selectHost(name, time = null) {
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
       ["Problems", h.errors.join("; ")],
       ["State", past !== null && !h.state ? "not saved" : null],
-    ], null, stateActions(h));
+    ], null, [...hostTests(h), ...stateActions(h)]);
     opened = `host ${name}`;
   }
   registersOf(null);
@@ -3456,7 +3479,7 @@ async function showRuns() {
     what: r, run: () => openRun(r.id),
     cells: [marginTime(r.time), r.title, (r.outcome === "passed" && r.reason ? "⚠ " : marks[r.outcome] || "") + outcomeText(r), r.summary || "–",
             r.end ? duration(r.end - r.time) : "–"],
-  })), "No tests have been run. Select a link to start one.");
+  })), "No tests have been run. Select a link or a host to start one.");
 }
 if (live) {
   $("tab-tests").hidden = false;

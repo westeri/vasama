@@ -9,8 +9,8 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import client, collector, links, runs, streams, tests
-from vasama.tests import link as link_test, reset as reset_test
+from vasama import client, collector, lab, links, runs, streams, tests
+from vasama.tests import link as link_test, reset as reset_test, suspend as suspend_test
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -64,6 +64,7 @@ class Runs(unittest.TestCase):
         self.collector = self.start_collector()
         self.commands = []  # Host and command
         self.ended = False
+        self.now = {}  # What is sent after the host is asked to read the topology
         self.addCleanup(setattr, self, "ended", True)
         self.answer = lambda name, command: {}
         for name, value in (("SETTLE", 0.01), ("LINK_WAIT", 0.3), ("LOG_WAIT", 0)):
@@ -97,10 +98,14 @@ class Runs(unittest.TestCase):
     def serve(self, agent):
         name = {"a": "lab1", "b": "lab2"}[agent]
         while not self.ended:
-            request = self.collector.take_request(agent, ["registers", "changes", "data"])
+            request = self.collector.take_request(agent, ["registers", "changes", "data", "suspend", "refresh"])
             if not request:
                 return
             command = request["command"]
+            if command == lab.REFRESH:
+                self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "margins": []})
+                self.send(agent, {**(self.now.get(agent) or self.hosts[agent]), "time": time.time()})
+                continue
             self.commands.append((name, command))
             result = {"id": request["id"], "done": True, "message": "", "margins": []}
             if command["operation"] == MARGINING:
@@ -117,10 +122,9 @@ class Runs(unittest.TestCase):
                 "lost": 0, "wrong": 0, "send_rate": None, "rate": 0 if latency else 30e9, "problem": "",
                 "latency": LATENCY if latency and e["send"] else None, **values}
 
-    def start(self, test="link", name="lab1", device="0-0", adapter=1, **settings):
-        return self.collector.start_run(
-            {"test": test, "host": name, "device": device, "adapter": adapter, "settings": settings},
-            "me")["id"]
+    def start(self, test="link", name="lab1", device="0-0", adapter=1, hosts=None, **settings):
+        target = {"hosts": hosts} if hosts else {"host": name, "device": device, "adapter": adapter}
+        return self.collector.start_run({"test": test, **target, "settings": settings}, "me")["id"]
 
     def wait(self, number):
         for _ in range(1000):
@@ -404,7 +408,7 @@ class Runs(unittest.TestCase):
         other = node("0-3", "z", route=3, link=LINK, parent="0-0", parent_adapter=3)
         self.connect(host(HOST_UUID, hub, disk, other))
         data = self.collector.topology()
-        self.assertEqual(list(links.behind(data, links.find_link(data, "lab1", "0-1")).values()),
+        self.assertEqual([d["name"] for d in links.behind(data, links.find_link(data, "lab1", "0-1")).values()],
                          ["lab1 0-1", "lab1 0-301"])
 
         def answer(name, command):
@@ -416,6 +420,113 @@ class Runs(unittest.TestCase):
               unittest.mock.patch.object(reset_test, "BACK_TIME", 0.1)):
             run = self.run_test("reset", count=1)
         self.assertIn("lab1 0-301 did not come back", run["reason"])
+
+    # Suspend test
+
+    def suspend(self, *hosts, **values):
+        """Settings are given to the test. The hosts sleep as long as they are asked to."""
+        self.sleep = {"seconds": 21.5, "resume": 1.5, "hardware": 90, "woken": None}
+        self.answer = lambda name, command: {"sleep": self.sleep}
+        with (unittest.mock.patch.object(suspend_test, "INTERVAL", 0.01),
+              unittest.mock.patch.object(suspend_test, "SETTLE", 0),
+              unittest.mock.patch.object(suspend_test, "BACK_TIME", 0.3)):
+            return self.run_test("suspend", hosts=list(hosts or ["lab1"]), pause=0, **values)
+
+    def test_suspend(self):
+        self.connect()
+        run = self.suspend(count=2)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(run["summary"], "2 of 2 suspends, resumed in 1.5 – 1.5 s")
+        self.assertEqual(self.commands, [("lab1", {"operation": "suspend", "state": "s2idle", "seconds": 20})] * 2)
+        self.assertEqual([(v["label"], v["value"]) for v in run["results"]["values"]], [
+            ("Resume of lab1", 1.5), ("Time in the lowest power state, lab1", 90)] * 2)
+
+    def test_suspend_many(self):
+        self.connect()
+        run = self.suspend("lab2", "lab1", count=1, state="deep")
+        self.assertEqual((run["title"], run["link"]), ("Test suspend of lab2 and lab1", None))
+        self.assertEqual(sorted(n for n, _ in self.commands), ["lab1", "lab2"])
+
+    def test_suspend_refused(self):
+        self.connect()
+        for hosts, reason in ((["lab3"], "no host called lab3"), (["lab1", "lab1"], "once"), ([], "a test of hosts")):
+            with self.assertRaisesRegex((links.Refused, ValueError), reason):
+                self.start("suspend", hosts=hosts)
+        with self.assertRaisesRegex(ValueError, "a test of a link"):
+            self.start("reset", hosts=["lab1"])
+        self.collector.allowed["b"].remove("suspend")
+        with self.assertRaisesRegex(links.Refused, "not allowed on lab2"):
+            self.start("suspend", hosts=["lab1", "lab2"])
+
+    def test_suspend_all_ports(self):
+        # Everything of the host is checked, also what is not connected to the other host.
+        def device(uuid):
+            return node("0-3", uuid, route=3, link=LINK, parent="0-0", parent_adapter=3)
+
+        self.connect(host(HOST_UUID, peer("0-1", PEER_UUID, 1), device("x")),
+                     host(PEER_UUID, peer("0-3", HOST_UUID, 3), node("0-5", "y", route=5, parent="0-0"), adapter=3))
+        # The other devices of the other host have nothing to do with this.
+        self.now["b"] = host(PEER_UUID, peer("0-3", HOST_UUID, 3), adapter=3)
+        self.assertEqual(self.suspend(count=1)["outcome"], "passed")
+        self.now["a"] = host(HOST_UUID, peer("0-1", PEER_UUID, 1))
+        run = self.suspend(count=1)
+        self.assertEqual((run["reason"], run["hosts"]),
+                         ("lab1 0-3 did not come back (suspend 1 of 1)", ["lab1", "lab2"]))
+
+    def test_suspend_nothing_connected(self):
+        self.connect(host(HOST_UUID))
+        run = self.suspend(count=1)
+        self.assertEqual((run["outcome"], run["hosts"]), ("passed", ["lab1"]))
+
+    def test_suspend_keep_going(self):
+        self.connect()
+        self.now["b"] = host(PEER_UUID, adapter=3)
+        run = self.suspend(count=2, keep_going=True)
+        self.assertEqual(len(run["results"]["failures"]), 2)
+
+    def test_suspend_wakes_up_early(self):
+        self.connect()
+        with unittest.mock.patch.object(suspend_test.SuspendTest, "read_again"):
+            self.sleep = None
+            early = {"seconds": 3.2, "resume": None, "hardware": 1, "woken": "interrupt 9 (acpi)"}
+            with unittest.mock.patch.object(
+                    suspend_test.SuspendTest, "change_all", return_value={"lab1": {"done": True, "sleep": early}}):
+                run = self.suspend(count=3)
+        self.assertEqual(run["reason"], "lab1 woke up after 3 s because of interrupt 9 (acpi) (suspend 1 of 3)")
+
+    def test_suspend_link_is_lost(self):
+        self.connect()
+        self.now["b"] = host(PEER_UUID, adapter=3)
+        run = self.suspend()
+        self.assertEqual(run["reason"], "lab2 0-3 did not come back (suspend 1 of 5)")
+
+    def test_suspend_link_is_slower(self):
+        self.connect()
+        slow = peer("0-1", PEER_UUID, 1)
+        slow["link"] = {**LINK, "rx_lanes": 1, "tx_lanes": 1}
+        self.now["a"] = host(HOST_UUID, slow)
+        run = self.suspend()
+        self.assertIn("link of lab1 0-1 is 20 Gb/s x1, it was 20 Gb/s x2", run["reason"])
+        # Gen 4 can have more lanes to one direction.
+        self.assertFalse(links.is_slower({**LINK, "rx_lanes": 1, "tx_lanes": 3}, LINK))
+        self.assertTrue(links.is_slower({**LINK, "rx_speed": 10}, LINK))
+
+    def test_suspend_time_until_back(self):
+        self.connect()
+        with unittest.mock.patch.object(suspend_test.SuspendTest, "read_again", lambda test, resumed: (
+                self.send("a", host(HOST_UUID)), self.send("a"))):
+            run = self.suspend(count=1)
+        self.assertEqual(run["outcome"], "passed")
+        self.assertEqual(run["results"]["values"][-1]["label"], "Time until everything is back")
+
+    def test_long_suspend(self):
+        # The collector waits longer for this one.
+        self.connect()
+        self.answer = lambda name, command: time.sleep(0.3) or {"sleep": {
+            "seconds": 5, "resume": 0, "hardware": None, "woken": None}}
+        command = {"operation": "suspend", "state": "s2idle", "seconds": 5}
+        with unittest.mock.patch.object(collector, "RESULT_TIMEOUT", 0.05):
+            self.assertTrue(self.collector.change("lab1", command, "me")["done"])
 
     # Adding tests
 
@@ -448,6 +559,8 @@ class Runs(unittest.TestCase):
         found = client.list_links(fake)
         self.assertEqual(client.show_links(found).splitlines(), [
             "HOST  PORT   TESTS              LINK",
+            "lab1  -      suspend            -",
+            "lab2  -      suspend            -",
             "lab1  0-0:1  link, data, reset  lab1 0-0 port 1 – lab2 0-0 port 3"])
         self.run_test(margins=["voltage"])
         header, row = client.show_results(self.collector.runs()).splitlines()
@@ -457,7 +570,9 @@ class Runs(unittest.TestCase):
     def test_available(self):
         self.connect()
         found = self.collector.lab()["available"]
-        self.assertEqual(found, {"lab1 0-0 1": ["link", "data", "reset"], "lab2 0-0 3": ["link", "data", "reset"]})
+        self.assertEqual(found, {
+            "lab1": ["suspend"], "lab2": ["suspend"],
+            **{port: ["link", "data", "reset"] for port in ("lab1 0-0 1", "lab2 0-0 3")}})
         for test in tests.TESTS.values():
             for setting in test.all_settings():
                 self.assertTrue(setting.is_valid(setting.default), setting.name)

@@ -62,16 +62,16 @@ class ResetTest(Run):
 
     def wait_back(self, before, begin):
         while True:
-            missing = self.expected.keys() - links.behind(self.collector.topology(), self.link).keys()
+            problems = self.missing(self.expected)
             past = time.time() - begin
-            if not missing:
+            if not problems:
                 if self.count_removed() > before:
                     self.add_value("Time until everything is back", round(past, 1), "s")
                     return
                 if past > UNSEEN_TIME:
                     return
             elif past > BACK_TIME:
-                raise Failure(f"{', '.join(sorted(self.expected[m] for m in missing))} did not come back")
+                raise Failure(", ".join(problems))
             self.wait(INTERVAL)
 
     def summarize(self):

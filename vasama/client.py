@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Runs and lists tests of the links from the command line, on the same system with the collector."""
+"""Runs and lists tests of the links and hosts from the command line, on the same system with the collector."""
 
 import base64
 import getpass
@@ -126,11 +126,12 @@ def table(rows):
 
 
 def list_links(collector):
-    """Returns the links with what to give to the tests, and the tests that can be run on each."""
+    """Returns the hosts and links with what to give to the tests, and the tests that can be run on each."""
     data = collector.get("/api/lab")
     if "available" not in data:
         raise Error("the collector is from an earlier version, restart it")
-    found = []
+    found = [{"host": h["name"], "port": None, "link": None, "tests": data["available"][h["name"]]}
+             for h in data["hosts"]]
     for link in links.links(data):
         e = link["ends"][0]
         found.append({"host": e["host"], "port": f"{e['node']}:{e['adapter']}", "link": link["name"],
@@ -140,9 +141,9 @@ def list_links(collector):
 
 def show_links(found):
     if not found:
-        return "There are no links"
+        return "There are no hosts"
     return table([("HOST", "PORT", "TESTS", "LINK"), *(
-        (r["host"], r["port"], ", ".join(r["tests"]) or "none", r["link"]) for r in found)])
+        (r["host"], r["port"] or "-", ", ".join(r["tests"]) or "none", r["link"] or "-") for r in found)])
 
 
 def show_results(runs):
@@ -181,8 +182,9 @@ def run(args):
     settings = {s.name: getattr(args, s.name) for s in tests.TESTS[args.test].all_settings()}
     try:
         collector = Collector(args.directory, args.url)
-        number = collector.start(
-            {"test": args.test, "host": args.host, **parse_place(args.place), "settings": settings})
+        target = {"hosts": args.hosts} if tests.TESTS[args.test].of_hosts else {
+            "host": args.host, **parse_place(args.place)}
+        number = collector.start({"test": args.test, **target, "settings": settings})
         try:
             found = collector.follow(number, show)
         except KeyboardInterrupt:

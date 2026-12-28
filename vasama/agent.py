@@ -33,7 +33,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, kernellog, lab, registers, states, streams, topology, traces
+from . import changes, kernellog, lab, registers, states, streams, suspend, topology, traces
 
 # Reading the topology wakes up the hardware and takes seconds, so do not do it all the time.
 MIN_INTERVAL = 10
@@ -58,6 +58,7 @@ MAX_ANSWER = 15 << 20
 MAX_PART = 65536  # Of the answer, all of it does not fit to the socket
 SEND_TIMEOUT = 10
 CHANGE_TIMEOUT = 30
+SUSPEND_TIMEOUT = 90  # The sleep is not in this, but some devices can take very long
 
 # If something takes longer than this it has most likely stopped responding.
 READ_LIMIT = 100
@@ -145,6 +146,7 @@ class Reader:
         self.change = None  # Process that makes a change or reads registers
         self.keeps_topology = False
         self.tracing = False
+        self.suspending = False
         self.name = name
         self.host = None
         self.changed = True
@@ -290,6 +292,10 @@ class Reader:
             while self.pipe is not None:
                 self.continue_full()
             self.tracing = True
+        self.suspending = suspend.is_suspend(request["command"]) and self.allow_changes
+        # Must not be in the middle of this when the hardware goes to sleep.
+        while self.suspending and self.pipe is not None:
+            self.continue_full()
         pid = os.fork()
         if pid:
             self.change = pid
@@ -324,6 +330,7 @@ class Reader:
         if self.change is None or os.waitpid(self.change, os.WNOHANG)[0] == 0:
             return
         self.change = None
+        self.suspending = False
         self.update_tracing()
         if self.keeps_topology:
             return
@@ -356,7 +363,7 @@ class Reader:
                 # This can be started by others too.
                 self.update_tracing()
             # Reading the topology would fill the trace.
-            if self.changed and self.pipe is None and not self.tracing:
+            if self.changed and self.pipe is None and not self.tracing and not self.suspending:
                 left = max(self.read_at, self.settled_at) - time.monotonic()
                 if left <= 0:
                     self.start_full()
@@ -495,6 +502,8 @@ def make_change(request, allow_changes=True, allow_writes=False):
         log(f"{changes.describe(request['command'])}: started")
         if streams.is_test(request["command"]):
             result["data"] = streams.run(request["command"])
+        elif suspend.is_suspend(request["command"]):
+            result["sleep"] = suspend.run(request["command"])
         else:
             result["margins"] = changes.run(request["command"])
         result["done"] = True
@@ -574,7 +583,7 @@ def forward_change(commands, data):
     """Passes the request to the process that runs as root. Returns the result."""
     request = json.loads(data)
     commands.send(json.dumps(request).encode())
-    commands.settimeout(CHANGE_TIMEOUT)
+    commands.settimeout(SUSPEND_TIMEOUT if suspend.is_suspend(request["command"]) else CHANGE_TIMEOUT)
     try:
         return receive_answer(commands, request)
     except TimeoutError:
@@ -589,7 +598,7 @@ def forward_change(commands, data):
 
 def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
-    allowed = ["registers", "refresh", "state"] + ["changes", "trace", "data"] * allow_changes + ["writes"] * allow_writes
+    allowed = ["registers", "refresh", "state"] + ["changes", "trace", "data", "suspend"] * allow_changes + ["writes"] * allow_writes
     headers = {"X-Allow": ", ".join(allowed)}
     retry = 1
     while True:
@@ -602,7 +611,8 @@ def command_loop(client, commands, allow_changes=True, allow_writes=False):
                 if result is None:
                     return
                 # The change itself can cut the network for a while.
-                for _ in range(10):
+                end = time.monotonic() + (suspend.RETRY_TIME if b'"sleep"' in result else 10)
+                while time.monotonic() < end:
                     try:
                         client.post("/agent/result", result)
                         break

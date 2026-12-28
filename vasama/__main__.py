@@ -150,17 +150,21 @@ def add_test(commands):
     commands = parser.add_subparsers(dest="test", required=True)
     for name, found in tests.TESTS.items():
         command = commands.add_parser(name, help=found.help)
-        command.add_argument("host", help="name of the host")
-        command.add_argument("place", metavar="PORT",
-                             help="lane adapter of a router such as 0-0:1, or a device such as 0-1 for the "
-                                  "link to it")
+        if found.of_hosts:
+            command.add_argument("hosts", nargs="+", metavar="host", help="name of the host, all of them are "
+                                                                          "tested at the same time")
+        else:
+            command.add_argument("host", help="name of the host")
+            command.add_argument("place", metavar="PORT",
+                                 help="lane adapter of a router such as 0-0:1, or a device such as 0-1 for the "
+                                      "link to it")
         for setting in found.all_settings():
             setting.add_option(command)
         command.add_argument("-q", "--quiet", action="store_true", help="do not show the progress")
         add_common(command)
         command.set_defaults(run=test)
 
-    command = commands.add_parser("list", help="list the links and the tests that can be run on them")
+    command = commands.add_parser("list", help="list the hosts and links, and the tests that can be run on them")
     add_common(command)
     command.set_defaults(run=show_tests)
     command = commands.add_parser("results", help="list the tests that have been run, or show one of them")

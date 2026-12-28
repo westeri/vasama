@@ -134,7 +134,7 @@ def training(data, link):
 
 
 def behind(data, link):
-    """Returns the devices that are disconnected when the link is, and what to call them."""
+    """Returns the devices that are disconnected when the link is, what to call them and their links."""
     hosts = {h["name"]: h for h in data["hosts"] if h["online"]}
     found = {}
     for d in link["peers"] or [link["device"]]:
@@ -143,8 +143,29 @@ def behind(data, link):
         # The list grows when there are more behind these.
         for name in names:
             names += [n["id"] for n in nodes if n["parent"] == name]
-        found.update({(d["host"], n["id"], n["uuid"]): f"{d['host']} {n['id']}" for n in nodes if n["id"] in names})
+        found.update({(d["host"], n["id"], n["uuid"]): {"name": f"{d['host']} {n['id']}", "link": n["link"]}
+                      for n in nodes if n["id"] in names})
     return found
+
+
+def around(data, names):
+    """Returns everything that is connected to the hosts the same way as behind().
+
+    The other hosts see these too, so what they have of them is included.
+    """
+    hosts = {h["name"]: h for h in data["hosts"] if h["online"]}
+    seen = {(e["host"], e["node"]) for ends in data["connections"] if any(e["host"] in names for e in ends)
+            for e in ends}
+    return {(name, n["id"], n["uuid"]): {"name": f"{name} {n['id']}", "link": n["link"]}
+            for name, h in hosts.items() for n in h["nodes"] if name in names or (name, n["id"]) in seen}
+
+
+def is_slower(link, before):
+    """Lanes can be moved from one direction to the other, that does not make it slower."""
+    if not link or not before or None in link.values() or None in before.values():
+        return False
+    return any(link[k] < before[k] for k in ("rx_speed", "tx_speed")) or (
+        link["rx_lanes"] + link["tx_lanes"] < before["rx_lanes"] + before["tx_lanes"])
 
 
 def link_speed(link):
