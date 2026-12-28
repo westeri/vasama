@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: MIT
+"""Runs tests of the links from the command line, on the same system with the collector."""
+
+import base64
+import getpass
+import http.client
+import json
+import pathlib
+import re
+import ssl
+import sys
+import time
+import urllib.parse
+
+from . import certificates
+
+PASSED, FAILED, NOT_RUN = 0, 1, 2
+CONNECTION_WAIT = 60  # The collector can be restarted
+INTERVAL = 1
+
+
+class Error(Exception):
+    """The test could not be run."""
+
+
+class Collector:
+    def __init__(self, directory, url=None):
+        directory = pathlib.Path(directory)
+        certificate = directory / "collector.pem"
+        try:
+            password, self.change_password = (
+                (directory / name).read_text().strip() for name in ("password", "change-password"))
+            self.context = ssl.create_default_context(cafile=certificate)
+        except OSError as err:
+            raise Error(f"the collector has not been run on this system: {err}") from None
+        parts = urllib.parse.urlsplit(url or certificates.url(certificate))
+        try:
+            self.address = parts.hostname, parts.port or 8443
+        except ValueError as err:
+            raise Error(f"invalid address: {err}") from None
+        if parts.scheme != "https" or not parts.hostname:
+            raise Error("address of the collector must be https://HOST[:PORT]")
+        user = re.sub(r"[^\w.-]", "_", getpass.getuser(), flags=re.ASCII)
+        self.headers = {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}
+
+    def request(self, method, path, data=None):
+        headers = dict(self.headers)
+        if data is not None:
+            headers["X-Change-Password"] = urllib.parse.quote(self.change_password)
+        connection = http.client.HTTPSConnection(*self.address, timeout=30, context=self.context)
+        try:
+            connection.request(method, path, None if data is None else json.dumps(data), headers)
+            response = connection.getresponse()
+            body = response.read()
+        finally:
+            connection.close()
+        if response.status != 200:
+            raise Error(body.decode(errors="replace") or f"the collector answered {response.status}")
+        return json.loads(body)
+
+    def start(self, spec):
+        try:
+            return self.request("POST", "/api/run", spec)["id"]
+        except (OSError, http.client.HTTPException) as err:
+            raise Error(f"no connection to the collector: {err}") from None
+
+    def stop(self, number):
+        self.request("POST", "/api/stop", {"id": number})
+
+    def follow(self, number, show):
+        """Returns the test after it has ended."""
+        connected = time.monotonic()
+        while True:
+            try:
+                run = self.request("GET", f"/api/runs?id={number}")
+                connected = time.monotonic()
+            except (OSError, http.client.HTTPException) as err:
+                if time.monotonic() - connected > CONNECTION_WAIT:
+                    raise Error(f"no connection to the collector: {err}") from None
+            else:
+                if "progress" not in run:
+                    return run
+                show(run["progress"]["text"])
+            time.sleep(INTERVAL)
+
+
+def parse_place(place):
+    """Port of a router, or a device that means the link to it."""
+    found = re.fullmatch(r"([0-9]+-[0-9a-f]+)(?::([0-9]+))?", place, flags=re.ASCII)
+    if not found:
+        raise Error(f"{place} is not a port such as 0-0:1, or a device such as 0-1")
+    return {"device": found[1], "adapter": int(found[2]) if found[2] else None}
+
+
+def exit_status(outcome):
+    return {"passed": PASSED, "failed": FAILED}.get(outcome, NOT_RUN)
+
+
+def report(run):
+    """Returns the result as text."""
+    results = run["results"]
+    lines = [f"{run['title']}: {run['outcome']}{', but ' if run['outcome'] == 'passed' else ': '}{run['reason']}"
+             if run["reason"] else f"{run['title']}: {run['outcome']}"]
+    if run["summary"]:
+        lines.append(f"  {run['summary']}")
+    for r in results.get("receivers", []):
+        lines += [f"  {r['name']}: no {test} margin, {reason}" for test, reason in r["failed"].items()]
+    if len(results["failures"]) > 1:
+        lines += [f"  {f['where']}: {f['reason']}" for f in results["failures"]]
+    lines += [f"  Kernel of {f['host']}: {f['message']}" + (f" ({f['count']} times)" if f["count"] > 1 else "")
+              for f in results["kernel"]]
+    return "\n".join(lines)
+
+
+def run(args):
+    shown = None
+
+    def show(text):
+        nonlocal shown
+        if text != shown and not args.quiet:
+            print(text, file=sys.stderr, flush=True)
+        shown = text
+
+    settings = {"keep_going": args.keep_going, "strict": args.strict}
+    if args.test == "link":
+        settings.update(margins=args.margins or ["voltage", "time"], trainings=args.trainings)
+    else:
+        settings.update(seconds=args.time, both=not args.one_at_a_time)
+    try:
+        collector = Collector(args.directory, args.url)
+        number = collector.start(
+            {"test": args.test, "host": args.host, **parse_place(args.place), "settings": settings})
+        try:
+            found = collector.follow(number, show)
+        except KeyboardInterrupt:
+            show("Stopping, press Ctrl-C again to leave it running")
+            collector.stop(number)
+            found = collector.follow(number, show)
+    except KeyboardInterrupt:
+        sys.exit(NOT_RUN)
+    except (Error, OSError, http.client.HTTPException) as err:
+        print(f"Error: {err}", file=sys.stderr)
+        sys.exit(NOT_RUN)
+    print(json.dumps(found, indent=2) if args.json else report(found))
+    sys.exit(exit_status(found["outcome"]))

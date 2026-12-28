@@ -573,6 +573,35 @@ class Network(unittest.TestCase):
         self.assertEqual(self.get("/api/runs?id=1")[0], 404)
         self.assertEqual(self.get("/api/runs?id=x")[0], 400)
 
+    def run_client(self, *args):
+        command = [sys.executable, "-B", "-m", "vasama", "test", *args, "-d", str(self.store.directory),
+                   "--url", f"https://127.0.0.1:{self.port}"]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_client(self):
+        self.assertEqual(self.run_client("link", "lab2", "0-0:3"), (
+            2, "", "Error: there is no host called lab2\n"))
+        self.assertIn("is not a port", self.run_client("link", "lab2", "x")[2])
+        run = {
+            "id": 7, "title": "Test link x", "outcome": "passed", "reason": "", "summary": "lowest 50 mV",
+            "results": {"failures": [], "kernel": [], "receivers": [{"name": "x", "failed": {"time": "no"}}]},
+        }
+        with (unittest.mock.patch.object(self.server.collector, "start_run", return_value={"id": 7}) as start,
+              unittest.mock.patch.object(self.server.collector, "runs") as runs):
+            runs.side_effect = [[{**run, "progress": {"text": "Working"}}], [run]]
+            self.assertEqual(self.run_client("link", "lab2", "0-0:3", "--trainings", "5", "-k"), (
+                0, "Test link x: passed\n  lowest 50 mV\n  x: no time margin, no\n", "Working\n"))
+            self.assertEqual(start.call_args.args[0], {
+                "test": "link", "host": "lab2", "device": "0-0", "adapter": 3,
+                "settings": {"margins": ["voltage", "time"], "trainings": 5, "keep_going": True, "strict": False}})
+            for outcome, status in (("failed", 1), ("stopped", 2), ("interrupted", 2)):
+                runs.side_effect = [[{**run, "outcome": outcome, "reason": "because"}]]
+                self.assertEqual(self.run_client("data", "lab2", "0-3", "--json")[0], status)
+            self.assertEqual(start.call_args.args[0], {
+                "test": "data", "host": "lab2", "device": "0-3", "adapter": None,
+                "settings": {"seconds": 10, "both": True, "keep_going": False, "strict": False}})
+
     def test_margins(self):
         margin = {"lane": 0, "margin": "low", "eye": None, "value": 97.5, "unit": "mV", "exceeds": False,
                   "limit": 200, "speed": 3, "ber": 1e-6}

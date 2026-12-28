@@ -259,6 +259,22 @@ All changes are in the history with the user name given to the browser and the a
 The name is not checked. The agent checks that the device is still the same one before
 doing anything.
 
+## Tests from the command line
+
+The collector runs the tests of the links, so the page can be closed in the meantime. All
+of them are in the Tests tab. They can be started from scripts too, on the same system
+with the collector:
+
+```
+$ python3 -m vasama test link host1 0-0:3 --trainings 20
+$ python3 -m vasama test data host1 0-3 --time 600 --json
+```
+
+The link is given as a port of a router, or as the device it goes to. Exit status is 0 if
+the test passed, 1 if it failed and 2 if it could not be run or was stopped. The test ends
+when something fails, use `--keep-going` to count the failures instead. A kernel crash
+always fails the test, warnings from the kernel only with `--strict`.
+
 ## Without the collector
 
 Take the state with `tbdump --export` and open it in the browser. This needs the Python
