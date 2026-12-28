@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: MIT
+"""Tests of the checks with made up registers and packets."""
+
+import json
+import unittest
+
+import tbtools
+
+from tests.test_topology import device
+from vasama import checks
+
+BE = 1 << 8
+TCM = 1 << 9
+CG3 = 1 << 20
+CG4 = 1 << 21
+
+TRAINING = 1 << 26
+CL0 = 2 << 26
+CLD = 7 << 26
+LD = 1 << 14
+
+GEN2_X2 = CL0 | 2 << 20 | 8 << 16
+GEN3_X1 = CL0 | 1 << 20 | 4 << 16
+GEN3_X2 = CL0 | 2 << 20 | 4 << 16
+GEN4_X2 = CL0 | 2 << 20 | 2 << 16
+
+# Supported speeds and widths.
+GEN2_SINGLE = 1 << 20 | 8 << 16
+GEN3_SINGLE = 1 << 20 | 0xc << 16
+GEN3_DUAL = 3 << 20 | 0xc << 16
+GEN4_DUAL = 3 << 20 | 0xe << 16
+
+
+def register(offset, relative_offset, cap_id, value):
+    return {"offset": offset, "relative_offset": relative_offset, "cap_id": cap_id, "value": value}
+
+
+def check(devices, **values):
+    state = tbtools.State.parse(json.dumps({
+        "format": 1, "tbtools": "0.8.0", "kernel": "7.4.0", "time": 1, "boot_time": 1000,
+        "errors": [], "devices": devices, **values,
+    }))
+    return checks.from_state("host", state)
+
+
+class Links(unittest.TestCase):
+    """Link from adapter 7 of 0-1 to adapter 1 of 0-701."""
+
+    def setUp(self):
+        self.versions = [2, 2]
+        self.supported = [GEN4_DUAL, GEN4_DUAL]
+        self.target_speed = 0xe
+        self.lane0 = self.lane1 = GEN4_X2
+        self.port_cs_18 = 0x10 | BE | CG3 | CG4
+
+    def router(self, end, name, route, lane0):
+        def lane(number, lane_adp_cs_1):
+            registers = [register(2, 2, 0, 1), register(0x36, 0, 1, self.supported[end]),
+                         register(0x37, 1, 1, lane_adp_cs_1 | self.target_speed)]
+            if number == lane0 and self.versions[end]:
+                registers.append(register(0xd2, 0x12, 6, self.port_cs_18))
+            return {"adapter": number, "registers": registers}
+
+        version = self.versions[end]
+        return device(name, "device", route,
+                      usb4_version={"major": version, "minor": 0} if version else None,
+                      registers=[register(1, 1, 0, 1 << 8)],
+                      adapters=[lane(lane0, self.lane0), lane(lane0 + 1, self.lane1)])
+
+    def findings(self):
+        report = check([self.router(0, "0-1", 1, 7), self.router(1, "0-701", 0x701, 1)])
+        for f in report["findings"]:
+            self.assertEqual((f["host"], f["node"], f["adapter"]), ("host", "0-1", 7))
+        return [(f["severity"], f["message"]) for f in report["findings"]]
+
+    def test_mode(self):
+        message = "Link to USB4 router 701 is in TBT3-Compatible mode, according to the router the cable"
+        # Both ends support Gen 4 but not in this mode.
+        self.lane0 = self.lane1 = GEN3_X2
+        for cable, text in (0x01, "does not support USB4"), (0x20, "supports USB4"):
+            self.port_cs_18 = TCM | BE | CG3 | cable
+            self.assertEqual(self.findings(), [("warning", f"{message} {text}")])
+        # Always the case with older routers.
+        self.versions[1] = 0
+        self.assertEqual(self.findings(), [])
+
+    def test_speed(self):
+        def runs_at(severity, current, supported, reason=""):
+            self.assertEqual(self.findings(), [(
+                severity,
+                f"Link to router 701 runs at {current} Gb/s but both ends support {supported} Gb/s{reason}",
+            )])
+
+        self.assertEqual(self.findings(), [])
+        self.lane0 = self.lane1 = GEN3_X2
+        runs_at("warning", 20, 40)
+        self.port_cs_18 &= ~CG4
+        runs_at("note", 20, 40, ", according to the router the cable does not support more")
+        # Slower than the cable too.
+        self.lane0 = self.lane1 = GEN2_X2
+        runs_at("warning", 10, 40)
+        self.target_speed = 0x8
+        runs_at("note", 10, 40, ", the target link speed is limited")
+        # The other end does not support more.
+        self.supported[1] = GEN2_SINGLE
+        self.assertEqual(self.findings(), [])
+
+    def test_older_routers(self):
+        self.supported = [GEN3_DUAL, GEN3_DUAL]
+        self.versions = [1, 1]
+        # These do not know what the cable supports.
+        self.port_cs_18 = 0x10 | BE
+        self.lane0 = self.lane1 = GEN3_X2
+        self.assertEqual(self.findings(), [])
+        self.lane0 = self.lane1 = GEN2_X2
+        self.assertEqual(len(self.findings()), 1)
+        # Lane 0 is just leaving a low power state.
+        self.lane0 = GEN2_X2 & ~CL0 | TRAINING
+        self.assertEqual(len(self.findings()), 1)
+        # The link is not up.
+        self.lane1 = self.lane0
+        self.assertEqual(self.findings(), [])
+
+    def test_width(self):
+        def uses_one(severity, reason):
+            self.assertEqual(self.findings(), [(
+                severity, f"Link to router 701 uses one lane but both ends support two, {reason}")])
+
+        self.supported = [GEN3_DUAL, GEN3_DUAL]
+        self.lane0 = self.lane1 = GEN3_X1
+        uses_one("warning", "the lanes are not bonded")
+        self.lane1 = CLD
+        uses_one("warning", "lane 1 is not up")
+        # Single lane device that has support for two lanes in the registers.
+        self.port_cs_18 &= ~BE
+        self.assertEqual(self.findings(), [])
+        self.lane1 = CLD | LD
+        uses_one("note", "lane 1 is disabled")
+        self.supported[1] = GEN3_SINGLE
+        self.assertEqual(self.findings(), [])
+
+
+ROUTER_CS_5, ROUTER_CS_6 = 5, 6
+LANE_ADP_CS_1, PORT_CS_1, PORT_CS_18, PORT_CS_19 = 0x37, 0x9d, 0xae, 0xaf
+CONFIGURED = 1 << 3
+WAKE_ON_DISCONNECT = DISCONNECTED = 1 << 17
+WAKE_ON_USB4 = 1 << 18
+
+
+class Trace(unittest.TestCase):
+    """Host router that has a device router behind lane adapter 3."""
+
+    def setUp(self):
+        self.lines = []
+        self.ms = 0
+
+    def packet(self, write, route, space, adapter, offset, data):
+        function = ("tb_tx: type=TB_CFG_PKG_WRITE," if write
+                    else "tb_rx: type=TB_CFG_PKG_READ, dropped=0,")
+        address = space << 25 | adapter << 19 | 1 << 13 | offset
+        self.lines.append(
+            f"     kworker/0:1-10      [000] .....    {self.ms // 1000}.{self.ms % 1000:03}000:"
+            f" {function} size=4, domain=0, route={route:x}, offset={offset:#x}, len=1,"
+            f" port={adapter}, config={space:#x}, seq=0,"
+            f" data=[0x00000000, {route:#010x}, {address:#010x}, {data:#010x}]")
+
+    def device(self):
+        """The device router answers."""
+        self.packet(False, 3, 2, 1, 0, 0x0b268087)
+
+    def sleep(self, port_cs_19):
+        self.packet(True, 0, 1, 3, PORT_CS_19, port_cs_19)
+        self.packet(True, 0, 2, 0, ROUTER_CS_5, 1)
+        self.packet(False, 0, 2, 0, ROUTER_CS_6, 1)
+        self.ms += 60_000
+        # This is lost in the sleep.
+        self.packet(False, 0, 1, 3, PORT_CS_19, WAKE_ON_USB4)
+
+    def wake_status(self, value):
+        self.packet(False, 0, 1, 3, PORT_CS_18, value)
+
+    def lane(self, state, ms):
+        for _ in range(ms // 100):
+            self.packet(False, 0, 1, 3, LANE_ADP_CS_1, state)
+            self.ms += 100
+
+    def check(self):
+        report = check([device(
+            "0-0", "device", 0,
+            registers=[register(ROUTER_CS_5, ROUTER_CS_5, 0, 0), register(ROUTER_CS_6, ROUTER_CS_6, 0, 0)],
+            adapters=[{"adapter": 3, "registers": [
+                register(2, 2, 0, 1), register(LANE_ADP_CS_1, 1, 1, 0), register(PORT_CS_1, 1, 6, 0),
+                register(PORT_CS_18, 0x12, 6, 0), register(PORT_CS_19, 0x13, 6, 0),
+            ]}],
+        )], trace=self.lines)
+        self.assertEqual(report["skipped"], [])
+        return report["findings"]
+
+    def test_survives_sleep(self):
+        self.device()
+        self.sleep(CONFIGURED | WAKE_ON_USB4)
+        self.lane(TRAINING, 100)
+        self.lane(CL0, 100)
+        self.device()
+        self.ms += 10_000
+        self.device()
+        self.assertEqual(self.check(), [])
+
+    def test_not_configured(self):
+        # For example another host.
+        self.device()
+        self.sleep(0)
+        self.ms += 10_000
+        self.device()
+        self.assertEqual(self.check(), [])
+
+    def test_training(self):
+        self.device()
+        self.sleep(CONFIGURED | WAKE_ON_USB4)
+        self.wake_status(0)
+        self.lane(CLD, 100)
+        self.lane(TRAINING, 900)
+        self.ms += 3100
+        self.device()
+        (f,) = self.check()
+        self.assertEqual(f["message"], "Router 3 was lost in sleep and came back 4100.000 ms after"
+                                       " the wake up, the link did not finish training")
+        self.assertEqual((f["severity"], f["node"], f["adapter"]), ("warning", "0-0", 3))
+        self.assertEqual((f["timestamp"], f["time"]), (60, 1060))
+
+    def test_unplugged(self):
+        for port_cs_19, port_cs_18, severity, reason in (
+            (WAKE_ON_DISCONNECT, DISCONNECTED, "note", "it was disconnected during the sleep"),
+            (WAKE_ON_DISCONNECT, 0, "warning", "there was no disconnect"),
+            # The status does not tell anything if the wake is not enabled.
+            (0, 0, "note", "this is normal if it was unplugged"),
+        ):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.device()
+                self.sleep(CONFIGURED | port_cs_19)
+                self.lane(CLD, 500)
+                self.ms += 5000
+                self.wake_status(port_cs_18)
+                (f,) = self.check()
+                self.assertEqual((f["severity"], f["message"]), (
+                    severity, f"Router 3 was lost in sleep and did not come back, {reason}"))
+
+    def test_sleeps_again(self):
+        # The router did not have time to answer.
+        self.device()
+        self.sleep(CONFIGURED)
+        self.ms += 100
+        self.sleep(0)
+        self.assertEqual(self.check(), [])
+
+    def test_child_route(self):
+        self.assertEqual(checks.child_route(0, 3), 3)
+        self.assertEqual(checks.child_route(3, 5), 0x503)
+        self.assertEqual(checks.child_route(0x503, 1), 0x10503)
+
+    def operation(self, opcode, ms, done=False):
+        """Port operation of the first retimer that is polled this long."""
+        value = int.from_bytes(opcode, "little")
+        self.packet(True, 0, 1, 3, PORT_CS_1 + 1, value)
+        self.packet(True, 0, 1, 3, PORT_CS_1, 0x81120408)
+        self.packet(False, 0, 1, 3, PORT_CS_1, 0x01120408)
+        for i in range(ms // 5):
+            self.ms += 5
+            self.packet(True, 0, 1, 3, PORT_CS_1, 0x80120408)
+            self.packet(False, 0, 1, 3, PORT_CS_1, 0x00120408)
+            self.packet(False, 0, 1, 3, PORT_CS_1 + 1, 0 if done and i == ms // 5 - 1 else value)
+
+    def test_operations(self):
+        self.operation(b"GNSS", 50, done=True)
+        self.assertEqual(self.check(), [])
+        self.operation(b"GNSS", 500)
+        self.operation(b"GNSS", 495)
+        (f,) = self.check()
+        self.assertEqual((f["severity"], f["node"], f["adapter"], f["retimer"]), ("error", "0-0", 3, 1))
+        self.assertEqual(f["message"],
+                         "GET_NVM_SECTOR_SIZE did not complete in 500.000 ms, happened 2 times")
+
+    def test_overwritten(self):
+        self.device()
+        report = check([device("0-0", "device", 0)],
+                       trace=["# entries-in-buffer/entries-written: 1/10   #P:4", *self.lines])
+        self.assertIn({"check": "Older part of the trace", "reason": "9 entries were overwritten"},
+                      report["skipped"])
+
+    def test_no_trace(self):
+        report = check([device("0-0", "device", 0)])
+        self.assertEqual(report["findings"], [])
+        # The rest only need the registers.
+        self.assertEqual([s["reason"] for s in report["skipped"]], ["no trace"] * 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

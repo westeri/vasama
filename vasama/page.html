@@ -278,7 +278,12 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .trace .contents .zero td, .trace .contents td:first-child, .trace .contents .decimal { color: var(--ink-2); }
 .trace .status { padding: 6px 0; color: var(--ink-2); }
 .tracing-on::before { content: "●"; color: var(--bad); margin-right: 5px; }
-.history tr[tabindex] { cursor: pointer; }
+.problems tr[tabindex], .history tr[tabindex] { cursor: pointer; }
+.problems td { vertical-align: top; }
+.problems td:not(:last-child) { white-space: nowrap; }
+.problems .error td:first-child { color: var(--bad); }
+.problems .warning td:first-child { color: var(--busy); }
+.problems p { margin: 10px 0 0; color: var(--ink-2); }
 .history td:last-child { text-align: right; padding: 2px 4px; }
 .history td button { padding: 1px 8px; }
 .history .now td { background: var(--hover); box-shadow: inset 0 1px var(--focus), inset 0 -1px var(--focus); }
@@ -342,6 +347,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
     <div class="card panel">
       <div class="panel-head">
         <div class="tabs" id="tabs" role="tablist" aria-label="More information">
+          <button type="button" role="tab" id="tab-problems" aria-controls="problems" hidden>Problems</button>
           <button type="button" role="tab" id="tab-tunnels" aria-controls="tunnels">Tunnels</button>
           <button type="button" role="tab" id="tab-links" aria-controls="links">Links</button>
           <button type="button" role="tab" id="tab-registers" aria-controls="registers" hidden>Registers</button>
@@ -380,6 +386,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <button type="button" id="trace-save" title="For tbtrace dump --input">Download</button>
         <button type="button" id="trace-run"></button>
       </div>
+      <div class="pane problems" id="problems" role="tabpanel" aria-labelledby="tab-problems" tabindex="0" hidden></div>
       <div class="pane" id="tunnels" role="tabpanel" aria-labelledby="tab-tunnels" tabindex="0" hidden></div>
       <div class="pane" id="links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" hidden></div>
       <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
@@ -2242,6 +2249,57 @@ table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: e.open,
 })), "Nothing is connected");
 
+// What the checks found, this is only in the page of the saved states.
+const manyHosts = (lab.checks || []).length > 1;
+const problems = (lab.checks || []).flatMap(c => c.findings);
+const problemTime = f => {
+  if (f.time === null) return "";
+  const time = new Date(f.time * 1000);
+  return `${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")}`;
+};
+const problemPlace = f => f.node + (f.retimer !== null ? ` port ${f.adapter} retimer ${f.retimer}` : f.adapter !== null ? ` port ${f.adapter}` : "");
+function selectProblem(f, tr) {
+  const key = `${f.host}/${f.node}`, place = index.get(key);
+  const retimer = place && f.retimer !== null && place.node.retimers.find(r => r.adapter === f.adapter && r.index === f.retimer);
+  const edge = edges.find(e => e.from === key && e.node.parent_adapter === f.adapter);
+  const what = parts.has(retimer) ? retimer : edge || key;
+  const actions = [];
+  if (f.time !== null) {
+    const show = (button, go) => actions.push({ where: "Show in", button, title: `Show in ${button}`, go });
+    if (lab.traces && lab.traces.some(t => t.host === f.host)) show("Trace", () => traceAt(f));
+    if (lab.log.some(m => m.host === f.host)) show("Kernel log", () => { logOf([f.host], f.time); openTab("log"); });
+  }
+  select(what, "Problem", [
+    ["What", f.message], ["Where", `${f.host} ${problemPlace(f)}`], ["Severity", f.severity],
+    ["Time", f.time === null ? null : `${new Date(f.time * 1000).toLocaleString()}, ${f.timestamp.toFixed(6)} from boot`],
+    ["See", f.reference],
+  ], null, actions);
+  tr.classList.add("selected");
+  registersOf(place && place.host, place && place.node, f.adapter || 0, f.retimer);
+  logOf([f.host]);
+}
+function drawProblems() {
+  const box = $("problems");
+  if (problems.length) {
+    const t = add(box, "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
+    for (const c of ["Severity", ...(manyHosts ? ["Host"] : []), "Where", "Time", "Problem"]) add(head, "th", { scope: "col" }, c);
+    for (const f of problems) {
+      const tr = add(body, "tr", { class: f.severity, tabindex: 0 });
+      for (const c of [f.severity, ...(manyHosts ? [f.host] : []), problemPlace(f), problemTime(f), f.message]) add(tr, "td", {}, c);
+      tr.addEventListener("click", () => selectProblem(f, tr));
+      tr.addEventListener("keydown", ev => { if (ev.key === "Enter") selectProblem(f, tr); });
+    }
+  } else add(box, "span", { class: "summary" }, "No problems found");
+  for (const c of lab.checks) for (const s of c.skipped) {
+    add(box, "p", {}, `Not checked${manyHosts ? ` on ${c.host}` : ""}: ${s.check} (${s.reason})`);
+  }
+}
+if (lab.checks) {
+  $("tab-problems").hidden = false;
+  $("tab-problems").textContent = `Problems (${problems.length})`;
+  drawProblems();
+}
+
 const hostsOf = e => e.host ? [e.host] : [];  // Notes can be about all of them
 function showEvent(e) {
   $("log-text").value = $("log-level").value = "";
@@ -2919,6 +2977,20 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = 0 } = {}) {
     if (mine === traceAsked) traceStatus(`Could not get the trace: ${err.message}`);
   }
 }
+// Shows the packets around the problem.
+async function traceAt(f) {
+  for (const id of ["trace-router", "trace-type", "trace-text"]) $(id).value = "";
+  traceHosts = [f.host];
+  openTab("trace");
+  await showTrace();
+  // The oldest ones may not be there.
+  const at = traceShown.findIndex(e => e.time >= f.time - 1e-6);
+  if (at < 0) return;
+  if (at >= traceRows) extendTrace(at + TRACE_ROWS - traceRows);
+  const row = traceBox.querySelectorAll("tr.packet")[at];
+  row.scrollIntoView({ block: "center" });
+  row.focus({ preventScroll: true });
+}
 let traceNotes = "";
 const routerOf = e => `${traceHosts.length > 1 ? `${e.host} ` : ""}${e.domain}-${e.route}`;
 const isAccess = e => /^(Read|Write) /.test(e.type);
@@ -3109,7 +3181,7 @@ $("tab-links").textContent = `Links (${edges.length})`;
 {
   let saved = null;
   try { saved = sessionStorage.getItem("tab"); } catch { }
-  openTab(tabs.some(b => b.id === `tab-${saved}`) ? saved : "tunnels");
+  openTab(tabs.some(b => b.id === `tab-${saved}`) ? saved : problems.length ? "problems" : "tunnels");
   if (showSaved) showSaved();
   if (showSavedTrace) showSavedTrace();
 }

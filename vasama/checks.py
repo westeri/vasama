@@ -1,0 +1,383 @@
+# SPDX-License-Identifier: MIT
+"""Finds common problems in the saved states.
+
+Each check is a function in CHECKS that gets the Input and returns the findings. There must not be
+any if everything works. If it cannot be run it raises Skipped with the reason. Only the registers
+and the control packets are used because messages of the driver can change any time.
+"""
+
+import re
+
+SEVERITIES = ("error", "warning", "note")
+
+# Cable USB4 Support in PORT_CS_18. This was version of the cable in the older specs so it can be
+# bigger too.
+CABLE_SUPPORTS_USB4 = 0x10
+
+# Bits of the supported and target speeds, and Gb/s of a single lane.
+SPEEDS = {0x2: 40, 0x4: 20, 0x8: 10}
+GENERATIONS = {2: 10, 3: 20, 4: 40}
+SINGLE_LANE = 0x1
+DUAL_LANE = 0x2
+
+# If the link needs to be connected again after sleep the router takes longer than this to answer.
+ANSWER_TIME = 2.5
+# Lane initialization normally takes a lot less than this.
+TRAINING_TIME = 0.5
+STATE_TRAINING = 1
+
+
+class Skipped(Exception):
+    """The check could not be run."""
+
+
+class Input:
+    def __init__(self, state):
+        self.state = state
+        self.routers = {(d.domain, d.route): d for d in state.find_devices() if d.is_router}
+        self.entries = state.trace()
+
+    def trace(self):
+        if self.entries is None:
+            raise Skipped("no trace")
+        if not self.entries:
+            raise Skipped("the trace is empty")
+        return self.entries
+
+
+def finding(severity, message, domain, route, adapter=None, retimer=None, timestamp=None,
+            reference=None):
+    return {
+        "severity": severity, "message": message, "domain": domain, "route": route,
+        "adapter": adapter, "retimer": retimer, "timestamp": timestamp, "reference": reference,
+    }
+
+
+def register(adapter, name):
+    """Returns fields of the register, None if it is not there."""
+    try:
+        return adapter.register(name).fields()
+    except LookupError:
+        return None
+
+
+class Link:
+    """Link between two routers."""
+
+    def __init__(self, parent, device, down, up):
+        self.parent, self.device, self.down, self.up = parent, device, down, up
+        self.port = register(down, "PORT_CS_18")
+        self.is_tbt3 = bool(self.port and self.port["TBT3-Compatible Mode"])
+
+    def lane1(self):
+        """Returns lane 1 adapter of both ends."""
+        found = []
+        for router, adapter in (self.parent, self.down), (self.device, self.up):
+            try:
+                other = router.adapter(adapter.number + 1)
+            except LookupError:
+                continue
+            if other.is_lane1:
+                found.append(other)
+        return found
+
+    def active(self):
+        """Returns adapter that has the current speed and width, None if the link is not up.
+
+        These are the same in all the adapters of the link but valid only when the adapter is
+        active. It is not when the lane is just leaving a low power state.
+        """
+        return next((a for a in (self.down, self.up, *self.lane1()) if a.link_generation), None)
+
+    def finding(self, severity, message, reference=None):
+        return finding(severity, message, self.parent.domain, self.parent.route,
+                       self.down.number, reference=reference)
+
+
+def links(routers):
+    for (domain, _), device in routers.items():
+        parent = routers.get((domain, device.parent_route))
+        if parent is None:
+            continue
+        try:
+            down = next((a for a in parent.adapters if a.downstream_route == device.route), None)
+            up = next((a for a in device.adapters if a.is_upstream and a.is_lane0), None)
+        except OSError:
+            # The registers are not in the state.
+            continue
+        if down and up:
+            yield Link(parent, device, down, up)
+
+
+def check_mode(data):
+    """The mode is selected before the link comes up.
+
+    If the cable does not support USB4 the link is in TBT3-Compatible mode even if there is a USB4
+    router in both ends. What the router knows about the cable comes from USB PD so it is not
+    always about the cable.
+    """
+    for link in links(data.routers):
+        # This is how it works with the older routers.
+        if not link.is_tbt3 or not link.parent.usb4_version or not link.device.usb4_version:
+            continue
+        supported = link.port["Cable USB4 Support"] >= CABLE_SUPPORTS_USB4
+        yield link.finding(
+            "warning",
+            f"Link to USB4 router {link.device.route:x} is in TBT3-Compatible mode, according to"
+            f" the router the cable {'supports' if supported else 'does not support'} USB4",
+            "USB4 spec, section 13.2.1.4")
+
+
+def highest(speeds):
+    return max((speed for bit, speed in SPEEDS.items() if speeds & bit), default=0)
+
+
+def cable_speed(link):
+    """Returns the highest speed the cable supports, None if the router above does not know it."""
+    # The fields are always zero in the older routers.
+    if not link.port or not link.parent.usb4_version or int(link.parent.usb4_version.split(".")[0]) < 2:
+        return None
+    if link.port["Cable Gen 4 Support"]:
+        return 40
+    return 20 if link.port["Cable Gen 3 Support"] else 10
+
+
+def check_speed(data):
+    for link in links(data.routers):
+        active = link.active()
+        ends = [(register(a, "LANE_ADP_CS_0"), register(a, "LANE_ADP_CS_1"))
+                for a in (link.down, link.up)]
+        if active is None or not all(supported and lane for supported, lane in ends):
+            continue
+        current = GENERATIONS[active.link_generation]
+        supported = min(highest(s["Supported Link Speeds"]) for s, _ in ends)
+        if link.is_tbt3:
+            # There is no Gen 4 in this mode, and the mode is reported already.
+            supported = min(supported, 20)
+        if current >= supported:
+            continue
+
+        severity, reason = "warning", ""
+        cable = cable_speed(link)
+        if current >= min(highest(lane["Target Link Speed"]) for _, lane in ends):
+            severity, reason = "note", ", the target link speed is limited"
+        elif cable is not None and current >= cable:
+            severity, reason = "note", ", according to the router the cable does not support more"
+        yield link.finding(
+            severity,
+            f"Link to router {link.device.route:x} runs at {current} Gb/s but both ends support"
+            f" {supported} Gb/s{reason}")
+
+
+def check_width(data):
+    for link in links(data.routers):
+        active = link.active()
+        supported = [register(a, "LANE_ADP_CS_0") for a in (link.down, link.up)]
+        if (active is None
+                or register(active, "LANE_ADP_CS_1")["Negotiated Link Width"] != SINGLE_LANE
+                or not all(s and s["Supported Link Widths"] & DUAL_LANE for s in supported)):
+            continue
+
+        lane1 = link.lane1()
+        if any((register(a, "LANE_ADP_CS_1") or {}).get("Lane Disable") for a in lane1):
+            severity, reason = "note", "lane 1 is disabled"
+        elif not link.port or not link.port["Bonding Enabled"]:
+            # There are single lane devices that have support for two lanes in LANE_ADP_CS_0. This
+            # tells what the ends agreed when the link came up.
+            continue
+        elif any(a.state == "CLd" for a in lane1):
+            severity, reason = "warning", "lane 1 is not up"
+        else:
+            severity, reason = "warning", "the lanes are not bonded"
+        yield link.finding(
+            severity,
+            f"Link to router {link.device.route:x} uses one lane but both ends support two, {reason}")
+
+
+def check_operations(data):
+    """A port or router operation must complete, even if it is not supported."""
+    data.trace()
+    # Earlier versions of tbtools do not have this.
+    if not hasattr(data.state, "port_operations"):
+        raise Skipped("tbtools is too old")
+    # The driver typically tries these again every time so do not repeat the same thing.
+    found = {}
+    for o in data.state.port_operations():
+        if o.status == "timed out":
+            name = f"{o.name} of the link partner" if o.target == "link partner" else o.name
+            reference = ("USB4 spec, section 8.3.2" if o.retimer is None
+                         else "USB4 Re-Timer spec, chapter 5")
+            found.setdefault((o.domain, o.route, o.adapter, o.retimer, name, reference), []).append(o)
+    for o in data.state.router_operations():
+        if o.status == "timed out":
+            key = o.domain, o.route, None, None, o.name, "USB4 spec, section 8.3.1"
+            found.setdefault(key, []).append(o)
+
+    for (domain, route, adapter, retimer, name, reference), operations in found.items():
+        first = operations[0]
+        message = f"{name} did not complete in {(first.ended - first.started) * 1000:.3f} ms"
+        if len(operations) > 1:
+            message += f", happened {len(operations)} times"
+        yield finding("error", message, domain, route, adapter, retimer, first.started, reference)
+
+
+class Sleeping:
+    """Router that must be there after the sleep."""
+
+    def __init__(self, parent, adapter, child, wakes_on_disconnect):
+        self.parent, self.adapter, self.child = parent, adapter, child
+        self.wakes_on_disconnect = wakes_on_disconnect
+        # When the parent answered the first time after the sleep, and the child after that.
+        self.awake = self.answered = None
+        # First and last time when the lane was seen training before the child answered.
+        self.training = None
+        self.is_disconnected = None
+        # When the parent entered sleep again.
+        self.ended = None
+
+    def finding(self, end):
+        if self.awake is None:
+            return None
+        until = next(t for t in (self.answered, self.ended, end) if t is not None)
+        if until - self.awake < ANSWER_TIME:
+            return None
+
+        if self.training and self.training[1] - self.training[0] >= TRAINING_TIME:
+            severity, reason = "warning", "the link did not finish training"
+        elif self.is_disconnected:
+            severity, reason = "note", "it was disconnected during the sleep"
+        elif self.wakes_on_disconnect and self.is_disconnected is False:
+            severity, reason = "warning", "there was no disconnect"
+        else:
+            severity, reason = "note", "this is normal if it was unplugged"
+        when = ("did not come back" if self.answered is None else
+                f"came back {(self.answered - self.awake) * 1000:.3f} ms after the wake up")
+        domain, route = self.parent
+        return finding(severity, f"Router {self.child[1]:x} was lost in sleep and {when}, {reason}",
+                       domain, route, self.adapter, timestamp=self.awake,
+                       reference="USB4 spec, section 4.5")
+
+
+def child_route(route, adapter):
+    # One byte for each hop.
+    return route | adapter << (route.bit_length() + 7) // 8 * 8
+
+
+class Sleeps:
+    def __init__(self):
+        self.seen = set()
+        self.ports = {}
+        # The ones that can still get more details are not in the ended ones.
+        self.sleeping, self.ended = [], []
+
+    def enter_sleep(self, router, timestamp):
+        for s in self.sleeping:
+            if s.parent == router:
+                s.ended = timestamp
+                self.ended.append(s)
+        self.sleeping = [s for s in self.sleeping if s.parent != router]
+
+        for (parent, adapter), port in self.ports.items():
+            # The upstream port does not have any because there is never such a route.
+            child = router[0], child_route(router[1], adapter)
+            if parent == router and port["USB4 Port is Configured"] and child in self.seen:
+                self.sleeping.append(
+                    Sleeping(router, adapter, child, bool(port["Enable Wake on Disconnect"])))
+
+    def answer(self, router, timestamp):
+        self.seen.add(router)
+        for s in self.sleeping:
+            if s.parent == router and s.awake is None:
+                s.awake = timestamp
+            if s.child == router and s.awake is not None and s.answered is None:
+                s.answered = timestamp
+
+    def read(self, router, adapter, name, fields, timestamp):
+        for s in self.sleeping:
+            if (s.parent, s.adapter) != (router, adapter) or s.awake is None:
+                continue
+            if name == "PORT_CS_18":
+                # This stays until the next sleep.
+                s.is_disconnected = bool(fields["Wake on Disconnect Status"])
+            elif (name == "LANE_ADP_CS_1" and s.answered is None
+                    and fields["Adapter State"] == STATE_TRAINING):
+                s.training = (s.training[0] if s.training else timestamp), timestamp
+
+
+def registers(entry, router):
+    try:
+        return entry.registers(router)
+    except (OSError, ValueError):
+        # The adapter is not in the state.
+        return entry.registers()
+
+
+def check_sleep(data):
+    """A router behind a configured USB4 port must survive the sleep.
+
+    It must also answer soon after the router above it has woken up.
+    """
+    entries = data.trace()
+    if not any(register(a, "PORT_CS_19") for r in data.routers.values() for a in r.adapters):
+        raise Skipped("no USB4 ports in the state")
+
+    sleeps = Sleeps()
+    for entry in entries:
+        if entry.dropped or entry.pdf not in ("Read Response", "Write Request"):
+            continue
+        is_read = entry.pdf == "Read Response"
+        router = entry.domain, entry.route
+        found = [(r.name, r) for r in registers(entry, data.routers.get(router)) if r.name]
+
+        # The driver polls ROUTER_CS_6 until the router is ready to sleep.
+        if is_read and all(name != "ROUTER_CS_6" for name, _ in found):
+            sleeps.answer(router, entry.timestamp)
+        for name, r in found:
+            if name == "ROUTER_CS_5" and not is_read and r["Enter Sleep"]:
+                sleeps.enter_sleep(router, entry.timestamp)
+            elif name in ("PORT_CS_18", "PORT_CS_19", "LANE_ADP_CS_1"):
+                fields = r.fields()
+                if name == "PORT_CS_19":
+                    sleeps.ports[router, entry.adapter] = fields
+                if is_read:
+                    sleeps.read(router, entry.adapter, name, fields, entry.timestamp)
+
+    end = entries[-1].timestamp
+    return [f for f in (s.finding(end) for s in sleeps.ended + sleeps.sleeping) if f]
+
+
+CHECKS = {
+    "USB4 links that are not in USB4 mode": check_mode,
+    "Links that are slower than they could be": check_speed,
+    "Links that use only one lane": check_width,
+    "Operations that do not complete": check_operations,
+    "Routers that are lost in sleep": check_sleep,
+}
+
+
+def lost_entries(state):
+    """Returns how many entries did not fit to the trace buffer."""
+    counts = re.search(r"entries-in-buffer/entries-written: (\d+)/(\d+)", state.to_json())
+    return int(counts[2]) - int(counts[1]) if counts else 0
+
+
+def from_state(name, state):
+    """Returns what was found, and what could not be checked."""
+    data = Input(state)
+    findings, skipped = [], []
+    lost = lost_entries(state) if data.entries else 0
+    if lost:
+        skipped.append({"check": "Older part of the trace", "reason": f"{lost} entries were overwritten"})
+    for title, check in CHECKS.items():
+        try:
+            findings += check(data)
+        except (OSError, Skipped) as err:
+            skipped.append({"check": title, "reason": str(err)})
+
+    boot_time = state.boot_time or 0
+    for f in findings:
+        f["host"] = name
+        f["node"] = f"{f['domain']}-{f['route']:x}"
+        f["time"] = None if f["timestamp"] is None else round(boot_time + f["timestamp"], 6)
+    findings.sort(key=lambda f: (f["timestamp"] or 0, SEVERITIES.index(f["severity"])))
+    return {"host": name, "findings": findings, "skipped": skipped}

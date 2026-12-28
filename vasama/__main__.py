@@ -23,7 +23,7 @@ def data_directory():
 
 
 def view(args):
-    from . import kernellog, registers, topology, traces
+    from . import checks, kernellog, registers, topology, traces
 
     states = {}
     for arg in args.state:
@@ -40,6 +40,7 @@ def view(args):
         ({"host": name, **{k: m[k] for k in ("time", "timestamp", "level", "text")}}
          for name, state in states.items() for m in kernellog.from_state(state)),
         key=lambda m: m["time"])
+    combined["checks"] = [checks.from_state(name, state) for name, state in states.items()]
     if not args.json:
         combined["registers"] = [r for name, state in states.items()
                                  for r in registers.from_state(name, state)]
