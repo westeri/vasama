@@ -2350,7 +2350,6 @@ function historyRow(e) {
   const tr = document.createElement("tr");
   tr.event = e;
   tr.tabIndex = 0;
-  tr.className = e.time === past ? "now" : "";
   tr.title = saved ? "Show the topology after this" : "Show the kernel log around this";
   tr.addEventListener("click", run);
   tr.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target === tr) run(); });
@@ -2373,6 +2372,12 @@ function drawHistory(events) {
   for (const c of ["Time", "Host", "Change", "What", "Details", ""]) add(head, "th", { scope: "col" }, c);
   add(t, "tbody").append(...events.map(historyRow));
 }
+// Marks what happened last before the moment that is shown, and scrolls there.
+function showNow() {
+  const rows = [...historyBox.querySelectorAll("tbody tr")], last = rows.find(r => r.event.time <= past);
+  for (const r of rows) r.className = last && r.event.time === last.event.time ? "now" : "";
+  (last || rows.at(-1))?.scrollIntoView({ block: "center" });
+}
 async function findEvents(values) {
   const response = await fetch(`/api/events?${new URLSearchParams({ show: $("history-show").value, count: HISTORY_COUNT, ...values })}`);
   if (response.status !== 200) throw new Error(response.status);
@@ -2389,7 +2394,7 @@ async function showHistory(count = HISTORY_COUNT, top = 0) {
     moreBefore = (past === null ? events.length : events.length - later) >= Math.floor(count / (past === null ? 1 : 2));
     moreAfter = past !== null && later >= Math.floor(count / 2);
     if (past === null) historyBox.scrollTop = top;
-    else historyBox.querySelectorAll("tbody tr")[Math.min(later, events.length - 1)]?.scrollIntoView({ block: "center" });
+    else showNow();
   } catch {
     if (mine === historyAsked) historyBox.replaceChildren("Failed to get the history");
   }
@@ -2448,7 +2453,6 @@ if (lab.history) {
 if (hasSaved) {
   const local = time => new Date(time * 1000 - new Date(time * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 19);
   $("history-time").value = local(past === null ? Date.now() / 1000 : past);
-  $("history-time").min = local(lab.saved_since);
   $("history-tools").addEventListener("submit", ev => {
     ev.preventDefault();
     goTo(new Date($("history-time").value).getTime() / 1000);
@@ -3398,10 +3402,8 @@ async function watch() {
   }
 }
 if (past === null) try { sessionStorage.removeItem("playing"); } catch { }
-if (past !== null) {
-  const row = document.querySelector("#history .now");
-  if (row) row.scrollIntoView({ block: "nearest" });
-} else if (live) watch();
+if (past !== null) showNow();
+else if (live) watch();
 </script>
 </body>
 </html>
