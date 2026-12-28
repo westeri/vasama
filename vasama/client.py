@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Runs tests of the links from the command line, on the same system with the collector."""
+"""Runs and lists tests of the links from the command line, on the same system with the collector."""
 
 import base64
 import getpass
@@ -12,7 +12,7 @@ import sys
 import time
 import urllib.parse
 
-from . import certificates, tests
+from . import certificates, links, tests
 
 PASSED, FAILED, NOT_RUN = 0, 1, 2
 CONNECTION_WAIT = 60  # The collector can be restarted
@@ -55,14 +55,21 @@ class Collector:
         finally:
             connection.close()
         if response.status != 200:
-            raise Error(body.decode(errors="replace") or f"the collector answered {response.status}")
+            missing = "there is no such test" if response.status == 404 else None
+            raise Error(body.decode(errors="replace") or missing or f"the collector answered {response.status}")
         return json.loads(body)
 
-    def start(self, spec):
+    def connect(self, *args):
         try:
-            return self.request("POST", "/api/run", spec)["id"]
+            return self.request(*args)
         except (OSError, http.client.HTTPException) as err:
             raise Error(f"no connection to the collector: {err}") from None
+
+    def get(self, path):
+        return self.connect("GET", path)
+
+    def start(self, spec):
+        return self.connect("POST", "/api/run", spec)["id"]
 
     def stop(self, number):
         self.request("POST", "/api/stop", {"id": number})
@@ -110,6 +117,56 @@ def report(run):
     lines += [f"  Kernel of {f['host']}: {f['message']}" + (f" ({f['count']} times)" if f["count"] > 1 else "")
               for f in results["kernel"]]
     return "\n".join(lines)
+
+
+def table(rows):
+    """Returns rows of text with the columns aligned, the first row is the header."""
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    return "\n".join("  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() for row in rows)
+
+
+def list_links(collector):
+    """Returns the links with what to give to the tests, and the tests that can be run on each."""
+    data = collector.get("/api/lab")
+    if "available" not in data:
+        raise Error("the collector is from an earlier version, restart it")
+    found = []
+    for link in links.links(data):
+        e = link["ends"][0]
+        found.append({"host": e["host"], "port": f"{e['node']}:{e['adapter']}", "link": link["name"],
+                      "tests": data["available"][f"{e['host']} {e['node']} {e['adapter']}"]})
+    return found
+
+
+def show_links(found):
+    if not found:
+        return "There are no links"
+    return table([("HOST", "PORT", "TESTS", "LINK"), *(
+        (r["host"], r["port"], ", ".join(r["tests"]) or "none", r["link"]) for r in found)])
+
+
+def show_results(runs):
+    if not runs:
+        return "No tests have been run"
+    return table([("ID", "STARTED", "RESULT", "TEST", "MEASURED"), *(
+        (str(r["id"]), time.strftime("%Y-%m-%d %H:%M", time.localtime(r["time"])), r["outcome"], r["title"],
+         r["summary"]) for r in runs)])
+
+
+def show(args):
+    """Shows something that the collector has, does not run anything."""
+    try:
+        collector = Collector(args.directory, args.url)
+        if args.test == "list":
+            found, text = list_links(collector), show_links
+        elif args.id is None:
+            found, text = collector.get("/api/runs"), show_results
+        else:
+            found, text = collector.get(f"/api/runs?id={args.id}"), report
+    except Error as err:
+        print(f"Error: {err}", file=sys.stderr)
+        sys.exit(NOT_RUN)
+    print(json.dumps(found, indent=2) if args.json else text(found))
 
 
 def run(args):

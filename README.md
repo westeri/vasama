@@ -270,7 +270,8 @@ $ python3 -m vasama test link host1 0-0:3 --trainings 20
 $ python3 -m vasama test data host1 0-3 --time 600 --json
 ```
 
-The link is given as a port of a router, or as the device it goes to. Exit status is 0 if
+`test list` shows the links and what can be run on them, and `test results` what has been
+run. The link is given as a port of a router, or as the device it goes to. Exit status is 0 if
 the test passed, 1 if it failed and 2 if it could not be run or was stopped. The test ends
 when something fails, use `--keep-going` to count the failures instead. A kernel crash
 always fails the test, warnings from the kernel only with `--strict`.

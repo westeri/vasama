@@ -9,7 +9,7 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import collector, links, runs, streams, tests
+from vasama import client, collector, links, runs, streams, tests
 from vasama.tests import link as link_test, reset as reset_test
 
 from .test_topology import HOST_UUID, PEER_UUID
@@ -441,6 +441,18 @@ class Runs(unittest.TestCase):
             self.assertEqual(len(run["results"]["failures"]), 1)
             with self.assertRaisesRegex(ValueError, "invalid count"):
                 self.start("new", count=6)
+
+    def test_command_line(self):
+        self.connect()
+        fake = unittest.mock.Mock(get=lambda path: self.collector.lab())
+        found = client.list_links(fake)
+        self.assertEqual(client.show_links(found).splitlines(), [
+            "HOST  PORT   TESTS              LINK",
+            "lab1  0-0:1  link, data, reset  lab1 0-0 port 1 – lab2 0-0 port 3"])
+        self.run_test(margins=["voltage"])
+        header, row = client.show_results(self.collector.runs()).splitlines()
+        self.assertRegex(row, r"^1   \d{4}-\d\d-\d\d \d\d:\d\d  passed  Test link lab1 .*  lowest 50 mV$")
+        self.assertEqual(header.index("TEST"), row.index("Test link"))
 
     def test_available(self):
         self.connect()

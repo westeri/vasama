@@ -128,11 +128,23 @@ def test(args):
     client.run(args)
 
 
+def show_tests(args):
+    from . import client
+
+    client.show(args)
+
+
 def add_test(commands):
     from . import tests
 
+    def add_common(command):
+        command.add_argument("--json", action="store_true", help="write everything as JSON")
+        command.add_argument("-d", "--directory", default=data_directory(),
+                             help="directory of the collector")
+        command.add_argument("--url", help="address of the collector, https://HOST[:PORT]")
+
     parser = commands.add_parser(
-        "test", help="test a link, the collector must be running on this system",
+        "test", help="test links and show the results, the collector must be running on this system",
         description="Exit status is 0 if the test passed, 1 if it failed and 2 if it could not be run "
                     "or was stopped.")
     commands = parser.add_subparsers(dest="test", required=True)
@@ -144,12 +156,17 @@ def add_test(commands):
                                   "link to it")
         for setting in found.all_settings():
             setting.add_option(command)
-        command.add_argument("--json", action="store_true", help="write all the results as JSON")
         command.add_argument("-q", "--quiet", action="store_true", help="do not show the progress")
-        command.add_argument("-d", "--directory", default=data_directory(),
-                             help="directory of the collector")
-        command.add_argument("--url", help="address of the collector, https://HOST[:PORT]")
+        add_common(command)
         command.set_defaults(run=test)
+
+    command = commands.add_parser("list", help="list the links and the tests that can be run on them")
+    add_common(command)
+    command.set_defaults(run=show_tests)
+    command = commands.add_parser("results", help="list the tests that have been run, or show one of them")
+    command.add_argument("id", nargs="?", type=int, help="number of the test in the list")
+    add_common(command)
+    command.set_defaults(run=show_tests)
 
 
 def main():
