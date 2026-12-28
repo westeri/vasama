@@ -185,7 +185,8 @@ Select a packet to see the contents. Requests are shown with the answer and how 
 it took, and answers with what was asked.
 
 Download gives a file that has the packets, the kernel log at that time and the
-registers of the devices. `tbtrace dump --html --input` makes a page of it. Only trace on a system where nobody else uses the trace buffer of the
+registers of the devices, if a state was saved then. `tbtrace dump --html --input` makes
+a page of it. Only trace on a system where nobody else uses the trace buffer of the
 kernel.
 
 ## Images

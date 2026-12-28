@@ -29,8 +29,8 @@ def log_lines(messages, start):
     return lines
 
 
-def trace_state(state, trace, raw, messages):
-    """Returns saved state that has the trace and the kernel log too.
+def trace_state(state, trace, raw, lines):
+    """Returns saved state that has the trace and the given lines of the kernel log too.
 
     The trace has only values of the registers. What they are is found from the devices.
     """
@@ -41,5 +41,6 @@ def trace_state(state, trace, raw, messages):
     state.pop("dmesg", None)
     if start is not None:
         state["boot_time"] = round(start)
-        state["dmesg"] = log_lines(messages, start)
+    if lines:
+        state["dmesg"] = lines
     return json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode()

@@ -330,17 +330,33 @@ class Collector:
         entries = self.database.find_trace(number)["entries"]
         return self.database.find_raw_trace(number)[2], entries[-1]["time"] if entries else None
 
-    def trace_state(self, number):
-        """Returns state that has the trace too, None if the state was not saved."""
+    def trace_log(self, trace, raw):
+        """Returns lines of the kernel log at the time of the trace."""
+        start = export.trace_start(raw, trace["entries"])
+        if start is None:
+            return []
+        first, last = trace["entries"][0]["time"], trace["entries"][-1]["time"]
+        return export.log_lines(self.database.messages(
+            trace["host"], first - export.AROUND, last + export.AROUND), start)
+
+    def export_trace(self, number, what):
+        """Returns the trace with the registers, and the kernel log if what is full.
+
+        Only the log if that is asked. None if it was not saved. Tells which of them there
+        are if what is None.
+        """
         trace = self.database.find_trace(number)
-        name, when, raw = self.database.find_raw_trace(number)
-        found = self.database.state_at(name, when)
-        if not found:
+        if trace is None:
             return None
-        times = [e["time"] for e in trace["entries"]] or [when]
-        messages = self.database.messages(name, times[0] - export.AROUND, times[-1] + export.AROUND)
-        return export.trace_state(self.database.find_state(found["id"])[2], trace,
-                                  raw.decode(errors="replace"), messages)
+        raw = self.database.find_raw_trace(number)[2].decode(errors="replace")
+        state = self.database.state_at(trace["host"], trace["time"])
+        lines = self.trace_log(trace, raw) if what != "registers" else []
+        if what is None:
+            return {"registers": state is not None, "log": bool(lines)}
+        if what == "log":
+            return ("\n".join(lines) + "\n").encode() if lines else None
+        found = state and self.database.find_state(state["id"])
+        return export.trace_state(found[2], trace, raw, lines) if found else None
 
     def current_problems(self, names):
         with self.checking:
@@ -1082,15 +1098,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif not re.fullmatch("[0-9]{1,18}", number):
             self.reply(http.HTTPStatus.BAD_REQUEST)
             return
+        elif "parts" in query:
+            found = self.server.collector.export_trace(int(number), None)
         elif "raw" in query:
             found = database.find_raw_trace(int(number))
             if found:
-                host, created, raw = found
-                state = query["raw"][0] == "full" and self.server.collector.trace_state(int(number))
-                if state:
-                    self.download(state, host, created, "json", "application/json")
+                host, created, contents = found
+                what, suffix, content_type = query["raw"][0], "trace", "text/plain; charset=utf-8"
+                if what in ("full", "registers", "log"):
+                    contents = self.server.collector.export_trace(int(number), what)
+                    if what == "log":
+                        suffix = "log"
+                    else:
+                        suffix, content_type = "json", "application/json"
+                if contents is None:
+                    self.reply(http.HTTPStatus.NOT_FOUND)
                 else:
-                    self.download(raw, host, created, "trace", "text/plain; charset=utf-8")
+                    self.download(contents, host, created, suffix, content_type)
                 return
         else:
             found = database.find_trace(int(number))

@@ -817,7 +817,13 @@ class Network(unittest.TestCase):
         entries = [{"time": now - 4}, {"time": now - 2}]
         db.add_trace(now, "lab2", {"entries": entries, "registers": [], "lost": 0, "raw": raw})
         # The state was not saved.
-        self.assertEqual(self.get("/api/trace?id=1&raw=full"), (200, raw.encode()))
+        def parts():
+            return json.loads(self.get("/api/trace?id=1&parts=1")[1])
+
+        self.assertEqual(parts(), {"registers": False, "log": False})
+        for what in ("full", "registers", "log"):
+            self.assertEqual(self.get(f"/api/trace?id=1&raw={what}")[0], 404)
+        self.assertEqual(self.get("/api/trace?id=2&parts=1")[0], 404)
 
         db.add_state(now + 1, "lab2", None, "change", b'{"format": 1, "devices": [1], "boot_time": 5, "time": 6}')
         # The host was suspended for 50 s after the boot.
@@ -828,6 +834,10 @@ class Network(unittest.TestCase):
         self.assertEqual((state["devices"], state["trace"]), ([1], raw.split("\n")))
         self.assertEqual((state["time"], state["boot_time"]), (round(now), round(now - 104.5)))
         self.assertEqual(state["dmesg"], ["<4>[  101.500000] one", "[  102.500000] two", "lines"])
+        self.assertEqual(parts(), {"registers": True, "log": True})
+        self.assertNotIn("dmesg", json.loads(self.get("/api/trace?id=1&raw=registers")[1]))
+        self.assertEqual(self.get("/api/trace?id=1&raw=log"),
+                         (200, b"<4>[  101.500000] one\n[  102.500000] two\nlines\n"))
         self.assertEqual(self.get("/api/trace?id=1&raw=1"), (200, raw.encode()))
 
     def test_trace_fails(self):

@@ -396,7 +396,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <select id="trace-router" aria-label="Router"></select>
         <select id="trace-type" aria-label="Packets"><option value="">All packets</option><option value="Write">Writes</option><option value="Read">Reads</option><option value="other">Everything else</option><option value="bad">Errors</option></select>
         <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
-        <button type="button" id="trace-save" title="Packets, registers and kernel log, for tbtrace dump --html --input">Download</button>
+        <button type="button" id="trace-save">Download</button>
         <button type="button" id="trace-run"></button>
       </div>
       <div class="pane problems" id="problems" role="tabpanel" aria-labelledby="tab-problems" tabindex="0" hidden></div>
@@ -3238,6 +3238,42 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
     if (mine === traceAsked) traceStatus(`Could not get the trace: ${err.message}`);
   }
 }
+// What was not saved at that time cannot be selected.
+async function saveTrace() {
+  const group = traceGroup;
+  let parts;
+  $("trace-save").disabled = true;
+  try { parts = await Promise.all(group.map(t => traceRequest(`id=${t.id}&parts=1`))); }
+  catch (err) { traceStatus(`Could not get the trace: ${err.message}`); return; }
+  finally { $("trace-save").disabled = false; }
+  if (busy) return;
+  change({
+    title: `Download trace of ${group.map(t => t.host).join(" and ")}`, ok: "Download", noLogin: true,
+    text: "The file with the registers is for tbtrace dump --html --input. Without them it is the trace of the kernel, " +
+          "and that does not tell names of the registers.",
+    form: box => {
+      for (const [id, text, missing] of [["packets", "Packets"], ["registers", "Registers of the devices", "no state was saved at that time"],
+                                         ["log", "Kernel log", "nothing was logged at that time"]]) {
+        const without = missing ? group.filter((t, i) => !parts[i][id]) : [];
+        const label = add(box, "label", { class: "check" });
+        const input = add(label, "input", { type: "checkbox", id: `trace-with-${id}` });
+        input.checked = without.length < group.length;
+        input.disabled = !missing || !input.checked;
+        const where = group.length > 1 ? `${without.map(t => t.host).join(" and ")}: ` : "";
+        label.append(without.length ? `${text} (${where}${missing})` : text);
+      }
+    },
+    run: async () => {
+      const [registers, log] = ["registers", "log"].map(id => $(`trace-with-${id}`).checked);
+      group.forEach(({ id }, i) => {
+        const both = registers && parts[i].registers, logged = log && parts[i].log;
+        download(`/api/trace?id=${id}&raw=${both ? logged ? "full" : "registers" : "1"}`);
+        if (logged && !both) download(`/api/trace?id=${id}&raw=log`);
+      });
+      return { done: true, message: "", margins: [] };
+    },
+  });
+}
 let traceKey = null;
 function forgetPackets() {
   tracePicked = null;
@@ -3432,9 +3468,7 @@ if (hasTrace) {
   $("trace-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(filterTrace, 200); });
   $("trace-run").addEventListener("click", runTrace);
   // There is one file for each host.
-  $("trace-save").addEventListener("click", () => {
-    for (const { id } of traceGroup) download(`/api/trace?id=${id}&raw=full`);
-  });
+  $("trace-save").addEventListener("click", saveTrace);
   traceBox.addEventListener("scroll", () => {
     if (traceRows < traceShown.length && traceBox.scrollHeight - traceBox.scrollTop - traceBox.clientHeight < TRACE_NEAR) extendTrace();
   });
