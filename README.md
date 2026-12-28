@@ -256,12 +256,21 @@ doing anything.
 
 ## Without the collector
 
-Take the states with `tbdump --export` on each host and create a page of them. This needs
-the Python module of tbtools:
+Take the state with `tbdump --export` and open it in the browser. This needs the Python
+module of tbtools:
 
 ```
-$ python3 -m vasama view host1=host1.json host2=host2.json.gz -o lab.html
+$ make view STATE=state.json
 ```
+
+This creates `view.html`, use `PAGE` for another name. There can be states of several
+hosts too, and each can be given a name:
+
+```
+$ make view STATE="host1=host1.json host2=host2.json.gz"
+```
+
+The same without `make` is `python3 -m vasama view state.json -o view.html`.
 
 The page has the problems and registers too, and the kernel log, sideband registers and trace if
 they are in the state (`tbdump --export --all`). This works also on other systems than

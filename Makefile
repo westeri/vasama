@@ -19,6 +19,16 @@ TBTOOLS ?= $(HOME)/devel/tbtools/target/release
 run:
 	@PYTHONPATH="$(TBTOOLS)$(if $(PYTHONPATH),:$(PYTHONPATH))" $(PYTHON) -B -m vasama collector run
 
+# Saved states to show, and the page that is created of them
+STATE ?=
+PAGE ?= view.html
+
+view:
+	@test -n "$(STATE)" || { echo "Usage: make view STATE=state.json" 1>&2; exit 1; }
+	@PYTHONPATH="$(TBTOOLS)$(if $(PYTHONPATH),:$(PYTHONPATH))" $(PYTHON) -B -m vasama view $(STATE) -o "$(PAGE)"
+	@echo "Created $(PAGE)"
+	@$(PYTHON) -m webbrowser "file://$(abspath $(PAGE))" > /dev/null
+
 reset:
 	@$(PYTHON) -B -m vasama collector reset
 
@@ -42,4 +52,4 @@ uninstall:
 test:
 	$(PYTHON) -B -m unittest discover -s tests -t .
 
-.PHONY: run reset trust untrust install uninstall test
+.PHONY: run view reset trust untrust install uninstall test
