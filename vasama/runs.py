@@ -253,7 +253,8 @@ class Run:
 
     def progress(self):
         with self.lock:
-            return {**self.step, "age": time.monotonic() - self.stepped, "stopping": self.stop.is_set()}
+            return {**self.step, "age": time.monotonic() - self.stepped, "elapsed": time.time() - self.time,
+                    "stopping": self.stop.is_set()}
 
     def save(self):
         if time.monotonic() - self.saved > SAVE:
@@ -449,8 +450,8 @@ class LinkTest(Run):
         count = self.settings["trainings"]
         return ", ".join([
             *([f"{self.results['trainings']} of {count} trainings"] if count else []),
-            *(f"lowest {'> ' if m['exceeds'] else ''}{m['value']:.3g} {unit}"
-              for unit, m in sorted(lowest.items(), reverse=True))])
+            *(["lowest " + " and ".join(f"{'> ' if m['exceeds'] else ''}{m['value']:.3g} {unit}"
+                                        for unit, m in sorted(lowest.items(), reverse=True))] if lowest else [])])
 
 
 class DataTest(Run):

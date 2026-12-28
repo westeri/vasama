@@ -182,11 +182,14 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 .compare h3 { margin: 14px 0 4px; font-size: 13px; }
 .compare table { width: 100%; table-layout: fixed; }
 .compare td { overflow-wrap: anywhere; }
+.tests-pane td.num { white-space: normal; }
+.tests-pane td:first-child, .tests-pane td:last-child { white-space: nowrap; }
 .compare .field td:first-child { padding-left: 16px; color: var(--ink-2); }
 .write-fields { max-height: 40vh; overflow: auto; margin: 10px -4px; padding: 4px 6px 4px 4px; }
 .write-fields label { grid-template-columns: minmax(0, 1fr) 120px; align-items: center; }
 .write-fields label + label { margin-top: 4px; }
-#change-form label.check { display: flex; gap: 8px; align-items: center; }
+#change-form label.check { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+#change-form label.check[hidden] { display: none; }
 dialog input:disabled { opacity: .5; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 dialog .bad { color: var(--bad); }
@@ -358,6 +361,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
           <button type="button" role="tab" id="tab-tunnels" aria-controls="tunnels">Tunnels</button>
           <button type="button" role="tab" id="tab-links" aria-controls="links">Links</button>
           <button type="button" role="tab" id="tab-registers" aria-controls="registers" hidden>Registers</button>
+          <button type="button" role="tab" id="tab-tests" aria-controls="tests" hidden>Tests</button>
           <button type="button" role="tab" id="tab-trace" aria-controls="trace" hidden>Trace</button>
           <button type="button" role="tab" id="tab-log" aria-controls="log" hidden>Kernel log</button>
           <button type="button" role="tab" id="tab-history" aria-controls="history" hidden>History</button>
@@ -398,6 +402,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
       <div class="pane" id="tunnels" role="tabpanel" aria-labelledby="tab-tunnels" tabindex="0" hidden></div>
       <div class="pane" id="links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" hidden></div>
       <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
+      <div class="pane tests-pane" id="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden></div>
       <div class="pane trace" id="trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden></div>
       <div class="pane history" id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
       <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
@@ -1163,7 +1168,8 @@ function change(action) {
   $("change-ok").textContent = action.ok;
   $("change-ok").classList.toggle("danger", !!action.danger);
   $("change-ok").hidden = false;
-  $("change-ok").disabled = false;
+  $("change-ok").disabled = $("change-cancel").disabled = false;
+  $("change-ok").formNoValidate = false;
   $("change-cancel").textContent = "Cancel";
   $("change-login").hidden = $("change-password").disabled = !!action.noLogin;
   $("change-choice").hidden = !action.choice;
@@ -1188,12 +1194,24 @@ function change(action) {
   $("change").showModal();
 }
 let trainingsLeft = 0;  // Of repeated margining
-$("change-cancel").addEventListener("click", () => {
+let following = null;  // Test of the collector that is shown while it is running
+$("change-cancel").addEventListener("click", async () => {
+  if (following !== null) {
+    const password = $("change-password").value;
+    if (!password) { $("change-login").hidden = false; $("change-password").focus(); return; }
+    $("change-cancel").disabled = true;
+    const { id, message } = await askRun("/api/stop", { id: following }, password);
+    if (id || following === null) return;
+    $("change-login").hidden = false;
+    $("change-cancel").disabled = false;
+    $("change-status").textContent = message;
+    return;
+  }
   if (!trainingsLeft) { $("change").close(); return; }
   trainingsLeft = 0;
   $("change-cancel").disabled = true;
 });
-$("change").addEventListener("close", () => { busy = false; });
+$("change").addEventListener("close", () => { busy = false; following = null; });
 $("change").addEventListener("cancel", ev => { if ($("change-ok").disabled && !$("change-ok").hidden) ev.preventDefault(); });
 // Makes the change on all the hosts at the same time. The password is remembered if it was right.
 async function sendChange({ hosts, host, command }, password) {
@@ -1239,9 +1257,10 @@ function reportText(findings) {
 }
 $("change").querySelector("form").addEventListener("submit", async ev => {
   ev.preventDefault();
+  if (following !== null) { $("change").close(); return; }  // It continues in the collector
   const status = $("change-status");
   const show = (text, bad) => { status.textContent = text; status.className = bad ? "bad" : ""; };
-  const showStep = (text, ...progress) => { show(text); showProgress(...progress); };
+  const showStep = (text, ...progress) => { if (status.textContent !== text) show(text); showProgress(...progress); };
   if (current.collect) {
     const { problem, ...values } = current.collect();
     if (problem) { show(problem, true); return; }
@@ -1255,11 +1274,12 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
     current.command[key] = options[$("change-value").selectedIndex][0];
   }
   const trainings = current.margining && $("trainings") ? +$("trainings").value : 0;
-  const { last } = await kernelReports();
-  const { again, done, message: outcome, margins } = current.run ? await current.run(showStep)
-    : current.receivers ? await runLink(trainings, showStep)
+  // The collector looks at these when it runs the test.
+  const last = current.run ? null : (await kernelReports()).last;
+  const { closed, again, done, message: outcome, margins } = current.run ? await current.run(showStep)
     : trainings ? await runTrainings(trainings, showStep)
     : await (current.margining ? measureMargins : sendChange)(current, $("change-password").value);
+  if (closed) return;
   let reported = "";
   if (!again && last !== null) {
     await wait(1000);  // It takes a moment until the log is here
@@ -1305,11 +1325,11 @@ async function readMargins({ uuid, adapter, retimer }) {
 }
 
 // The receiver can end up with different margins each time the link is trained.
-function trainingsForm(box) {
+function trainingsForm(box, counts = [5, 10, 20]) {
   const row = add(box, "label", {}, "Trainings");
   const list = add(row, "select", { id: "trainings" });
   add(list, "option", { value: 0 }, "Only the current one, the link stays up");
-  for (const n of [5, 10, 20]) add(list, "option", { value: n }, `Train the link again ${n} times`);
+  for (const n of counts) add(list, "option", { value: n }, `Train the link again ${n} times`);
   const warning = add(box, "p", { hidden: "" }, "Everything behind this port is disconnected each time. PCIe tunnels may need to be authorized " +
     "again after this. If there is another host behind it, the link may stay down until the port of that host is reset too.");
   warning.style.margin = "8px 0 0";
@@ -1570,16 +1590,31 @@ function linkReceivers(e) {
 function wholeLinkAction(e) {
   const receivers = linkReceivers(e);
   if (receivers.length < 2) return [];
-  const trainer = receivers.find(r => r.retrain);
   return [{
     title: `Test link ${linkName(e)}`, ok: "Run", button: "Test whole link", margining: true, device: "", where: " Link",
     text: "Measures how much margin each receiver of the link has, in the order they are on it. Time margining is not run if it would cause errors on the link.",
     choice: { key: "test", label: "Test", value: "both", options: [["both", "Voltage and time"], ["voltage", "Voltage"], ["time", "Time"]] },
-    command: {}, form: trainer && trainingsForm, trainer,
+    command: {}, form: receivers.some(r => r.retrain) && linkForm, run: runTest, test: "link", spec: runSpec(e),
+    settings: () => ({ margins: linkTests(), trainings: $("trainings") ? +$("trainings").value : 0, keep_going: keepsGoing() }),
     receivers: receivers.map(r => ({ ...r, runs: [], since: null, failed: {} })),
   }];
 }
-const linkTests = () => $("change-value").value === "both" ? ["voltage", "time"] : [$("change-value").value];
+// Ends of the link have the same names in the collector.
+const runSpec = e => ({ host: e.host.name, device: e.node.parent, adapter: e.node.parent_adapter });
+function keepGoingForm(box, text) {
+  const row = add(box, "label", { class: "check" });
+  add(row, "input", { type: "checkbox", id: "keep-going" });
+  row.append(text);
+  return row;
+}
+const keepsGoing = () => !!$("keep-going") && !$("keep-going").closest("label").hidden && $("keep-going").checked;
+function linkForm(box) {
+  trainingsForm(box, [5, 10, 20, 50, 100]);
+  const row = keepGoingForm(box, "Keep going if a training fails");
+  row.hidden = true;
+  $("trainings").addEventListener("change", () => { row.hidden = $("trainings").value === "0"; });
+}
+const linkTests = () => current.tests ? current.tests : $("change-value").value === "both" ? ["voltage", "time"] : [$("change-value").value];
 async function showLink(action, receivers = action.receivers) {
   let error = "";
   try { await Promise.all(receivers.map(async r => { r.runs = await readMargins(r.command); })); } catch (err) { error = `Could not get the results: ${err.message}`; }
@@ -1594,6 +1629,7 @@ function drawLink(error = "") {
   const tests = add(box, "div", { class: "tests" });
   for (const test of linkTests()) drawLinkTest(add(tests, "div"), test, current.receivers);
   add(box, "p", {}, "The USB4 spec does not tell what is enough. Different receivers do not measure exactly the same way, so compare each to its earlier results or to another similar link.");
+  drawNotes(box);
 }
 function drawLinkTest(box, test, receivers) {
   const name = test === "time" ? "Time" : "Voltage", rows = [], notes = [], values = [], bers = new Set(), speeds = new Set();
@@ -1638,62 +1674,144 @@ function drawLinkTest(box, test, receivers) {
   add(details, "div", { id: `margin-values-${test}` });
   table(`margin-values-${test}`, ["Receiver", "Side", "Margin"], values, "");
 }
-// Runs the tests on each receiver, and again after each training.
-async function runLink(count, show) {
-  const password = $("change-password").value, action = current, tests = linkTests();
-  const stop = $("change-cancel"), lists = [$("change-value"), $("trainings")].filter(Boolean);
+
+// The collector runs the tests, so they continue even if the page is closed.
+async function askRun(path, data, password) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Change-Password": encodeURIComponent(password) },
+      body: JSON.stringify(data),
+    });
+  } catch { return { message: "No answer from the collector" }; }
+  try {
+    if (response.status === 403) sessionStorage.removeItem("change-password");
+    else sessionStorage.setItem("change-password", password);
+  } catch { }
+  if (response.status === 403) return { again: true, message: "Wrong password" };
+  if (response.status !== 200) return { message: `Not done: ${await response.text() || response.status}` };
+  return await response.json();
+}
+async function readJson(url) {
+  const response = await fetch(url);
+  if (response.status !== 200) throw new Error(`error ${response.status}`);
+  return await response.json();
+}
+async function runTest(show) {
+  const { test, spec, settings } = current;
+  const { id, again = false, message } = await askRun("/api/run", { test, ...spec, settings: settings() }, $("change-password").value);
+  return id ? await followRun(id, show) : { again, done: false, margins: [], message };
+}
+// Shows the test until it ends or the dialog is closed.
+async function followRun(id, show) {
+  const lists = [...$("change").querySelectorAll("select, #change-form input")], ok = $("change-ok"), stop = $("change-cancel");
   lists.forEach(e => { e.disabled = true; });
-  await showLink(action);
-  for (const r of action.receivers) Object.assign(r, { since: r.runs.length ? r.runs[0].time : 0, failed: {} });
-  trainingsLeft = count + 1;  // The current one is measured first
+  following = id;
+  ok.textContent = "Close";
+  ok.title = "The test continues, see the Tests tab";
+  ok.classList.remove("danger");
+  ok.formNoValidate = true;
   stop.textContent = "Stop";
-  stop.disabled = false;
-  let ready = 0, measured = 0, problem = "", again = false;
-  // Returns false if it is not possible to continue.
-  const measure = async text => {
-    let first = ready > 0;  // The driver is still setting up the link. Retimers take longer.
-    for (const [i, r] of action.receivers.entries()) {
-      for (const [j, test] of tests.entries()) {
-        if (!trainingsLeft) return false;
-        if (r.failed[test]) continue;
-        show(`${text}${r.where}, ${test} (${i + 1} of ${action.receivers.length})…`,
-             (ready + (i + j / tests.length) / action.receivers.length) / (count + 1));
-        let result;
-        for (let left = ready ? 4 : 1; left; left--) {
-          if (first) await wait(3000);
-          result = await measureMargins({ host: r.host, command: { ...r.command, test } }, password);
-          first = !result.done;
-          if (result.done || result.again) break;
-        }
-        first = false;
-        if (result.again) { again = true; problem = result.message; return false; }
-        if (result.done) measured++;
-        // Not all of them can be measured. If it worked before the training, there is something wrong.
-        else if (ready) { problem = `${r.where}: ${result.message}`; return false; }
-        else r.failed[test] = result.message.replace(/^Failed: /, "");
-      }
-      await showLink(action, [r]);
+  ok.disabled = stop.disabled = false;
+  let run = null, shown = "", failed = 0;
+  while (following === id) {
+    try { run = await readJson(`/api/runs?id=${id}`); failed = 0; } catch { failed++; }
+    if (following !== id) break;
+    if (failed) {
+      if (failed > 1) show("No connection to the collector…");
+      await wait(2000);
+      continue;
     }
-    return true;
-  };
-  let good = await measure("");
-  if (good && !measured) { good = false; problem = "None of the receivers could be measured"; }
-  while (good && trainingsLeft > 1) {
-    const text = `Training ${ready + 1} of ${count}, `;
-    show(`${text}waiting for the link…`, (ready + 1) / (count + 1));
-    const result = await sendChange({ host: action.trainer.host, command: action.trainer.retrain }, password);
-    if (!result.done) { problem = result.message; break; }
-    ready++;
-    good = await measure(text);
-    if (good) trainingsLeft--;
-    else ready--;
+    const results = JSON.stringify(run.results);
+    if (results !== shown) await showRun(run);
+    shown = results;
+    if (following !== id || !run.progress) break;
+    const { text, part, next, seconds, passed, age, elapsed, stopping } = run.progress;
+    stop.disabled ||= stopping;
+    show(stopping ? `Stopping after this: ${text}` : text, seconds ? part + (next - part) * Math.min(1, age / seconds) : part, next,
+         Math.max(0, seconds - age), passed === null ? elapsed : passed + Math.min(age, seconds));
+    await wait(1000);
   }
-  const stopped = !trainingsLeft;
-  trainingsLeft = 0;
+  ok.title = "";
+  if (following !== id) return { closed: true };
+  following = null;
+  ok.formNoValidate = false;
   lists.forEach(e => { e.disabled = false; });
-  if (!again) await showLink(action);
-  const after = count && ready < count ? ` after ${ready} of ${count} trainings` : "";
-  return { again, done: !problem, margins: [], message: again ? problem : problem ? `${problem}${after && ` (${after.trim()})`}` : stopped ? `Stopped${after}` : "" };
+  return { again: false, done: ["passed", "stopped"].includes(run.outcome), margins: [],
+           message: run.outcome === "passed" && !run.reason ? "" : outcomeText(run) };
+}
+const OUTCOMES = { running: "Running", passed: "Passed", failed: "Failed", stopped: "Stopped", interrupted: "Interrupted" };
+const outcomeText = ({ outcome, reason }) => OUTCOMES[outcome] + (!reason ? "" : outcome === "passed" ? `, but ${reason}` : `: ${reason}`);
+// Draws the results the same way as the earlier ones are shown.
+async function showRun(run) {
+  const action = current, { results } = run;
+  const earlier = async (key, url) => {
+    action.known ||= new Map();
+    if (!action.known.has(key)) action.known.set(key, await readJson(url).catch(() => []));
+    return action.known.get(key).filter(r => r.time < run.time);
+  };
+  if (run.test === "link") {
+    const receivers = await Promise.all(results.receivers.map(async r => {
+      const { uuid, adapter, retimer } = r;
+      const before = await earlier(r.name, `/api/margins?${new URLSearchParams({ uuid, adapter, retimer: retimer === null ? "" : retimer })}`);
+      return { host: r.host, where: r.name, command: { uuid, adapter, retimer }, failed: r.failed, since: run.time,
+               // After the test the earlier ones are only for comparison.
+               runs: [...[...r.runs].reverse(), ...before.filter(b => isPossible(b.margins) && (run.progress || r.runs.some(o => o.test === b.test)))] };
+    }));
+    if (action !== current) return;
+    Object.assign(action, { receivers, shown: run });
+    drawLink();
+    return;
+  }
+  const { ends } = results, both = run.settings.both || ends.length < 2 ? 1 : 0, l = run.link.link;
+  const place = ({ host, device, uuid }) => new URLSearchParams({ host, device, uuid });
+  const speeds = await Promise.all(ends.map((e, i) => earlier(`speed ${i}`, `/api/speeds?${place(e)}&both=${both}`)));
+  const latencies = await earlier("latency", `/api/latency?${place(ends[0])}`);
+  if (action !== current) return;
+  Object.assign(action, {
+    results: ends.map((e, i) => ({ ...e, i, name: ends.length > 1 ? e.name : null, earlier: speeds[i] })), latency: results.latency,
+    earlier: latencies, link: results.speed, lanes: l && Math.min(l.rx_lanes, l.tx_lanes), piece: results.piece, shown: run,
+  });
+  action.ends = action.results;
+  drawData();
+}
+// What else happened during the test.
+function drawNotes(box) {
+  const run = current.shown;
+  if (!run) return;
+  const { failures, kernel } = run.results;
+  if (failures.length > 1 || run.progress) {
+    for (const f of failures.slice(0, 20)) add(box, "p", { class: "lower" }, `⚠ Failed ${f.where}: ${f.reason}`);
+    if (failures.length > 20) add(box, "p", { class: "lower" }, `And ${failures.length - 20} more.`);
+  }
+  for (const f of kernel) add(box, "p", { class: "lower" }, `⚠ Kernel of ${f.host}: ${f.message}${f.count > 1 ? ` (${count(f.count, "time")})` : ""}`);
+}
+async function openRun(id) {
+  let run;
+  try { run = await readJson(`/api/runs?id=${id}`); } catch { return; }
+  const { settings, results, time, who } = run;
+  const kernels = Object.entries(results.kernels).map(([host, kernel]) => `${host} ${kernel || "unknown"}`).join(", ");
+  change({ title: run.title, ok: "Close", margining: true, device: "", where: " Link", command: {}, tests: settings.margins, draw: () => {},
+           noLogin: !run.progress, results: [],
+           text: `Started ${marginTime(time)} by ${who}. ${settings.trainings ? `${count(settings.trainings, "training")}${settings.keep_going ? ", keeps going if they fail" : ""}. ` : ""}Kernels: ${kernels}.` });
+  const status = $("change-status"), action = current;
+  let result;
+  if (run.progress) {
+    status.className = "";
+    result = await followRun(id, (text, ...progress) => { if (status.textContent !== text) status.textContent = text; showProgress(...progress); });
+    if (result.closed) return;
+    hideProgress();
+  } else {
+    await showRun(run);
+    if (action !== current) return;
+    result = { done: ["passed", "stopped"].includes(run.outcome), message: outcomeText(run) };
+  }
+  status.textContent = result.message || "Passed";
+  status.className = result.done ? "" : "bad";
+  $("change-ok").hidden = $("change-login").hidden = true;
+  $("change-cancel").textContent = "Close";
+  $("change-cancel").disabled = false;
 }
 
 // Sends data through the link and checks it. The ends can be on the same host too.
@@ -1710,95 +1828,15 @@ function dataAction(e) {
     title: `Test data of link ${linkName(e)}`, ok: "Run", button: "Test data", margining: true, device: "", where: " Link",
     text: "Sends data through the link with USB4STREAM and checks all of it. The link stays up, but everything else that uses it is slower. " +
           "The streams are kept open after this until the link is disconnected.",
-    choice: { key: "time", label: "Time", value: 10, options: [[10, "10 seconds"], [60, "1 minute"], [600, "10 minutes"]] },
-    command: {}, ends, lanes, link, results: [], form: ends.length > 1 && directionForm, run: runData, draw: drawData,
+    choice: { key: "time", label: "Time", value: 10, options: [[10, "10 seconds"], [60, "1 minute"], [600, "10 minutes"], [3600, "1 hour"], [28800, "8 hours"]] },
+    command: {}, ends, lanes, link, results: [], form: box => { if (ends.length > 1) directionForm(box); keepGoingForm(box, "Keep going if there are errors"); },
+    run: runTest, draw: drawData, test: "data", spec: runSpec(e),
+    settings: () => ({ seconds: +$("change-value").value, both: !$("direction") || $("direction").value === "both", keep_going: keepsGoing() }),
   }];
 }
 function directionForm(box) {
   const list = add(add(box, "label", {}, "Direction"), "select", { id: "direction" });
   for (const [value, text] of [["both", "Both at the same time"], ["one", "One at a time"]]) add(list, "option", { value }, text);
-}
-async function runData(show) {
-  const action = current, password = $("change-password").value, { ends } = action;
-  const total = action.command.time, piece = total > 60 ? 15 : 10;
-  const stop = $("change-cancel"), lists = [$("change-value"), $("direction")].filter(Boolean);
-  const oneAtATime = $("direction") && $("direction").value === "one";
-  // Each step is made on both hosts at the same time.
-  const step = async (name, values, seconds = 0, run = 0) => {
-    const hosts = [...new Set(ends.map(e => e.host))];
-    const results = await Promise.all(hosts.map(host => sendChange({ host, command: {
-      operation: "test-data", step: name, seconds, run,
-      ends: ends.filter(e => e.host === host).map(e => ({ device: e.device, uuid: e.uuid, ...values(e) })),
-    } }, password)));
-    const failed = results.map((r, i) => [r, hosts[i]]).filter(([r]) => !r.done);
-    return { again: results.some(r => r.again), done: !failed.length, data: results.map((r, i) => (r.data || []).map(d => ({ ...d, host: hosts[i] }))).flat(),
-             message: failed.map(([r, host]) => hosts.length > 1 ? `${host}: ${r.message}` : r.message).join(" · ") };
-  };
-  lists.forEach(e => { e.disabled = true; });
-  trainingsLeft = 1;
-  stop.textContent = "Stop";
-  stop.disabled = false;
-  show("Opening the streams…");
-  action.piece = piece;
-  const earlier = await Promise.all(ends.map(async ({ host, device, uuid }) => {
-    try {
-      const response = await fetch(`/api/speeds?${new URLSearchParams({ host, device, uuid, both: oneAtATime ? 0 : 1 })}`);
-      return response.status === 200 ? await response.json() : [];
-    } catch { return []; }
-  }));
-  let result, hops;
-  // The network driver can have some of these. Both ends must be free before anything is opened.
-  // If the streams are open already it has to be the same pair, and that can be either way.
-  for (const pair of [10, 12, 14, 16, 18].flatMap(i => ends.length > 1 ? [[i, i + 1], [i + 1, i]] : [[i, i]])) {
-    hops = e => ({ in_hopid: pair[e.i], out_hopid: pair[1 - e.i], send: false, receive: false });
-    result = await step("reserve", hops);
-    if (result.done || !result.message.includes("HopID is in use")) break;
-  }
-  if (result.done && trainingsLeft) result = await step("open", hops);
-  action.latency = action.latencyProblem = null;
-  if (result.done && trainingsLeft) {
-    show("Measuring latency…");
-    // Before the data, otherwise this would only tell how long the queues are.
-    const found = await step("latency", e => ({ ...hops(e), send: e.i === 0, receive: e.i === 1 || ends.length < 2 }), 3, Date.now());
-    const mine = found.data.find(d => d.host === ends[0].host && d.device === ends[0].device);
-    action.latency = mine && mine.latency;
-    if (!action.latency) action.latencyProblem = found.data.map(d => d.problem).filter(Boolean).join(", ") || found.message || "no result";
-    else try {
-      const response = await fetch(`/api/latency?${new URLSearchParams({ host: ends[0].host, device: ends[0].device, uuid: ends[0].uuid })}`);
-      action.earlier = response.status === 200 ? (await response.json()).slice(1) : [];
-    } catch { action.earlier = []; }
-    // Something is wrong already if this did not work.
-    if (action.latencyProblem) result = { ...found, done: false, message: `Latency could not be measured: ${action.latencyProblem}` };
-  }
-  const phases = oneAtATime ? [[0], [1]] : [[0, 1]];
-  if (result.done) action.results = ends.map(e => ({ ...e, earlier: earlier[e.i], seconds: 0, received: 0, errors: 0, lost: 0, wrong: 0, rates: [], problems: [] }));
-  const all = total * phases.length;
-  let past = 0;
-  for (const senders of phases) {
-    for (let left = total; left > 0 && result.done && trainingsLeft; left -= piece) {
-      const seconds = Math.min(piece, left);
-      show(`${senders.length > 1 || ends.length < 2 ? "Sending" : `Sending from ${ends[senders[0]].name}`} for ${total} seconds…`,
-           past / all, (past + seconds) / all, seconds, total - left);
-      const receives = e => ends.length < 2 || senders.includes(1 - e.i);
-      result = await step("run", e => ({ ...hops(e), send: senders.includes(e.i), receive: receives(e) }), seconds, Date.now());
-      past += seconds;
-      for (const r of action.results) {
-        const d = result.data.find(d => d.host === r.host && d.device === r.device);
-        if (!d) continue;
-        if (d.problem) r.problems.push(d.problem);
-        if (!receives(r)) continue;
-        r.seconds += seconds;
-        for (const key of ["received", "errors", "lost", "wrong"]) r[key] += d[key];
-        if (d.rate !== null) r.rates.push(d.rate);
-      }
-      if (action === current) drawData();
-      if (result.done && action.results.some(r => r.problems.length)) result = { ...result, done: false, message: "Failed: not everything went through" };
-    }
-  }
-  const stopped = !trainingsLeft;
-  trainingsLeft = 0;
-  lists.forEach(e => { e.disabled = false; });
-  return { again: result.again, done: result.done, margins: [], message: result.done && stopped ? `Stopped after ${past} seconds` : result.message };
 }
 const gbits = v => `${(v / 1e9).toFixed(1)} Gb/s`;
 const micros = v => v < 1000 ? `${v.toFixed(v < 100 ? 1 : 0)} µs` : `${(v / 1000).toFixed(1)} ms`;
@@ -1918,6 +1956,7 @@ function drawData() {
   if (lanes === 1) add(box, "p", { class: "lower" }, "⚠ The link uses only one lane, so the other one was not tested.");
   add(box, "p", {}, "The speed is not always from the link. The host controller can be slower than that, and so can the CPU because all the data is checked." +
                     (latency ? " Latency depends mostly on the hosts, such as power saving of the CPU, and not on the cable." : ""));
+  drawNotes(box);
   const details = add(box, "details");
   // It is drawn again during the test.
   details.open = !!current.valuesOpen;
@@ -3295,6 +3334,25 @@ function restoreTrace() {
   } catch { }
 }
 const showSavedTrace = restoreTrace();
+
+// Tests that the collector has run, and the ones that are running now.
+const duration = s => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${+(s / 3600).toFixed(1)} h`;
+async function showRuns() {
+  let runs;
+  try { runs = await readJson("/api/runs"); } catch (err) { $("tests").textContent = `Could not get the tests: ${err.message}`; return; }
+  if (past !== null) runs = runs.filter(r => r.time <= past);
+  const marks = { passed: "✓ ", failed: "✗ ", interrupted: "⚠ " };
+  table("tests", ["Started", "Test", "Result", "Measured", "Time"], runs.map(r => ({
+    what: r, run: () => openRun(r.id),
+    cells: [marginTime(r.time), r.title, (r.outcome === "passed" && r.reason ? "⚠ " : marks[r.outcome] || "") + outcomeText(r), r.summary || "–",
+            r.end ? duration(r.end - r.time) : "–"],
+  })), "No tests have been run. Select a link to start one.");
+}
+if (live) {
+  $("tab-tests").hidden = false;
+  if ((lab.running || []).length) $("tab-tests").textContent = `Tests (${lab.running.length} running)`;
+  showRuns();
+}
 
 const tabs = [...$("tabs").children].filter(b => !b.hidden);
 for (const button of tabs) {
