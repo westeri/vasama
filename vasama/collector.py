@@ -639,10 +639,34 @@ class Collector:
             if agent not in self.agents:
                 raise ValueError("not approved any more")
             name = self.agents[agent]["name"]
-        needed = self.database.add_log(name, data["boot"], data["messages"])
-        if any(checks.is_crash(m["text"]) for m in data["messages"]):
+        messages = data["messages"]
+        before = self.database.next_message(name, data["boot"])
+        changes = []
+        if messages and before is None and self.database.has_log(name):
+            changes.append((messages[0]["time"] - messages[0]["timestamp"], ("booted", "Host", "")))
+        needed = self.database.add_log(name, data["boot"], messages)
+        if any(checks.is_crash(m["text"]) for m in messages):
+            changes += self.new_problems(name, [m for m in messages if m["seq"] >= (before or 0)])
             self.update_problems(name)
+        self.add_kernel_events(name, changes)
         return needed
+
+    def new_problems(self, name, messages):
+        """Returns events of what was not reported earlier during the same boot."""
+        if not messages:
+            return []
+        found = checks.kernel_findings(name, self.database.warnings(name, messages[-1]["time"]))
+        return [(f["first"]["time"], (f["severity"], "Kernel", f["message"]))
+                for f in reversed(found) if f["first"]["timestamp"] >= messages[0]["timestamp"]]
+
+    def add_kernel_events(self, name, changes):
+        """Adds events from the kernel log. Each has its own time."""
+        for when, change in changes:
+            self.database.add_events(when, name, [change])
+        if changes:
+            with self.changed:
+                self.version += 1
+                self.changed.notify_all()
 
     def crashes(self, after=None):
         """Returns what the kernels have reported after the given ID, and ID of the last message."""

@@ -92,10 +92,10 @@ Then open `https://192.168.1.10:8443` with a browser. The password is in
 
 ## History and saved states
 
-The history has everything that has been connected, removed or changed, and notes that
-can be added to it. Select a line to see how everything was after it, or give any
-other time. The kernel log starts from the same time then, and Log on the line opens
-it directly.
+The history has everything that has been connected, removed or changed, boots of the
+hosts, crashes and warnings of the kernel, and notes that can be added to it. Select a
+line to see how everything was after it, or give any other time. The kernel log starts
+from the same time then, and Log on the line opens it directly.
 
 Full state of the host, the same as from `tbdump --export`, is saved when the topology
 changes and when a test or any other change fails. Use Save in the details of a host to

@@ -489,6 +489,13 @@ class Live(test_network.Network):
         self.assertEqual([(f["host"], f["count"]) for f in found["findings"]], [("lab2", 2)])
         self.assertEqual(crashes(f"?after={found['last']}")["findings"], [])
         self.assertEqual(self.get("/api/crashes?after=x")[0], 400)
+        send("a", 4, "BUG: foo")
+        # Each of them is in the history only once.
+        def events():
+            return [(e["action"], e["what"], e["details"])
+                    for e in json.loads(self.get("/api/lab")[1])["history"] if e["what"] in ("Kernel", "Host")]
+        found = [("error", "Kernel", "BUG: foo"), ("warning", "Kernel", "WARNING: foo.c:1 at foo+0x1/0x2")]
+        self.assertEqual(events(), found)
         # These were before the boot.
         when = time.time()
         time.sleep(0.2)
@@ -496,7 +503,8 @@ class Live(test_network.Network):
             {"seq": 0, "time": time.time(), "timestamp": 0, "level": 6, "text": "hello"}]}
         self.client.request("/agent/log", json.dumps(body).encode())
         self.assertEqual(self.checks()["findings"], [])
-        self.assertEqual(len(self.checks(when)["findings"]), 1)
+        self.assertEqual(len(self.checks(when)["findings"]), 2)
+        self.assertEqual(events(), [("booted", "Host", ""), *found])
 
 
 # These are run already.

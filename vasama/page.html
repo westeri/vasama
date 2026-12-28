@@ -143,7 +143,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .adapters .training { color: var(--busy); }
 .adapters .disabled, .adapters .none { color: var(--off); }
 .adapters .inactive { color: var(--bad); }
-.history .removed, .history .failed { color: var(--bad); }
+.history .removed, .history .failed, .history .error { color: var(--bad); }
+.history .warning { color: var(--busy); }
 .actions { margin-top: 14px; border-top: 1px solid var(--line); container-type: inline-size; }
 .actions > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .actions > div:last-child { border-bottom: 0; }
@@ -2329,6 +2330,7 @@ function drawProblems() {
 if (lab.checks) {
   $("tab-problems").hidden = false;
   $("tab-problems").textContent = `Problems (${problems.length})`;
+  if (live && past === null && problems.length) document.title = `(${problems.length}) ${document.title}`;
   drawProblems();
 }
 

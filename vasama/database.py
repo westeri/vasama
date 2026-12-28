@@ -205,7 +205,7 @@ class Database:
         with self.lock:
             row = self.connection.execute(
                 "SELECT time, action, what FROM events WHERE host = ? AND time <= ? "
-                "AND action != 'note' ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
+                "AND action NOT IN ('note', 'error', 'warning') ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
         return row[0] if row and row[1:] == ("removed", "Agent") else None
 
     def save_topology(self, time, host, topology, replace=None):
@@ -476,6 +476,20 @@ class Database:
                 db.execute("DELETE FROM log WHERE id <= (SELECT MAX(id) FROM log) - ?", (MAX_LOG,))
             last = db.execute("SELECT MAX(seq) FROM log WHERE boot = ?", (number,)).fetchone()[0]
         return 0 if last is None else last + 1
+
+    def next_message(self, host, boot):
+        """Returns sequence number after the last message of the boot, None if there are not any."""
+        with self.lock:
+            last = self.connection.execute(
+                "SELECT MAX(seq) FROM log JOIN boots ON boots.id = log.boot "
+                "WHERE host = ? AND boots.boot = ?", (host, boot)).fetchone()[0]
+        return None if last is None else last + 1
+
+    def has_log(self, host):
+        with self.lock:
+            return self.connection.execute(
+                "SELECT 1 FROM log JOIN boots ON boots.id = log.boot WHERE host = ? LIMIT 1",
+                (host,)).fetchone() is not None
 
     def boot_time(self, host, time):
         """Returns when the host was booted the last time before this, zero if it is not known."""
