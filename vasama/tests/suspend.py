@@ -5,10 +5,7 @@ import time
 
 from .. import suspend
 from ..links import Refused
-from ..runs import SETTLE, Choice, Failure, HostRun, Number
-
-BACK_TIME = 60
-INTERVAL = 0.5
+from ..runs import BACK_TIME, INTERVAL, SETTLE, Choice, Failure, HostRun, Number
 
 
 class SuspendTest(HostRun):
@@ -40,8 +37,6 @@ class SuspendTest(HostRun):
     def __init__(self, collector, data, names, settings, who):
         super().__init__(collector, data, names, settings, who)
         self.expected = self.connected(data)
-        # The agent of the other ones may be too old.
-        self.read = [h["name"] for h in data["hosts"] if h["name"] in self.hosts and h["refreshable"]]
         self.results["done"] = 0
 
     def execute(self):
@@ -53,7 +48,7 @@ class SuspendTest(HostRun):
             self.show(f"{text}{' and '.join(self.names)} sleeping for {seconds} seconds…",
                       (number - 1) / count, (number - .5) / count, seconds)
             with self.attempt(f"suspend {number} of {count}"):
-                self.suspend()
+                self.suspend(self.settings["state"], seconds)
                 resumed = time.time()
                 self.show(f"{text}checking the devices…", (number - .5) / count)
                 self.wait(SETTLE)
@@ -61,46 +56,6 @@ class SuspendTest(HostRun):
                 self.wait_back(resumed)
                 with self.lock:
                     self.results["done"] += 1
-
-    def suspend(self):
-        command = {"operation": "suspend", "state": self.settings["state"], "seconds": self.settings["seconds"]}
-        problems = []
-        for name, result in self.change_all({name: command for name in self.names}).items():
-            if not result["done"]:
-                problems.append(f"{name}: {result['message']}")
-                continue
-            sleep = result["sleep"]
-            if sleep["woken"]:
-                problems.append(f"{name} woke up after {sleep['seconds']:.0f} s because of {sleep['woken']}")
-                continue
-            self.add_value(f"Resume of {name}", sleep["resume"], "s")
-            if sleep["hardware"] is not None:
-                self.add_value(f"Time in the lowest power state, {name}", sleep["hardware"], "%")
-        if problems:
-            raise Failure("; ".join(problems))
-
-    def read_again(self, resumed):
-        """What there is from before the suspend tells nothing."""
-        end = time.monotonic() + BACK_TIME
-        asked = set()
-        while True:
-            hosts = {h["name"]: h for h in self.collector.topology()["hosts"]}
-            # Only what is connected is known during tracing.
-            asked.update(name for name in self.read if hosts[name]["tracing"])
-            for name in set(self.read) - asked:
-                try:
-                    self.collector.read_topology(name)
-                    asked.add(name)
-                except Refused:
-                    pass  # The network may not work yet
-            # The time has only full seconds.
-            old = [n for n in self.read if n not in asked or not hosts[n]["tracing"] and (
-                not hosts[n]["complete"] or (hosts[n]["time"] or 0) < resumed - 1)]
-            if not old:
-                return
-            if time.monotonic() > end:
-                raise Failure(f"{' and '.join(old)} did not tell what is connected after the resume")
-            self.wait(INTERVAL)
 
     def wait_back(self, resumed):
         end = time.monotonic() + BACK_TIME

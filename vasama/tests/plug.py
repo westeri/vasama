@@ -3,7 +3,6 @@
 
 import time
 
-from ..links import Refused
 from ..runs import Failure, Number, SwitchRun
 
 INTERVAL = 0.3
@@ -54,12 +53,6 @@ class PlugTest(SwitchRun):
                 self.check_kernel()
                 with self.lock:
                     self.results["done"] += 1
-
-    def select(self, port):
-        try:
-            self.collector.set_switch(self.switch, port, self.who, self)
-        except Refused as err:
-            raise Failure(str(err)) from None
 
     def wait_gone(self):
         end = time.monotonic() + GONE_TIME

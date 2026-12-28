@@ -13,6 +13,9 @@ from .links import Refused
 
 SETTLE = 3  # The driver is still setting up the link
 LINK_WAIT = 30  # For the link to come back after something failed
+BACK_TIME = 60  # For the devices, hubs can have many behind them
+INTERVAL = 0.5
+MIDDLE = 0.5  # Part of the sleep when something is done during it
 LOG_WAIT = 1  # Until the last messages from the kernel are here
 SAVE = 10
 
@@ -118,6 +121,21 @@ class Choice(Setting):
             return self.words[word]
         convert.__name__ = self.name  # For the message if there is no such word
         super().add_option(parser, type=convert, metavar="|".join(self.words))
+
+
+class Ports(Setting):
+    """Ports of the switch in the order they are used, None is all of them."""
+
+    kind = "ports"
+
+    def __init__(self, name, label, option, help, **values):
+        super().__init__(name, label, None, option, help, **values)
+
+    def is_valid(self, value):
+        return value is None or lab.matches(value, [str]) and len(set(value)) == len(value)
+
+    def add_option(self, parser):
+        super().add_option(parser, type=lambda text: text.split(","), metavar="PORT,PORT")
 
 
 # Tests
@@ -248,6 +266,13 @@ class Run:
         with concurrent.futures.ThreadPoolExecutor(len(commands)) as pool:
             return dict(zip(commands, pool.map(self.change, commands, commands.values())))
 
+    def use_switch(self, name, port):
+        """Connects the port of the switch, or nothing if it is None."""
+        try:
+            self.collector.set_switch(name, port, self.who, self)
+        except Refused as err:
+            raise Failure(str(err)) from None
+
     def connected(self, data):
         """Returns what the test can disconnect, see links.behind()."""
         return links.behind(data, self.link)
@@ -333,7 +358,7 @@ class Run:
             self.execute()
         except Stopped:
             stopped = True
-        except Fatal as err:
+        except Failure as err:
             reasons = [str(err)]
         except Exception as err:  # Must not be left running
             traceback.print_exc()
@@ -384,6 +409,8 @@ class HostRun(Run):
         others = {e["host"] for ends in data["connections"] if any(e["host"] in names for e in ends) for e in ends}
         online = {h["name"] for h in data["hosts"] if h["online"]}
         self.prepare(collector, data, " and ".join(names), {*names, *(others & online)}, settings, who)
+        # The agent of some of them may be too old.
+        self.read = [h["name"] for h in data["hosts"] if h["name"] in self.hosts and h["refreshable"]]
 
     @classmethod
     def check(cls, data, host):
@@ -398,6 +425,81 @@ class HostRun(Run):
     def count_drops(self):
         return 0  # There is no single link to look at
 
+    def suspend(self, state, seconds, during=None):
+        """Suspends the hosts, returns how each of them slept.
+
+        During is called in the middle of the sleep. It can wake up the hosts, that is not a failure.
+        """
+        middle = seconds * MIDDLE
+
+        def use():
+            time.sleep(middle)
+            during()
+
+        command = {"operation": "suspend", "state": state, "seconds": seconds}
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            task = pool.submit(use) if during else None
+            results = self.change_all({name: command for name in self.names})
+            if task:
+                task.result()
+        problems = []
+        for name, result in results.items():
+            if not result["done"]:
+                problems.append(f"{name}: {result['message']}")
+                continue
+            sleep = result["sleep"]
+            # It takes a moment before the host really sleeps.
+            if sleep["woken"] and not (during and sleep["seconds"] >= middle - SETTLE):
+                problems.append(f"{name} woke up after {sleep['seconds']:.0f} s because of {sleep['woken']}")
+                continue
+            if sleep["resume"] is not None:
+                self.add_value(f"Resume of {name}", sleep["resume"], "s")
+            if sleep["hardware"] is not None:
+                self.add_value(f"Time in the lowest power state, {name}", sleep["hardware"], "%")
+        if problems:
+            raise Failure("; ".join(problems))
+        return {name: result["sleep"] for name, result in results.items()}
+
+    def read_again(self, resumed):
+        """What there is from before the suspend tells nothing."""
+        end = time.monotonic() + BACK_TIME
+        asked = set()
+        while True:
+            hosts = {h["name"]: h for h in self.collector.topology()["hosts"]}
+            # Only what is connected is known during tracing.
+            asked.update(name for name in self.read if hosts[name]["tracing"])
+            for name in set(self.read) - asked:
+                try:
+                    self.collector.read_topology(name)
+                    asked.add(name)
+                except Refused:
+                    pass  # The network may not work yet
+            # The time has only full seconds.
+            old = [n for n in self.read if n not in asked or not hosts[n]["tracing"] and (
+                not hosts[n]["complete"] or (hosts[n]["time"] or 0) < resumed - 1)]
+            if not old:
+                return
+            if time.monotonic() > end:
+                raise Failure(f"{' and '.join(old)} did not tell what is connected after the resume")
+            self.wait(INTERVAL)
+
+    def wait_settled(self, seconds):
+        """Waits until nothing has changed for this long, returns what is connected."""
+        found, since = self.connected(self.collector.topology()), time.monotonic()
+        while time.monotonic() - since < seconds:
+            self.wait(INTERVAL)
+            now = self.connected(self.collector.topology())
+            if now != found:
+                found, since = now, time.monotonic()
+        return found
+
+    def wait_connected(self, expected, before=()):
+        """Waits until exactly this is connected, see links.compare()."""
+        end = time.monotonic() + BACK_TIME
+        while problems := links.compare(self.connected(self.collector.topology()), expected, before):
+            if time.monotonic() > end:
+                raise Failure(", ".join(problems))
+            self.wait(INTERVAL)
 
 class SwitchRun(HostRun):
     """Test of a switch. The host where it is, and what is connected to that, are part of it."""
@@ -410,6 +512,9 @@ class SwitchRun(HostRun):
         names = [place["host"]] if place else [h["name"] for h in data["hosts"] if h["online"]]
         super().__init__(collector, data, names, settings, who)
         self.title = f"{type(self).title} {self.switch}"
+
+    def select(self, port):
+        self.use_switch(self.switch, port)
 
     @classmethod
     def check(cls, data, switch):

@@ -19,7 +19,8 @@ devices, or to each other.
 - Common problems are found from the registers and the trace, for example a link that is
   slower than it could be. Crashes and warnings of the kernel are there too
 - Tests of the links: receiver margining, retraining and sending data between hosts.
-  Tests of the hosts: suspend and resume. Tests of the switches: unplug and plug
+  Tests of the hosts: suspend and resume. Tests of the switches: unplug and
+  plug, and other devices during suspend
 - Everything is in one SQLite database, and states of the hosts can be downloaded for
   the tools in [tbtools](https://github.com/intel/tbtools)
 
@@ -292,6 +293,7 @@ what is connected is not known until it is used again. The same from the command
 ```
 $ python3 -m vasama switch switch1 2
 $ python3 -m vasama test plug switch1 --count 50
+$ python3 -m vasama test swap switch1 --ports 1,2
 ```
 
 Each type is one file in `vasama/switches`. To support another one, for example a switch
@@ -357,9 +359,41 @@ class MyTest(Run):
                 self.add_value("Something", value, "ms")
 ```
 
-Then add it to `TESTS` in `vasama/tests/__init__.py`. Use `HostRun` instead if it is for
-hosts, `self.names` has the names of them. The values are drawn in the page. The
-agent does only what it knows, see `COMMANDS` in `vasama/changes.py`.
+Then add it to `TESTS` in `vasama/tests/__init__.py`. The values are drawn in the page. The base
+class tells what is tested:
+
+- `Run` is for a link
+- `HostRun` is for hosts, `self.names` has the names of them
+- `SwitchRun` is for a switch, `self.names` has the host where it is
+
+These can be used to make longer sequences:
+
+- `self.change(host, command)` does one change. The agent does only what it knows, see `COMMANDS`
+  in `vasama/changes.py`
+- `self.suspend(state, seconds, during)` suspends the hosts, and calls `during` in the middle of
+  the sleep
+- `self.use_switch(name, port)` connects a port of any switch, or nothing if it is `None`
+- `self.wait_settled(seconds)` waits until nothing changes anymore and returns what is connected
+- `self.wait_connected(expected)` waits until exactly that is connected, and fails if it is not
+- `self.read_again(time)` waits until the hosts have told what they have after the given time
+
+For example, this changes the devices when the host is suspended. The real one is in
+`vasama/tests/swap.py`:
+
+```python
+class MySwap(SwitchRun):
+    name, title, button = "myswap", "Test my swap of", "Test my swap"
+    help = text = "Changes from port 1 to 2 during suspend"
+
+    def execute(self):
+        self.select("2")
+        second = self.wait_settled(10)
+        self.select("1")
+        self.wait_settled(10)
+        self.suspend("s2idle", 20, during=lambda: self.select("2"))
+        self.read_again(time.time())
+        self.wait_connected(second)
+```
 
 ## Without the collector
 

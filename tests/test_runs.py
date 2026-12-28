@@ -10,7 +10,8 @@ import unittest
 import unittest.mock
 
 from vasama import client, collector, lab, links, runs, streams, switches, tests
-from vasama.tests import link as link_test, plug as plug_test, reset as reset_test, suspend as suspend_test
+from vasama.tests import link as link_test, plug as plug_test, reset as reset_test
+from vasama.tests import suspend as suspend_test, swap as swap_test
 
 from .test_topology import HOST_UUID, PEER_UUID
 
@@ -127,7 +128,8 @@ class Runs(unittest.TestCase):
                 "latency": LATENCY if latency and e["send"] else None, **values}
 
     def start(self, test="link", name="lab1", device="0-0", adapter=1, hosts=None, switch=None, **settings):
-        target = {"hosts": hosts} if hosts else {"switch": switch} if switch else {"host": name, "device": device, "adapter": adapter}
+        target = {"hosts": hosts} if hosts else {"switch": switch} if switch else {
+            "host": name, "device": device, "adapter": adapter}
         return self.collector.start_run({"test": test, **target, "settings": settings}, "me")["id"]
 
     def wait(self, number):
@@ -431,9 +433,8 @@ class Runs(unittest.TestCase):
         """Settings are given to the test. The hosts sleep as long as they are asked to."""
         self.sleep = {"seconds": 21.5, "resume": 1.5, "hardware": 90, "woken": None}
         self.answer = lambda name, command: {"sleep": self.sleep}
-        with (unittest.mock.patch.object(suspend_test, "INTERVAL", 0.01),
-              unittest.mock.patch.object(suspend_test, "SETTLE", 0),
-              unittest.mock.patch.object(suspend_test, "BACK_TIME", 0.3)):
+        with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
+              unittest.mock.patch.multiple(suspend_test, INTERVAL=0.01, SETTLE=0, BACK_TIME=0.3)):
             return self.run_test("suspend", hosts=list(hosts or ["lab1"]), pause=0, **values)
 
     def test_suspend(self):
@@ -759,6 +760,94 @@ class Runs(unittest.TestCase):
     def test_switch_settings_are_broken(self):
         self.store.switches.write_text("x")
         self.assertEqual(self.start_collector().switches, {})
+
+    # Swap test
+
+    def swap(self, wakes=False, finds=lambda port: port, test="swap", seconds=10, **settings):
+        """The host sees only after the resume what was changed during the sleep."""
+        self.connect()
+        self.add_switch()
+        self.send("b", host(PEER_UUID, adapter=3))
+        dock, disk = device("0-1", "dock"), device("0-301", "disk", parent="0-1", adapter=3)
+        hub = {**device("0-1", "hub"), "name": "Hub"}
+        behind = {None: [], "1": [dock, disk], "2": [hub]}
+        sleeping, changed = threading.Event(), threading.Event()
+        self.used = []
+
+        def connect(port):
+            self.used.append((port, sleeping.is_set()))
+            found = finds(port) if sleeping.is_set() else port
+            self.now["a"] = host(HOST_UUID, *behind[found])
+            if not sleeping.is_set():
+                self.send("a", self.now["a"])
+            changed.set()
+
+        def answer(name, command):
+            changed.clear()
+            sleeping.set()
+            self.assertEqual(name, "lab1")
+            changed.wait(5)
+            sleeping.clear()
+            return {"sleep": {"seconds": 5.1, "resume": None, "hardware": None, "woken": "interrupt 9"} if wakes else {
+                "seconds": 11, "resume": 1, "hardware": None, "woken": None}}
+
+        self.answer = answer
+        self.collector.switches["one"].connect = connect
+        connect("1")
+        self.collector.places = {"one": {"1": {"host": "lab1", "node": "0-0", "adapter": 1}}}
+        self.used.clear()
+        with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.2, MIDDLE=0.005),
+              unittest.mock.patch.multiple(swap_test, QUIET=0.03, SETTLE=0)):
+            return self.run_test(test, switch="one", **({} if seconds is None else {"seconds": seconds}), **settings)
+
+    def test_swap(self):
+        run = self.swap(count=3)
+        self.assertEqual((run["outcome"], run["reason"], run["summary"]), ("passed", "", "3 of 3 swaps"))
+        # What is there is found first, and the first port is connected again in the end.
+        self.assertEqual(self.used, [("2", False), ("1", False), ("2", True), ("1", True), ("2", True), ("1", False)])
+        self.assertEqual({v["label"] for v in run["results"]["values"]},
+                         {"Resume of lab1", "Time until the new devices are there"})
+        self.assertEqual(self.collector.lab()["switches"][0]["place"], {"host": "lab1", "node": "0-0", "adapter": 1})
+
+    def test_swap_old_devices_stay(self):
+        run = self.swap(count=1, finds=lambda port: "1")
+        self.assertEqual(run["reason"], "lab1 0-1 is still there, lab1 0-301 is still there, lab1 0-1 (Hub) is not there "
+                                        "(swap 1 of 1, port 1 to 2)")
+        self.assertEqual(self.used[-1], ("1", False))
+
+    def test_swap_new_devices_are_missing(self):
+        run = self.swap(count=2, finds=lambda port: None, keep_going=True)
+        self.assertEqual(run["reason"], "2 failed, the first one was swap 1 of 2, port 1 to 2: lab1 0-1 (Hub) is not there")
+
+    def test_swap_wakes_up(self):
+        run = self.swap(count=1, wakes=True)
+        self.assertEqual((run["outcome"], run["summary"]), ("passed", "1 of 1 swaps, 1 of them woke up the host"))
+
+    def test_swap_must_not_wake_up(self):
+        run = self.swap(count=1, wakes=True, no_wake=True)
+        self.assertIn("changing the port woke up lab1", run["reason"])
+
+    def test_example(self):
+        """The one in README.md must work."""
+        text = (pathlib.Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+        code = "class MySwap" + text.split("class MySwap")[1].split("```")[0]
+        found = {"SwitchRun": runs.SwitchRun, "time": time}
+        exec(code.replace("wait_settled(10)", "wait_settled(0.03)"), found)
+        for finds, reason in ((lambda port: port, ""), (lambda port: "1", "lab1 0-1 is there, ")):
+            with unittest.mock.patch.dict(tests.TESTS, myswap=found["MySwap"]):
+                run = self.swap(test="myswap", seconds=None, finds=finds)
+            self.assertEqual(run["outcome"], "failed" if reason else "passed")
+            self.assertTrue(run["reason"].startswith(reason), run["reason"])
+
+    def test_swap_ports(self):
+        with self.assertRaisesRegex(links.Refused, "at least two"):
+            self.swap(ports=["1"])
+        for ports, error, reason in (([], links.Refused, "at least two"), (["1", "3"], links.Refused, "no port 3"), (["1", "1"], ValueError, "invalid")):
+            with self.assertRaisesRegex(error, reason):
+                self.start("swap", switch="one", ports=ports)
+        self.collector.places = {}
+        with self.assertRaisesRegex(links.Refused, "not known where"):
+            self.start("swap", switch="one")
 
     # Adding tests
 

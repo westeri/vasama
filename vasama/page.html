@@ -3557,10 +3557,26 @@ function drawSwitches() {
     if (edge) add(text, "button", { type: "button", title: "Show the link" }, `${edge.other ? "" : `${edge.host.name} `}${linkName(edge)}`).addEventListener("click", edge.open);
     for (const t of (lab.tests || []).filter(t => (lab.available?.[`switch ${s.name}`] || []).includes(t.name))) {
       add(row, "button", { type: "button", class: t.danger ? "danger" : "" }, t.button)
-        .addEventListener("click", () => change({ ...testAction(t, s.name, t.settings), draw: () => {}, spec: () => ({ switch: s.name }) }));
+        .addEventListener("click", () => change(switchTest(t, s)));
     }
     box.hidden = false;
   }
+}
+function switchTest(t, s) {
+  const ports = t.settings.find(p => p.kind === "ports"), action = testAction(t, s.name, t.settings.filter(p => p !== ports));
+  let inputs = [];
+  return {
+    ...action, draw: () => {}, spec: () => ({ switch: s.name }),
+    form: box => {
+      inputs = ports ? s.ports.map(port => {
+        const label = add(box, "label", { class: "check" }), input = add(label, "input", { type: "checkbox", checked: "" });
+        label.append(`Use ${/^\d+$/.test(port) ? `port ${port}` : port}`);
+        return [port, input];
+      }) : [];
+      action.form(box);
+    },
+    settings: () => ({ ...action.settings(), ...(ports && { [ports.name]: inputs.filter(([, input]) => input.checked).map(([port]) => port) }) }),
+  };
 }
 async function useSwitch(s, port, name, toggles, text) {
   const send = password => askRun("/api/switch", { name: s.name, port }, password);

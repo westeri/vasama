@@ -173,8 +173,26 @@ def around(data, names):
     hosts = {h["name"]: h for h in data["hosts"] if h["online"]}
     seen = {(e["host"], e["node"]) for ends in data["connections"] if any(e["host"] in names for e in ends)
             for e in ends}
-    return {(name, n["id"], n["uuid"]): {"name": f"{name} {n['id']}", "link": n["link"]}
+    return {(name, n["id"], n["uuid"]): {"name": f"{name} {n['id']}", "title": n["name"], "link": n["link"]}
             for name, h in hosts.items() for n in h["nodes"] if name in names or (name, n["id"]) in seen}
+
+
+def compare(found, expected, before=()):
+    """Returns how what is connected is different from what it should be, these are from around().
+
+    The same place can have another device, so their names are told too.
+    """
+    def name(device):
+        return f"{device['name']} ({device['title']})" if device["title"] else device["name"]
+
+    by_name = sorted(expected.items(), key=lambda e: e[1]["name"])
+    return [
+        *(f"{name(d)} is {'still ' if key in before else ''}there"
+          for key, d in sorted(found.items(), key=lambda e: e[1]["name"]) if key not in expected),
+        *(f"{name(d)} is not there" for key, d in by_name if key not in found),
+        *(f"link of {name(d)} is slower than before" for key, d in by_name
+          if key in found and is_slower(found[key]["link"], d["link"])),
+    ]
 
 
 def is_slower(link, before):

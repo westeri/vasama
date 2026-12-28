@@ -561,7 +561,10 @@ class Collector:
     def find_switches(self):
         """Finds where the switches are from what changed after they were used. Needs the lock."""
         now = time.monotonic()
-        self.switched = {name: s for name, s in self.switched.items() if now - s["time"] < SWITCH_TIME}
+        # The host can be suspended for a long time during a test.
+        tested = {run.switch for run in self.running.values()}
+        self.switched = {name: s for name, s in self.switched.items()
+                         if now - s["time"] < SWITCH_TIME or name in tested}
         if not self.switched:
             return
         data = lab.combine(self.current_hosts())
