@@ -17,7 +17,7 @@ devices, or to each other.
 - Registers of the routers, adapters and sideband with names from the USB4 spec
 - Trace of the control packets, also from two hosts at the same time
 - Common problems are found from the registers and the trace, for example a link that is
-  slower than it could be
+  slower than it could be. Crashes and warnings of the kernel are there too
 - Tests of the links: receiver margining, retraining and sending data between hosts
 - Everything is in one SQLite database, and states of the hosts can be downloaded for
   the tools in [tbtools](https://github.com/intel/tbtools)

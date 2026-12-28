@@ -17,7 +17,7 @@ try:
 except ImportError:
     lzma = None  # Some builds of Python do not have it, the states are bigger then
 
-from . import changes
+from . import changes, kernellog
 
 VERSION = 6
 SCHEMA = """
@@ -484,6 +484,37 @@ class Database:
                 "SELECT (SELECT time - timestamp FROM log WHERE boot = boots.id ORDER BY seq LIMIT 1) "
                 "FROM boots WHERE host = ?", (host,)).fetchall()
         return max((started for started, in rows if started is not None and started <= time), default=0)
+
+    def warnings(self, host, time):
+        """Returns warnings and worse from the boot that was running at the given time."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT id, (SELECT time - timestamp FROM log WHERE boot = boots.id ORDER BY seq LIMIT 1) "
+                "FROM boots WHERE host = ?", (host,)).fetchall()
+            started = [(when, boot) for boot, when in rows if when is not None and when <= time]
+            if not started:
+                return []
+            found = self.connection.execute(
+                "SELECT time, timestamp, text FROM log WHERE boot = ? AND time <= ? AND level <= ? "
+                "ORDER BY seq", (max(started)[1], time, kernellog.WARNING)).fetchall()
+        return [dict(zip(("time", "timestamp", "text"), row)) for row in found]
+
+    def warnings_after(self, number):
+        """Returns warnings and worse of each host that were added after the given ID."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT boots.host, log.time, log.timestamp, log.text FROM log "
+                "JOIN boots ON boots.id = log.boot WHERE log.id > ? AND log.level <= ? "
+                "ORDER BY log.boot, log.seq", (number, kernellog.WARNING)).fetchall()
+        found = {}
+        for host, *row in rows:
+            found.setdefault(host, []).append(dict(zip(("time", "timestamp", "text"), row)))
+        return found
+
+    def last_message(self):
+        """Returns ID of the last message of the kernel log."""
+        with self.lock:
+            return self.connection.execute("SELECT MAX(id) FROM log").fetchone()[0] or 0
 
     def find_log(self, hosts=(), text=None, level=None, before=None, newer=None, after=None,
                  count=MAX_FOUND):

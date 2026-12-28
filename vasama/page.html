@@ -1221,6 +1221,20 @@ async function sendChange({ hosts, host, command }, password) {
       : results.map((r, i) => r.message && (all.length > 1 ? `${all[i]}: ${r.message}` : r.message)).filter(Boolean).join(" · "),
   };
 }
+const wait = ms => new Promise(done => setTimeout(done, ms));
+// What the kernels report during a test does not always make it fail.
+async function kernelReports(after = null) {
+  try {
+    const response = await fetch(`/api/crashes${after === null ? "" : `?after=${after}`}`);
+    if (response.status === 200) return await response.json();
+  } catch { }
+  return { last: null, findings: [] };
+}
+function reportText(findings) {
+  const totals = new Map();
+  for (const f of findings) totals.set(f.host, (totals.get(f.host) || 0) + f.count);
+  return [...totals].map(([host, n]) => `Kernel of ${host} reported ${count(n, "problem")} during this, see Problems`).join(" · ");
+}
 $("change").querySelector("form").addEventListener("submit", async ev => {
   ev.preventDefault();
   const status = $("change-status");
@@ -1239,10 +1253,17 @@ $("change").querySelector("form").addEventListener("submit", async ev => {
     current.command[key] = options[$("change-value").selectedIndex][0];
   }
   const trainings = current.margining && $("trainings") ? +$("trainings").value : 0;
-  const { again, done, message, margins } = current.run ? await current.run(showStep)
+  const { last } = await kernelReports();
+  const { again, done, message: outcome, margins } = current.run ? await current.run(showStep)
     : current.receivers ? await runLink(trainings, showStep)
     : trainings ? await runTrainings(trainings, showStep)
     : await (current.margining ? measureMargins : sendChange)(current, $("change-password").value);
+  let reported = "";
+  if (!again && last !== null) {
+    await wait(1000);  // It takes a moment until the log is here
+    reported = reportText((await kernelReports(last)).findings);
+  }
+  const message = [outcome, reported].filter(Boolean).join(" · ");
   hideProgress(done && !message);
   // The time is in the results.
   show(message || (!done ? "Failed" : margins.length ? "" : "Done"), !done || !!message);
@@ -1298,7 +1319,6 @@ function trainingsForm(box) {
 let trainedAfter = null;  // Results after this are from the trainings that are run now
 async function runTrainings(count, show) {
   const password = $("change-password").value, action = current;
-  const wait = ms => new Promise(done => setTimeout(done, ms));
   const stop = $("change-cancel"), lists = [$("change-value"), $("trainings")];
   let result = { again: false, done: true, message: "", margins: [] }, ready = 0;
   lists.forEach(e => { e.disabled = true; });
@@ -1619,7 +1639,6 @@ function drawLinkTest(box, test, receivers) {
 // Runs the tests on each receiver, and again after each training.
 async function runLink(count, show) {
   const password = $("change-password").value, action = current, tests = linkTests();
-  const wait = ms => new Promise(done => setTimeout(done, ms));
   const stop = $("change-cancel"), lists = [$("change-value"), $("trainings")].filter(Boolean);
   lists.forEach(e => { e.disabled = true; });
   await showLink(action);
@@ -2266,21 +2285,23 @@ const problemTime = f => {
   const clock = `${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")}`;
   return live && !today ? `${time.toLocaleDateString()} ${clock}` : clock;
 };
-const problemPlace = f => f.node + (f.retimer !== null ? ` port ${f.adapter} retimer ${f.retimer}` : f.adapter !== null ? ` port ${f.adapter}` : "");
+const problemPlace = f => f.node === null ? "Kernel" : f.node + (f.retimer !== null ? ` port ${f.adapter} retimer ${f.retimer}` : f.adapter !== null ? ` port ${f.adapter}` : "");
+const problemText = f => f.count > 1 ? `${f.message} (${f.count} times)` : f.message;
 function selectProblem(f, tr) {
   const key = `${f.host}/${f.node}`, place = index.get(key);
   const retimer = place && f.retimer !== null && place.node.retimers.find(r => r.adapter === f.adapter && r.index === f.retimer);
   const edge = edges.find(e => e.from === key && e.node.parent_adapter === f.adapter);
-  const what = parts.has(retimer) ? retimer : edge || key;
+  const what = f.node === null ? `host ${f.host}` : parts.has(retimer) ? retimer : edge || key;
   const actions = [];
   if (f.time !== null) {
     const show = (button, go) => actions.push({ where: "Show in", button, title: `Show in ${button}`, go });
-    if (live ? f.trace !== null : lab.traces.some(t => t.host === f.host)) show("Trace", () => traceAt(f));
+    if (f.node === null) { }  // There is nothing about it in the trace
+    else if (live ? f.trace !== null : lab.traces.some(t => t.host === f.host)) show("Trace", () => traceAt(f));
     if (live || lab.log.some(m => m.host === f.host)) show("Kernel log", () => { logOf([f.host], f.time); openTab("log"); });
   }
   select(what, "Problem", [
-    ["What", f.message], ["Where", `${f.host} ${problemPlace(f)}`], ["Severity", f.severity],
-    ["Time", f.time === null ? null : `${new Date(f.time * 1000).toLocaleString()}, ${f.timestamp.toFixed(6)} from boot`],
+    ["What", f.message], ["Times", f.count > 1 ? f.count : null], ["Where", `${f.host} ${problemPlace(f)}`], ["Severity", f.severity],
+    [f.count > 1 ? "First" : "Time", f.time === null ? null : `${new Date(f.time * 1000).toLocaleString()}, ${f.timestamp.toFixed(6)} from boot`],
     ["See", f.reference],
   ], null, actions);
   tr.classList.add("selected");
@@ -2294,7 +2315,7 @@ function drawProblems() {
     for (const c of ["Severity", ...(manyHosts ? ["Host"] : []), "Where", "Time", "Problem"]) add(head, "th", { scope: "col" }, c);
     for (const f of problems) {
       const tr = add(body, "tr", { class: f.severity, tabindex: 0 });
-      for (const c of [f.severity, ...(manyHosts ? [f.host] : []), problemPlace(f), problemTime(f), f.message]) add(tr, "td", {}, c);
+      for (const c of [f.severity, ...(manyHosts ? [f.host] : []), problemPlace(f), problemTime(f), problemText(f)]) add(tr, "td", {}, c);
       const open = openable(`problem ${f.host} ${problemPlace(f)} ${f.message}`, () => selectProblem(f, tr));
       tr.addEventListener("click", open);
       tr.addEventListener("keydown", ev => { if (ev.key === "Enter") open(); });

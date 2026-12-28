@@ -3,7 +3,8 @@
 
 Each check is a function in CHECKS that gets the Input and returns the findings. There must not be
 any if everything works. If it cannot be run it raises Skipped with the reason. Only the registers
-and the control packets are used because messages of the driver can change any time.
+and the control packets are used because messages of the driver can change any time. What the kernel
+itself reports when something is badly wrong is always the same, kernel_findings() looks for that.
 """
 
 import json
@@ -26,6 +27,17 @@ ANSWER_TIME = 2.5
 # Lane initialization normally takes a lot less than this.
 TRAINING_TIME = 0.5
 STATE_TRAINING = 1
+
+# First lines of what the kernel reports. There can be something before these, like the name of the
+# part that found it.
+CRASHES = re.compile(
+    r"\bBUG: |kernel BUG at |Kernel panic|\bOops: |Internal error: |general protection fault"
+    r"|Unable to handle kernel |INFO: task .* blocked for more than |rcu: INFO: .*detected .*stall")
+WARNINGS = re.compile(r"^(WARNING: |UBSAN: )")
+# These tell where it was running, and that is different each time.
+RUNNING = re.compile(r",? CPU#\d+: .*$|\bCPU: \d+ PID: \d+ (at )?")
+# Many lines are printed about the same crash.
+SAME_CRASH = 1
 
 
 class Skipped(Exception):
@@ -354,6 +366,42 @@ CHECKS = {
     "Operations that do not complete": check_operations,
     "Routers that are lost in sleep": check_sleep,
 }
+
+
+def is_crash(text):
+    """Does the kernel report with this that something is badly wrong."""
+    return bool(WARNINGS.search(text) or CRASHES.search(text))
+
+
+def kernel_findings(name, messages):
+    """Returns crashes and warnings in the kernel log, the same ones only once."""
+    found = {}
+    crashed = None
+    for m in messages:
+        text = m["text"].strip()
+        is_error = CRASHES.search(text) is not None
+        if not is_error and not WARNINGS.search(text):
+            continue
+        if is_error:
+            is_same = crashed is not None and 0 <= m["timestamp"] - crashed < SAME_CRASH
+            crashed = m["timestamp"]
+            if is_same:
+                continue
+        # Addresses are different each time too.
+        text = RUNNING.sub("", text)
+        key = re.sub(r"\b(0x)?[0-9a-f]{8,}\b", "", text)
+        if key not in found:
+            found[key] = {**finding("error" if is_error else "warning", text, None, None,
+                                    timestamp=m["timestamp"]),
+                          "host": name, "node": None, "time": m["time"], "count": 0}
+        found[key]["count"] += 1
+    return list(found.values())
+
+
+def add_kernel(result, messages):
+    """Returns the result with what is found from the kernel log."""
+    # These are first because nothing else can be trusted after a crash.
+    return {**result, "findings": kernel_findings(result["host"], messages) + result["findings"]}
 
 
 def lost_entries(state):

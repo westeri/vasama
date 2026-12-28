@@ -40,7 +40,8 @@ def view(args):
         ({"host": name, **{k: m[k] for k in ("time", "timestamp", "level", "text")}}
          for name, state in states.items() for m in kernellog.from_state(state)),
         key=lambda m: m["time"])
-    combined["checks"] = [checks.from_state(name, state) for name, state in states.items()]
+    combined["checks"] = [checks.add_kernel(checks.from_state(name, state), kernellog.from_state(state))
+                          for name, state in states.items()]
     if not args.json:
         combined["registers"] = [r for name, state in states.items()
                                  for r in registers.from_state(name, state)]

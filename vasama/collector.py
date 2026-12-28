@@ -282,7 +282,11 @@ class Collector:
             self.update_problems(name)
 
     def find_problems(self, name, when):
-        """Checks how the host was at the given time. Needs the checking lock.
+        """Checks how the host was at the given time. Needs the checking lock."""
+        return checks.add_kernel(self.check_state(name, when), self.database.warnings(name, when))
+
+    def check_state(self, name, when):
+        """Checks the state that was saved at the given time. Needs the checking lock.
 
         The state has the trace only if it was asked for. Use the last one there is, but only if it
         is from the same boot.
@@ -635,7 +639,17 @@ class Collector:
             if agent not in self.agents:
                 raise ValueError("not approved any more")
             name = self.agents[agent]["name"]
-        return self.database.add_log(name, data["boot"], data["messages"])
+        needed = self.database.add_log(name, data["boot"], data["messages"])
+        if any(checks.is_crash(m["text"]) for m in data["messages"]):
+            self.update_problems(name)
+        return needed
+
+    def crashes(self, after=None):
+        """Returns what the kernels have reported after the given ID, and ID of the last message."""
+        last = self.database.last_message()
+        found = {} if after is None else self.database.warnings_after(after)
+        return {"last": last, "findings": [
+            f for name, messages in sorted(found.items()) for f in checks.kernel_findings(name, messages)]}
 
     def sequence(self):
         return f"{self.instance}-{self.version}"
@@ -954,6 +968,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(http.HTTPStatus.OK, json.dumps({"messages": messages, "last": last}).encode(),
                    "application/json")
 
+    def find_crashes(self, query):
+        after = query.get("after", [None])[0]
+        if after is not None and not re.fullmatch("[0-9]{1,18}", after):
+            self.reply(http.HTTPStatus.BAD_REQUEST, b"invalid ID")
+            return
+        found = self.server.collector.crashes(None if after is None else int(after))
+        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+
     def show_lab(self, query, convert, content_type):
         """Shows how it is now, or how it was if there is time."""
         when = urllib.parse.parse_qs(query).get("time", [None])[0]
@@ -989,6 +1011,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.OK if changed else http.HTTPStatus.NO_CONTENT)
         elif url.path == "/api/log":
             self.find_log(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/crashes":
+            self.find_crashes(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/registers":
             self.find_reads(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/state":

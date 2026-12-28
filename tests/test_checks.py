@@ -303,6 +303,49 @@ class Trace(unittest.TestCase):
 
 
 @unittest.skipUnless(hasattr(tbtools.State, "port_operations"), "tbtools is too old")
+def messages(*lines):
+    return [{"time": 1000 + t, "timestamp": t, "level": 4, "text": text} for t, text in lines]
+
+
+class Kernel(unittest.TestCase):
+    def find(self, *lines):
+        return [(f["severity"], f["timestamp"], f["count"], f["message"])
+                for f in checks.kernel_findings("host", messages(*lines))]
+
+    def test_warnings(self):
+        where = "drivers/foo/bar.c:12 at foo_bar+0x7c/0xb0 [foo]"
+        self.assertEqual(self.find(
+            (1, "------------[ cut here ]------------"),
+            (1, f"WARNING: {where}, CPU#3: kworker/u16:4/705"),
+            (2, f"WARNING: {where}, CPU#0: python3/813"),
+            (3, "WARNING: drivers/foo/bar.c:15 at foo_bar+0x8c/0xb0 [foo], CPU#0: python3/813"),
+            (4, "WARNING: CPU: 1 PID: 12 at kernel/foo.c:1 foo+0x1/0x2"),
+            (5, "WARNING: possible circular locking dependency detected"),
+            (6, "foo 0-1: failed to read, DEBUG: 1"),
+        ), [
+            ("warning", 1, 2, f"WARNING: {where}"),
+            ("warning", 3, 1, "WARNING: drivers/foo/bar.c:15 at foo_bar+0x8c/0xb0 [foo]"),
+            ("warning", 4, 1, "WARNING: kernel/foo.c:1 foo+0x1/0x2"),
+            ("warning", 5, 1, "WARNING: possible circular locking dependency detected"),
+        ])
+
+    def test_crashes(self):
+        # Only the first line of each crash.
+        self.assertEqual(self.find(
+            (1, "BUG: kernel NULL pointer dereference, address: 0000000000000010"),
+            (1.1, "Oops: Oops: 0000 [#1] SMP"),
+            (1.2, "Kernel panic - not syncing: Fatal exception"),
+            (200, "INFO: task foo:12 blocked for more than 120 seconds."),
+            (300, "watchdog: BUG: soft lockup - CPU#1 stuck for 26s! [foo:12]"),
+            (400, "rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:"),
+        ), [
+            ("error", 1, 1, "BUG: kernel NULL pointer dereference, address: 0000000000000010"),
+            ("error", 200, 1, "INFO: task foo:12 blocked for more than 120 seconds."),
+            ("error", 300, 1, "watchdog: BUG: soft lockup - CPU#1 stuck for 26s! [foo:12]"),
+            ("error", 400, 1, "rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:"),
+        ])
+
+
 class Live(test_network.Network):
     """The collector checks what it has saved."""
 
@@ -416,6 +459,42 @@ class Live(test_network.Network):
         found = self.checks()
         self.assertEqual(found["findings"], [])
         self.assertEqual(found["skipped"][0]["check"], "Everything")
+
+    def test_kernel(self):
+        def send(boot, seq, text, level=4):
+            now = time.time()
+            body = {"boot": boot, "now": now, "messages": [
+                {"seq": seq, "time": now, "timestamp": 100 + seq, "level": level, "text": text}]}
+            self.assertEqual(self.client.request("/agent/log", json.dumps(body).encode())[0], 200)
+
+        def crashes(query=""):
+            return json.loads(self.get(f"/api/crashes{query}")[1])
+
+        self.send(self.client, test_network.host())
+        send("a", 0, "thunderbolt 0-1: new device found", 6)
+        self.assertEqual(self.checks()["findings"], [])
+        before = crashes()
+        self.assertEqual(before["findings"], [])
+        send("a", 1, "something failed")
+        self.assertFalse(self.is_changed())
+        for i in (2, 3):
+            send("a", i, f"WARNING: foo.c:1 at foo+0x1/0x2, CPU#{i}: foo/{i}")
+            self.assertTrue(self.is_changed())
+            # This works without the state too.
+            (found,) = self.checks()["findings"]
+            self.assertEqual((found["count"], found["node"], found["severity"]), (i - 1, None, "warning"))
+        found = crashes(f"?after={before['last']}")
+        self.assertEqual([(f["host"], f["count"]) for f in found["findings"]], [("lab2", 2)])
+        self.assertEqual(crashes(f"?after={found['last']}")["findings"], [])
+        self.assertEqual(self.get("/api/crashes?after=x")[0], 400)
+        # These were before the boot.
+        when = time.time()
+        time.sleep(0.2)
+        body = {"boot": "b", "now": time.time(), "messages": [
+            {"seq": 0, "time": time.time(), "timestamp": 0, "level": 6, "text": "hello"}]}
+        self.client.request("/agent/log", json.dumps(body).encode())
+        self.assertEqual(self.checks()["findings"], [])
+        self.assertEqual(len(self.checks(when)["findings"]), 1)
 
 
 # These are run already.
