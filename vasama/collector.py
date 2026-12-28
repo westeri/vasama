@@ -134,6 +134,8 @@ class Collector:
         self.readable = set()  # Agents that can read registers
         self.changeable = set()  # Agents that allow changes
         self.writable = set()  # Agents that allow writing registers
+        self.started = time.monotonic()
+        self.awaited = []  # Hosts that have not sent anything after the start
         self.requests = {}
         self.checking = threading.Lock()
         self.checked = {}  # What was found from each state and trace
@@ -170,6 +172,11 @@ class Collector:
             self.online = online
             self.version += 1
 
+        awaited = self.find_awaited(now)
+        if awaited != self.awaited:
+            self.awaited = awaited
+            self.version += 1
+
         # They do not wait when they are doing one.
         waiting = {i for i, t in self.polled.items()
                    if online.get(i) and (now - t < POLL_TIMEOUT or i in self.requests)}
@@ -187,6 +194,13 @@ class Collector:
         if pending.keys() != self.pending.keys():
             self.pending = pending
             self.store.write(self.store.pending, pending)
+
+    def find_awaited(self, now):
+        """Returns names of the hosts that should connect soon because they were online before."""
+        if time.monotonic() - self.started >= OFFLINE:
+            return []
+        return sorted(a["name"] for i, a in self.agents.items()
+                      if i not in self.hosts and self.database.offline_since(a["name"], now) is None)
 
     def is_approved(self, agent, name, address):
         with self.changed:
@@ -649,10 +663,11 @@ class Collector:
                 for i, online in self.online.items()
             ]
             sequence = self.sequence()
+            awaited = self.awaited
             events = self.database.events(SHOWN_EVENTS)
         hosts.sort(key=lambda h: h["name"])
         return {**lab.combine(hosts), "checks": self.current_problems([h["name"] for h in hosts]),
-                "sequence": sequence, "history": events,
+                "sequence": sequence, "history": events, "awaited": awaited,
                 "saved_since": self.database.first_topology()}
 
     def past_lab(self, when):

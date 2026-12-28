@@ -60,6 +60,11 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 16px; al
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
 .map { overflow-x: auto; padding: 0; }
 .map > svg { display: block; }
+.awaited { position: sticky; left: 0; padding: 12px 16px; color: var(--ink-2); }
+.awaited svg { display: block; width: 240px; height: 4px; margin-top: 8px; }
+.awaited.alone { padding: 56px 16px; text-align: center; }
+.awaited.alone svg { margin: 14px auto; }
+.awaited b { display: block; color: var(--ink); font-size: 15px; }
 .stack { display: grid; gap: 16px; }
 svg text { fill: var(--ink); font: 12px system-ui, sans-serif; }
 svg text.name { font-weight: 600; font-size: 13px; }
@@ -477,6 +482,8 @@ const hosts = [...lab.hosts].sort((a, b) => a.name < b.name ? -1 : 1);
 
 const live = lab.sequence !== undefined;
 const past = typeof lab.past === "number" ? lab.past : null;  // This is how it was then
+// The collector was just started and these have not connected to it yet.
+const awaited = lab.awaited || [], starting = awaited.length > 0 && !hosts.length;
 
 // What was on the page before it was loaded again. The devices that are gone keep their place as long
 // as they are shown, so that nothing else moves.
@@ -2245,10 +2252,10 @@ table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
   const mbps = d.allocated !== undefined ? `${d.allocated} Mb/s`
     : d.allocated_up !== undefined ? `↑ ${d.allocated_up} ↓ ${d.allocated_down} Mb/s` : "–";
   return { what: t, kind: t.kind_, cells: [t.kind, t.host.name, t.src, t.dst, mbps], run: openable(`tunnel ${t.host.name} ${t.kind} ${t.src} ${t.dst}`, () => selectTunnel(t)) };
-}), "No tunnels");
+}), starting ? "Waiting for the hosts" : "No tunnels");
 table("links", ["Link", "Host", "Speed", "Mode"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link)], run: e.open,
-})), "Nothing is connected");
+})), starting ? "Waiting for the hosts" : "Nothing is connected");
 
 // What the checks found from the last saved state and trace of each host.
 const manyHosts = (lab.checks || []).length > 1;
@@ -2429,9 +2436,22 @@ for (const kind of [...KINDS, OTHER].filter(k => tunnels.some(t => t.kind_ === k
   }));
 }
 
+function drawAwaited() {
+  const box = document.createElement("div");
+  box.className = hosts.length ? "awaited" : "awaited alone";
+  box.setAttribute("role", "status");
+  $("map").prepend(box);
+  if (!hosts.length) svg.style.display = "none";
+  if (!awaited.length) { box.textContent = "No hosts are connected"; return; }
+  if (starting) add(box, "b", {}, "Waiting for the hosts");
+  add(box, "span", {}, starting ? `${awaited.join(", ")} should connect within a minute` : `Waiting for ${awaited.join(", ")}`);
+  add(add(box, "svg", { viewBox: "0 0 240 4", "aria-hidden": "true" }), "line", { class: "reading", pathLength: 100, x1: 2, x2: 238, y1: 2, y2: 2 });
+}
+if (live && past === null && (awaited.length || !hosts.length)) drawAwaited();
+
 const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 const all = lab.hosts.flatMap(h => h.nodes);
-$("summary").textContent = [count(lab.hosts.length, "host"),
+$("summary").textContent = starting ? `Waiting for ${count(awaited.length, "host")}` : [count(lab.hosts.length, "host"),
   count(all.filter(n => n.kind === "router" && n.route !== 0).length, "device router"),
   count(tunnels.length, "tunnel")].join(" · ");
 function intro() {

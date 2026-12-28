@@ -311,6 +311,30 @@ class Network(unittest.TestCase):
         (h,) = json.loads(self.get("/api/lab")[1])["hosts"]
         self.assertFalse(h["online"])
 
+    def test_awaited(self):
+        def lab():
+            found = json.loads(self.get("/api/lab")[1])
+            return found["awaited"], found["sequence"]
+        other = agent.read_key(self.directory / "other.key")
+        for key, name in ((self.key, "lab2"), (other, "lab1")):
+            self.connect(key).post("/agent/ping")
+            self.approve(key, name)
+        self.assertEqual(lab()[0], ["lab1", "lab2"])
+        self.send(self.client, host())
+        awaited, sequence = lab()
+        self.assertEqual(awaited, ["lab1"])
+        # It does not come, and the page is told about that.
+        self.server.collector.started -= collector.OFFLINE
+        awaited, after = lab()
+        self.assertEqual(awaited, [])
+        self.assertNotEqual(after, sequence)
+
+    def test_awaited_offline(self):
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        self.server.collector.database.add_events(time.time() - 1, "lab2", [("removed", "Agent", "offline")])
+        self.assertEqual(json.loads(self.get("/api/lab")[1])["awaited"], [])
+
     def test_history(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
