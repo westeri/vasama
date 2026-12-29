@@ -628,7 +628,7 @@ for (const host of hosts) {
   };
   // Show the ones whose parent is missing too.
   shown.filter(n => !shown.some(p => p.id === n.parent)).forEach(n => place(n, 0));
-  const right = shown.some(n => index.get(key(n.id))?.x === 16 + PAD + columns[depth] &&
+  const right = shown.some(n => (n.ghost || index.get(key(n.id)))?.x === 16 + PAD + columns[depth] &&
                                 (n.retimers || []).some(r => !isUpstream({ host, node: n }, r))) ? SIDE : 0;
   host.box = { x: 16, y: top, w: PAD * 2 + columns[depth] + W + right, h: HEAD + (row ? row * ROW - (ROW - H) : 16) + PAD };
   host.empty = !row;
@@ -2491,15 +2491,20 @@ function showChanges() {
   const complete = Object.fromEntries(hosts.map(h => [h.name, h.complete]));
   const item = (key, what, names, is, shape) => { items[key] = { names, is: JSON.stringify(is), shape, what }; };
   for (const [key, { node: n, host }] of index) {
-    item(key, key, [host.name], [n.uuid, n.authorized], { id: n.id, parent: n.parent, parent_adapter: n.parent_adapter, name: clip(title(n), 20) });
+    item(key, key, [host.name], [n.uuid, n.authorized], { id: n.id, parent: n.parent, parent_adapter: n.parent_adapter, name: clip(title(n), 20),
+      // The columns depend on these.
+      link: n.link, ports: n.ports.map(({ adapter, upstream }) => ({ adapter, upstream })),
+      retimers: n.retimers.map(({ adapter, index }) => ({ adapter, index })) });
     for (const a of n.adapters.filter(a => isDp(a) && knowsPlug(a))) item(`${key}:${a.adapter}`, a, [host.name], a.plugged);
   }
   for (const e of edges) {
     // Relative to both ends because they can move.
-    const { from, to, x1, x2, mid, mid2 = mid } = e, dy1 = e.y1 - index.get(from).y, dy2 = e.y2 - index.get(to).y;
+    const { from, to } = e, a = index.get(from), b = index.get(to);
+    const dx1 = e.x1 - a.x, dy1 = e.y1 - a.y, dx2 = e.x2 - b.x, dy2 = e.y2 - b.y;
+    const turn1 = e.mid - a.x, turn2 = (e.mid2 ?? e.mid) - b.x;
     const gap = e.other ? e.gap - bottom(e.host) : null;
     item(`${e.from}:${e.node.parent_adapter} ${e.to}`, e, [e.host.name, index.get(e.to).host.name], speed(e.node.link),
-         { from, to, x1, x2, mid, mid2, dy1, dy2, gap });
+         { from, to, dx1, dy1, dx2, dy2, turn1, turn2, gap });
   }
   const tunnelKey = t => `${t.host.name} ${t.kind} ${t.src} ${t.dst}`;
   // These are not known before everything has been read.
@@ -2547,9 +2552,9 @@ function showChanges() {
       add(g, "rect", { x, y, width: W, height: H, rx: 6 });
       add(g, "text", { class: "name", x: x + 12, y: y + 22 }, shape.name);
     } else {
-      const y1 = at(shape.from).y + shape.dy1, y2 = at(shape.to).y + shape.dy2;
-      const gap = shape.gap === null ? "" : `V${bottom(hosts.find(h => h.name === host)) + shape.gap}H${shape.mid2}`;
-      add(g, "path", { d: `M${shape.x1} ${y1}H${shape.mid}${gap}V${y2}H${shape.x2}` });
+      const a = at(shape.from), b = at(shape.to);
+      const gap = shape.gap === null ? "" : `V${bottom(hosts.find(h => h.name === host)) + shape.gap}H${b.x + shape.turn2}`;
+      add(g, "path", { d: `M${a.x + shape.dx1} ${a.y + shape.dy1}H${a.x + shape.turn1}${gap}V${b.y + shape.dy2}H${b.x + shape.dx2}` });
     }
     // Something else can be in the same place now.
     svg.insertBefore(g, svg.querySelector(".edge, .node"));
