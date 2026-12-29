@@ -140,7 +140,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .adapters td:first-child { text-align: right; color: var(--ink-2); }
 .adapters .dot::before { content: "●"; margin-right: 5px; }
 .adapters .active, .adapters .low, td .low, dd .low { color: var(--good); }
-td .low, dd .low { font-weight: 600; }
+dd .powered { color: var(--busy); }
+td .low, dd .low, dd .powered { font-weight: 600; }
 .adapters .dot.low::before { content: "◐"; }
 .adapters .training { color: var(--busy); }
 .adapters .disabled, .adapters .none { color: var(--off); }
@@ -226,8 +227,8 @@ button.main:hover:not(:disabled) { background: var(--focus); filter: brightness(
 button.main.danger, button.main.danger:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); color: var(--surface); }
 dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .key { flex: none; }
-.asleep { fill: var(--focus); stroke: var(--focus); stroke-width: 1.3; stroke-linejoin: round; }
-.asleep.powered { fill: none; }
+.asleep { fill: var(--good); stroke: var(--good); stroke-width: 1.3; stroke-linejoin: round; }
+.asleep.powered { fill: none; stroke: var(--busy); }
 .node.suspended .box { fill: var(--page); }
 .hostbox { cursor: pointer; outline: none; }
 .hostbox.selected .group, .hostbox:focus-visible .group { stroke: var(--focus); stroke-width: 2; }
@@ -2290,21 +2291,31 @@ const powerOf = place => (power[place.host.name] || []).find(d => d.id === place
 const isAsleep = d => !!d && d.status === "suspended";
 // The driver has suspended it but the controller still has power.
 const isPowered = d => isAsleep(d) && !!d.controller && [d.controller.state, d.controller.acpi].some(s => s && s !== "D3cold");
-const controllerText = ({ controller: c }) => !c ? "" : `PCI ${c.state || "unknown"}, ACPI ${c.acpi || "unknown"}`
-  + (!c.source || c.source === c.id ? "" : ` (${c.source})`);
-const statusText = d => !d.allowed ? `${d.status}, not allowed to suspend`
-  : d.status + (d.delay === null || d.delay < 0 ? "" : `, autosuspend after ${duration(d.delay / 1000)}`);
+// These return parts of the text, the ones with a class are [text, class].
+const deviceState = (d, state) => [state || "unknown", state === "D3cold" ? "low" : state && isAsleep(d) ? "powered" : ""];
+const controllerText = d => !d.controller ? [] : ["PCI ", deviceState(d, d.controller.state), ", ACPI ", deviceState(d, d.controller.acpi),
+  !d.controller.source || d.controller.source === d.controller.id ? "" : ` (${d.controller.source})`];
+const statusText = d => [[d.status, isAsleep(d) ? "low" : ""], !d.allowed ? ", not allowed to suspend"
+  : d.delay === null || d.delay < 0 ? "" : `, autosuspend after ${duration(d.delay / 1000)}`];
 function totalText(d) {
   const total = d.active + d.suspended;
-  return total ? `${Math.round(100 * d.suspended / total)}% of ${duration(total / 1000)}` : "";
+  return total ? [`${Math.round(100 * d.suspended / total)}% of ${duration(total / 1000)}`] : [];
 }
 // The value in the details, null if it is not known.
 function powerValue(place, text) {
   const d = powerOf(place);
   if (!d || !["active", "suspended", "suspending", "resuming"].includes(d.status)) return null;
   const value = document.createElement("span");
-  value.textContent = text(d);
-  value.powerUpdate = () => { const now = powerOf(place); if (now) value.textContent = text(now); };
+  value.powerUpdate = () => {
+    const now = powerOf(place);
+    if (!now) return;
+    value.replaceChildren();
+    for (const part of text(now)) {
+      if (typeof part === "string") value.append(part);
+      else add(value, "span", part[1] ? { class: part[1] } : {}, part[0]);
+    }
+  };
+  value.powerUpdate();
   value.className = "power";
   return value;
 }
