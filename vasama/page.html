@@ -1026,7 +1026,7 @@ function showAdapters(box, adapters) {
 // Changes are possible only if the agent of the host allows them.
 let busy = false;  // The page is not updated when this is set
 function resetAction(host, n, adapter) {
-  if (!host.changeable || !n || !n.uuid || !n.usb4_version) return [];
+  if (!host.changeable || !n || !n.uuid || !n.usb4_version || n.firmware_cm) return [];
   return [{
     title: `Reset ${host.name} ${n.id} port ${adapter}`, ok: "Reset", danger: true, host: host.name,
     device: `${host.name} ${n.id}`, where: `${host.name} ${n.id} port ${adapter}`,
@@ -1089,7 +1089,7 @@ function showPools(box, found) {
 }
 function laneActions(host, n, adapter) {
   const p = n && n.ports.find(p => p.adapter === adapter);
-  if (!host.changeable || !n || !n.uuid || !n.usb4_version || !p || p.upstream || !p.speeds || !p.speeds.length ||
+  if (!host.changeable || !n || !n.uuid || !n.usb4_version || n.firmware_cm || !p || p.upstream || !p.speeds || !p.speeds.length ||
       typeof p.lanes !== "number") return [];
   const what = `${host.name} ${n.id} port ${adapter}`;
   const common = { danger: true, host: host.name, device: `${host.name} ${n.id}`, where: what };
@@ -1120,7 +1120,8 @@ function marginAction(host, n, adapter, retimer = null) {
   const what = `${host.name} ${n.id} port ${adapter}${retimer ? ` retimer ${retimer}` : ""}`;
   // The link can be trained again only from the end that is closer to the host.
   const p = n.ports.find(p => p.adapter === adapter);
-  const speed = n.usb4_version && p && !p.upstream && p.speeds && p.speeds.length ? p.target_speed || Math.max(...p.speeds) : null;
+  if (p && p.margining === false) return [];
+  const speed = n.usb4_version && !n.firmware_cm && p && !p.upstream && p.speeds && p.speeds.length ? p.target_speed || Math.max(...p.speeds) : null;
   return [{
     title: `Receiver margining of ${what}`, ok: "Run", button: "Margin", host: host.name, margining: true,
     device: `${host.name} ${n.id}`, where: what,
@@ -1136,6 +1137,7 @@ function marginAction(host, n, adapter, retimer = null) {
 function authorizeAction(host, n) {
   if (!host.changeable || !n.uuid || n.kind !== "router" || n.route === 0 || n.authorized === null) return [];
   const authorized = !n.authorized;
+  if (!authorized && n.firmware_cm) return [];
   return [{
     title: `${authorized ? "Authorize" : "De-authorize"} PCIe of ${host.name} ${n.id}`, ok: authorized ? "Authorize" : "De-authorize",
     danger: !authorized, host: host.name, device: `${host.name} ${n.id}`, where: `${host.name} ${n.id} PCIe`,
@@ -2283,6 +2285,7 @@ for (const [key, p] of index) {
   const open = openable(`router ${key}`, () => { select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
+      ["Managed by", n.route !== 0 || typeof n.firmware_cm !== "boolean" ? null : n.firmware_cm ? "firmware" : "driver"],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
       ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null],
       ...n.ports.filter(laneText).map(p => [`Port ${p.adapter}`, laneText(p)])],

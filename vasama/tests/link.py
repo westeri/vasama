@@ -40,7 +40,7 @@ class LinkTest(Run):
     @classmethod
     def check(cls, data, link):
         if not links.receivers(data, link):
-            raise Refused("changes are not allowed on the hosts of this link")
+            raise Refused("this link does not have margining, or changes are not allowed on the hosts")
 
     def __init__(self, collector, data, link, settings, who):
         super().__init__(collector, data, link, settings, who)

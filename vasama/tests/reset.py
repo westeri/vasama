@@ -30,7 +30,7 @@ class ResetTest(Run):
     @classmethod
     def check(cls, data, link):
         if not links.near_end(data, link):
-            raise Refused("changes are not allowed on the host of this link")
+            raise Refused("the port of this link cannot be reset, or changes are not allowed on the host")
 
     def __init__(self, collector, data, link, settings, who):
         super().__init__(collector, data, link, settings, who)

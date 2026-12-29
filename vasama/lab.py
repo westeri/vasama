@@ -17,13 +17,14 @@ LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": No
 # Speeds are generations of the link that the port supports, target is the highest one it tries to
 # use. Lanes is how many of them are enabled. These are not known for all routers.
 # CL states are the low power states of the link. The ones that are enabled are used when it is idle.
+# Margining tells if the kernel has it for the port, None if that is not known.
 # Paths is how many of them enter the router through the port, each needs credits.
 CREDITS = {"pools": [{"name": str, "used": int, "total": int}], "shared": int, "paths": int}
 CL_STATES = {"supported": [str], "enabled": [str]}
 PORT = {
     "adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT, "speeds": [int],
     "target_speed": OPTIONAL_INT, "lanes": OPTIONAL_INT, "credits": (CREDITS, type(None)),
-    "cl_states": (CL_STATES, type(None)),
+    "cl_states": (CL_STATES, type(None)), "margining": (bool, type(None)),
 }
 # Plugged tells if there is a monitor, it is only known for DP OUT.
 ADAPTER = {
@@ -38,7 +39,7 @@ NODE = {
     "vendor_id": int, "device_id": int, "vendor": OPTIONAL_STR, "name": OPTIONAL_STR,
     "generation": None, "usb4_version": None, "nvm_version": OPTIONAL_STR, "authorized": None,
     "link": (LINK, type(None)), "ports": [PORT], "adapters": [ADAPTER], "parent": OPTIONAL_STR,
-    "parent_adapter": OPTIONAL_INT, "retimers": [RETIMER],
+    "parent_adapter": OPTIONAL_INT, "retimers": [RETIMER], "firmware_cm": (bool, type(None)),
 }
 HOP = {"router": str, "in_adapter": int, "in_hop": int, "out_adapter": int, "out_hop": int}
 TUNNEL = {
@@ -87,7 +88,8 @@ REFRESH = {"operation": "refresh"}
 
 # What the earlier agents do not send.
 MISSING = {
-    "ports": {"speeds": [], "target_speed": None, "lanes": None, "credits": None, "cl_states": None},
+    "ports": {"speeds": [], "target_speed": None, "lanes": None, "credits": None, "cl_states": None,
+              "margining": None},
     "adapters": {"plugged": None},
 }
 
@@ -96,6 +98,8 @@ def add_missing(host):
     """Makes data from an earlier agent look like the current one. This does not check anything."""
     nodes = host.get("nodes") if isinstance(host, dict) else None
     for n in nodes if isinstance(nodes, list) else []:
+        if isinstance(n, dict):
+            n.setdefault("firmware_cm", None)
         for key, values in MISSING.items():
             found = n.get(key) if isinstance(n, dict) else None
             for data in found if isinstance(found, list) else []:

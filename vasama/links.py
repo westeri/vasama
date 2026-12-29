@@ -119,6 +119,8 @@ def receivers(data, link):
         node = find_node(host, e["node"])
         if not host["changeable"] or e["adapter"] is None or not node or not node["uuid"]:
             continue
+        if any(p["adapter"] == e["adapter"] and p["margining"] is False for p in node["ports"]):
+            continue
         indexes = sorted(r["index"] for r in node["retimers"]
                          if r["adapter"] == e["adapter"] and not at_other_end(data, link, side, r))
         own = [{"host": e["host"], "device": e["node"], "uuid": node["uuid"], "adapter": e["adapter"],
@@ -129,13 +131,17 @@ def receivers(data, link):
 
 
 def near_end(data, link):
-    """Returns host, router and port that is closer to the host, None if it cannot be changed."""
+    """Returns host, router and port that is closer to the host, None if it cannot be changed.
+
+    This needs a USB4 port. If the firmware manages the links it does not know about the changes.
+    """
     hosts = {h["name"]: h for h in data["hosts"]}
     for e in link["ends"]:
         host = hosts[e["host"]]
         node = find_node(host, e["node"])
         port = node and next((p for p in node["ports"] if p["adapter"] == e["adapter"]), None)
-        if host["changeable"] and port and node["uuid"] and not port["upstream"]:
+        if (host["changeable"] and port and node["uuid"] and node["usb4_version"]
+                and not node["firmware_cm"] and not port["upstream"]):
             return e["host"], node, port
     return None
 
@@ -143,7 +149,7 @@ def near_end(data, link):
 def training(data, link):
     """Returns host and command that trains the link again, None if it is not possible."""
     found = near_end(data, link)
-    if not found or not found[1]["usb4_version"] or not found[2]["speeds"]:
+    if not found or not found[2]["speeds"]:
         return None
     host, node, port = found
     return host, {"operation": "retrain", "device": node["id"], "uuid": node["uuid"],

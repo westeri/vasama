@@ -101,7 +101,8 @@ class Topology(unittest.TestCase):
             device("0-3", "device", 3, unique_id="4"),
         ))
         port = {"adapter": 1, "state": "CL0", "upstream": False, "route": 1, "speeds": [2, 3],
-                "target_speed": 3, "lanes": 2, "credits": None, "cl_states": None}
+                "target_speed": 3, "lanes": 2, "credits": None, "cl_states": None,
+                "margining": None}
         for n in previous["nodes"]:
             n["ports"] = [port]
         previous["tunnels"] = [
@@ -151,6 +152,22 @@ class Topology(unittest.TestCase):
         self.assertEqual([t["kind"] for t in host["tunnels"]], ["USB3 Gen X", "DMA", "DisplayPort"])
         self.assertEqual(host["nodes"][1]["adapters"][0]["state"], "Disabled")
         self.assertEqual(nodes[1]["adapters"][0]["state"], "Disabled")
+
+    def test_firmware_cm(self):
+        router = device("0-0", "device", 0, unique_id=HOST_UUID)
+        for security, deauthorization, expected in (
+            ("user", 1, False), ("user", 0, True), ("none", 0, True), ("secure", 0, True),
+            ("nopcie", 0, None), ("user", None, None),
+        ):
+            domain = types.SimpleNamespace(
+                kind="domain", domain=0, security_level=security,
+                deauthorization=None if deauthorization is None else bool(deauthorization))
+            nodes = [topology.node(d) for d in state(router).find_devices()]
+            topology.add_firmware(nodes, [domain])
+            self.assertEqual([n["firmware_cm"] for n in nodes], [expected], (security, deauthorization))
+        # The domain is not there.
+        (node,) = topology.host("a", state(router))["nodes"]
+        self.assertIsNone(node["firmware_cm"])
 
     def test_adapters(self):
         def adapter(number, kind, state, names=None, **values):
@@ -205,7 +222,14 @@ class Topology(unittest.TestCase):
         self.assertTrue(lab.matches(port, lab.PORT))
         self.assertEqual((port["speeds"], port["lanes"]), ([], None))
         self.assertIsNone(port["credits"], "earlier tbtools")
+        self.assertIsNone(port["margining"], "earlier tbtools")
         self.assertIsNone(port["cl_states"])
+
+        for value in (True, False, None):
+            found = router((0, 0))
+            found.adapter(1).has_margining = value
+            port, = topology.ports(found)
+            self.assertIs(port["margining"], value)
 
     def test_credits(self):
         def pool(name, used, total):

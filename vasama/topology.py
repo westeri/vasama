@@ -84,6 +84,8 @@ def ports(router):
             "route": adapter.downstream_route,
             **lanes(router, adapter),
             "credits": credits(adapter),
+            # Earlier versions of tbtools do not have this.
+            "margining": getattr(adapter, "has_margining", None),
         }
         for adapter in router.adapters
         if adapter.is_lane0
@@ -142,6 +144,25 @@ def adapters(router):
     return found
 
 
+def firmware_domains(devices):
+    """Returns the domains and if they are managed by the firmware, None if it is not known.
+
+    The driver can always de-authorize, and the firmware cannot. If PCIe is not allowed at all it
+    looks the same with both.
+    """
+    return {
+        d.domain: None if d.security_level in (None, "nopcie") or d.deauthorization is None
+        else not d.deauthorization
+        for d in devices if d.kind == "domain"
+    }
+
+
+def add_firmware(nodes, devices):
+    domains = firmware_domains(devices)
+    for n in nodes:
+        n["firmware_cm"] = domains.get(n["domain"])
+
+
 def node(device):
     data = {
         "id": device.kernel_name,
@@ -163,6 +184,7 @@ def node(device):
         "parent": None,
         "parent_adapter": parent_adapter(device),
         "retimers": [],
+        "firmware_cm": None,
     }
     if device.parent_route is not None:
         data["parent"] = f"{device.domain}-{device.parent_route:x}"
@@ -261,6 +283,7 @@ def host(name, state):
                 # The rest does not need the registers.
                 errors.append(f"{device.kernel_name}: {err}")
     add_retimers(nodes, devices)
+    add_firmware(nodes, devices)
     try:
         tunnels = [tunnel(t, nodes) for t in state.find_tunnels()]
     except OSError as err:
@@ -366,6 +389,7 @@ def quick_host(devices, previous):
     """
     nodes = [node(d) for d in devices if d.is_router or d.is_xdomain]
     add_retimers(nodes, devices)
+    add_firmware(nodes, devices)
 
     known = {(n["id"], n["uuid"]): n for n in previous["nodes"]}
     for n in nodes:

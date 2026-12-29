@@ -888,6 +888,19 @@ class Runs(unittest.TestCase):
         self.assertRegex(row, r"^1   \d{4}-\d\d-\d\d \d\d:\d\d  passed  Test link lab1 .*  lowest 50 mV$")
         self.assertEqual(header.index("TEST"), row.index("Test link"))
 
+    def test_not_available(self):
+        def available(ports=None, **values):
+            router = node("0-0", HOST_UUID, ports=[port(1, **(ports or {}))], **values)
+            self.send("a", {**host(HOST_UUID), "nodes": [router, device("0-1", "x")]})
+            return self.collector.lab()["available"]["lab1 0-0 1"]
+        self.connect()
+        self.assertEqual(available(), ["link", "reset"])
+        self.assertEqual(available({"margining": True}, firmware_cm=False), ["link", "reset"])
+        self.assertEqual(available({"margining": False}), ["reset"])
+        # The firmware does not know if these are changed.
+        self.assertEqual(available({"margining": False}, firmware_cm=True), [])
+        self.assertEqual(available({"margining": False}, usb4_version=None), [])
+
     def test_available(self):
         self.connect()
         found = self.collector.lab()["available"]
