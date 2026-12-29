@@ -64,6 +64,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 16px; al
 .awaited svg { display: block; width: 240px; height: 4px; margin-top: 8px; }
 .awaited.alone { padding: 56px 16px; text-align: center; }
 .awaited.alone svg { margin: 14px auto; }
+.awaited code { user-select: all; color: var(--ink); }
 .awaited b { display: block; color: var(--ink); font-size: 15px; }
 .stack { display: grid; gap: 16px; }
 svg text { fill: var(--ink); font: 12px system-ui, sans-serif; }
@@ -2108,8 +2109,8 @@ for (const h of hosts) {
   interactive(group, `Host ${h.name}`, () => [h.name, `kernel ${h.kernel}`], openable(`host ${h.name}`, () => selectHost(h.name)));
   const box = add(group, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
   add(group, "text", { class: "host", x: h.box.x + PAD, y: h.box.y + 27 }, h.name);
-  const offset = PAD + 12 + h.name.length * 9;
   if (h.empty) add(group, "text", { class: "minor", x: h.box.x + PAD, y: h.box.y + HEAD + 8 }, "No host controller");
+  const offset = PAD + 12 + h.name.length * 9;
   const problems = h.errors.length ? ` · ⚠ could not read everything (${h.errors.length})` : "";
   const offline = h.online === false
     ? ` · ⚠ offline since ${marginTime(h.last_seen)}` : "";
@@ -2725,6 +2726,16 @@ function drawAwaited() {
   add(add(box, "svg", { viewBox: "0 0 240 4", "aria-hidden": "true" }), "line", { class: "reading", pathLength: 100, x1: 2, x2: 238, y1: 2, y2: 2 });
 }
 if (live && past === null && (awaited.length || !hosts.length)) drawAwaited();
+// These are not approved here because the ID needs to be compared with the one that the agent shows.
+for (const p of live && past === null && lab.pending || []) {
+  const box = document.createElement("div");
+  box.className = "awaited";
+  box.setAttribute("role", "status");
+  $("map").prepend(box);
+  add(box, "b", {}, `${p.host} is waiting to be approved`);
+  add(box, "span", {}, `Agent ${p.id} from ${p.address}. If the ID is right, run `);
+  add(box, "code", {}, `python3 -m vasama collector approve ${p.id} NAME`);
+}
 
 const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 const all = lab.hosts.flatMap(h => h.nodes);

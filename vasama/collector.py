@@ -220,6 +220,7 @@ class Collector:
         if pending.keys() != self.pending.keys():
             self.pending = pending
             self.store.write(self.store.pending, pending)
+            self.version += 1
 
     def find_awaited(self, now):
         """Returns names of the hosts that should connect soon because they were online before."""
@@ -241,6 +242,8 @@ class Collector:
                 }
                 if new:
                     self.store.write(self.store.pending, self.pending)
+                    self.version += 1
+                    self.changed.notify_all()
             return False
 
     def has_state(self, agent):
@@ -979,6 +982,8 @@ class Collector:
             hosts = self.current_hosts()
             sequence = self.sequence()
             awaited = self.awaited
+            pending = [{"id": i[:16], "host": p["host"], "address": p["address"]}
+                       for i, p in self.pending.items()]
             running = {r.number: {"id": r.number, "title": r.title, "hosts": r.hosts}
                        for r in self.running.values()}
             events = self.database.events(SHOWN_EVENTS)
@@ -986,6 +991,7 @@ class Collector:
             combined["switches"] = self.current_switches(combined)
         return {**combined, "checks": self.current_problems([h["name"] for h in hosts]),
                 "sequence": sequence, "history": events, "awaited": awaited,
+                "pending": pending,
                 "running": list(running.values()), "tests": [t.describe() for t in tests.TESTS.values()],
                 "available": tests.available(combined),
                 "saved_since": self.database.first_topology()}

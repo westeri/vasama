@@ -111,6 +111,22 @@ class Network(unittest.TestCase):
         self.assertEqual(self.client.post("/agent/ping"), 403)
         self.assertEqual(self.names(), [])
 
+    def test_pending(self):
+        def lab():
+            found = json.loads(self.get("/api/lab")[1])
+            return found["pending"], found["sequence"]
+        pending, before = lab()
+        self.assertEqual(pending, [])
+        self.client.post("/agent/ping")
+        (pending,), sequence = lab()
+        self.assertEqual((pending["id"], pending["address"]),
+                         (agent.agent_id(self.key)[:16], "127.0.0.1"))
+        self.assertNotEqual(sequence, before)
+        self.approve(self.key, "lab2")
+        pending, after = lab()
+        self.assertEqual(pending, [])
+        self.assertNotEqual(after, sequence)
+
     def test_no_driver(self):
         output = io.BytesIO()
         reader = agent.Reader(output, "")
