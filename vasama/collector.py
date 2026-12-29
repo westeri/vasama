@@ -144,6 +144,7 @@ class Collector:
         self.writable = set()  # Agents that allow writing registers
         self.started = time.monotonic()
         self.awaited = []  # Hosts that have not sent anything after the start
+        self.waited = False  # They had enough time for that
         self.requests = {}
         self.running = {}  # Name of the host: test that uses it
         self.switches = {}
@@ -199,6 +200,12 @@ class Collector:
 
         self.check_switches()
         awaited = self.find_awaited(now)
+        if not self.waited and time.monotonic() - self.started >= OFFLINE:
+            self.waited = True
+            # They went away when the collector was not running. Do not wait for them the next time.
+            for name in awaited:
+                self.database.add_events(now, name, [("removed", "Agent", "offline")])
+            awaited = []
         if awaited != self.awaited:
             self.awaited = awaited
             self.version += 1
@@ -224,7 +231,7 @@ class Collector:
 
     def find_awaited(self, now):
         """Returns names of the hosts that should connect soon because they were online before."""
-        if time.monotonic() - self.started >= OFFLINE:
+        if self.waited:
             return []
         return sorted(a["name"] for i, a in self.agents.items()
                       if i not in self.hosts and self.database.offline_since(a["name"], now) is None)

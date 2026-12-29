@@ -362,6 +362,19 @@ class Network(unittest.TestCase):
         awaited, after = lab()
         self.assertEqual(awaited, [])
         self.assertNotEqual(after, sequence)
+        # It is not waited for the next time, and only the first one is saved.
+        lab()
+        database = self.server.collector.database
+        self.assertIsNotNone(database.offline_since("lab1", time.time()))
+        self.assertIsNone(database.offline_since("lab2", time.time()))
+        def events():
+            return [(e["action"], e["details"]) for e in database.events(100)
+                    if (e["host"], e["what"]) == ("lab1", "Agent")]
+        self.assertEqual(events(), [("removed", "offline")])
+        # It can still come back.
+        self.send(self.connect(other), host())
+        lab()
+        self.assertEqual(sorted(events()), [("added", "online"), ("removed", "offline")])
 
     def test_awaited_offline(self):
         self.client.post("/agent/ping")
