@@ -252,7 +252,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .log .when { color: var(--ink-2); }
 .log .warning { color: var(--busy); }
 .log .error { color: var(--bad); }
-#reg-tools { flex-wrap: wrap; align-items: center; }
+.log-tools[id] { flex-wrap: wrap; align-items: center; justify-content: flex-end; }
 #reg-place { margin-right: auto; font-weight: 600; }
 .regs table { font: 13px/1.5 ui-monospace, monospace; color: var(--text); }
 .regs th, .regs td { padding: 2px 20px 2px 0; border-bottom: 0; }
@@ -275,7 +275,8 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .regs [data-write]:hover { color: var(--focus); text-decoration-color: var(--focus); }
 .regs .status { padding: 6px 0; color: var(--ink-2); }
 .adapters tr[tabindex]:hover td:nth-child(2) { color: var(--focus); }
-#trace-tools { flex-wrap: wrap; align-items: center; }
+/* The others must not move when these are shown. */
+:is(#log-latest, #trace-latest)[hidden] { display: block; visibility: hidden; }
 #trace-info { margin-right: auto; color: var(--ink-2); }
 .trace table { font: 12px/1.5 ui-monospace, monospace; color: var(--text); }
 .trace th, .trace td { padding: 2px 14px 2px 0; border-bottom: 0; white-space: nowrap; }
@@ -315,7 +316,6 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .history td:last-child { text-align: right; padding: 2px 4px; }
 .history td button { padding: 1px 8px; }
 .history .now td { background: var(--hover); box-shadow: inset 0 1px var(--focus), inset 0 -1px var(--focus); }
-#history-tools { align-items: center; }
 #history-tools label { color: var(--ink-2); }
 .past { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 14px; margin-bottom: 12px;
         border-color: var(--busy); border-left-width: 5px; }
@@ -402,20 +402,20 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
           <button type="button" role="tab" id="tab-log" aria-controls="log" hidden>Kernel log</button>
           <button type="button" role="tab" id="tab-history" aria-controls="history" hidden>History</button>
         </div>
-        <div class="log-tools" id="log-tools" hidden>
-          <button type="button" id="log-latest" hidden>Go to the latest</button>
-          <select id="log-level" aria-label="Level"><option value="">All levels</option><option value="4">Warnings</option><option value="3">Errors</option></select>
-          <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
-        </div>
-        <form class="log-tools" id="history-tools" hidden>
-          <select id="history-show" aria-label="Show"><option value="">Everything</option><option value="changes">Without operations</option><option value="problems">Boots and kernel problems</option><option value="notes">Notes</option></select>
-          <button type="button" id="history-note">Add note</button>
-          <label for="history-time">Show topology at</label>
-          <input id="history-time" type="datetime-local" step="1" required>
-          <button>Show</button>
-        </form>
         <div class="log-tools"><button type="button" id="expand"></button></div>
       </div>
+      <div class="log-tools" id="log-tools" hidden>
+        <button type="button" id="log-latest" hidden>Go to the latest</button>
+        <select id="log-level" aria-label="Level"><option value="">All levels</option><option value="4">Warnings</option><option value="3">Errors</option></select>
+        <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
+      </div>
+      <form class="log-tools" id="history-tools" hidden>
+        <select id="history-show" aria-label="Show"><option value="">Everything</option><option value="changes">Without operations</option><option value="problems">Boots and kernel problems</option><option value="notes">Notes</option></select>
+        <button type="button" id="history-note">Add note</button>
+        <label for="history-time">Show topology at</label>
+        <input id="history-time" type="datetime-local" step="1" required>
+        <button>Show</button>
+      </form>
       <div class="log-tools" id="reg-tools" hidden>
         <span id="reg-place"></span>
         <select id="reg-space" aria-label="Registers of"></select>
