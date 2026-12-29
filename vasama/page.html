@@ -59,7 +59,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 16px; al
 @media (max-width: 1100px) { main { grid-template-columns: minmax(0, 1fr); } }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
 .map { overflow-x: auto; padding: 0; }
-.map > svg { display: block; }
+.map > svg { display: block; width: 100%; height: auto; }
 .awaited { position: sticky; left: 0; padding: 12px 16px; color: var(--ink-2); }
 .awaited svg { display: block; width: 240px; height: 4px; margin-top: 8px; }
 .awaited.alone { padding: 56px 16px; text-align: center; }
@@ -510,7 +510,7 @@ const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
 // Layout: one column for each level, one row for each leaf.
 const isDp = a => /^DisplayPort (IN|OUT)/.test(a.kind || "");
 const hasDp = lab.hosts.some(h => h.nodes.some(n => n.adapters.some(isDp)));  // These need one more row
-const W = 190, H = hasDp ? 92 : 72, COL = 375, ROW = H + 36, PAD = 14, HEAD = 50;
+const W = 190, H = hasDp ? 92 : 72, ROW = H + 36, PAD = 14, HEAD = 50;
 const SIDE = 34;  // Room for the retimers of a device next to the router
 const LANE = 26;  // Height of a loop below the routers
 const index = new Map(), edges = [], tunnels = [];
@@ -553,6 +553,43 @@ if (before) {
   }
 }
 
+// The width must be known before anything is drawn.
+try {
+  const side = JSON.parse(sessionStorage.getItem("side"));
+  if (typeof side === "number") document.querySelector("main").style.setProperty("--side", `${side}px`);
+} catch { }
+// Where the routers of each level are. The links are shorter if all the routers do not fit otherwise.
+// There must still be room for the retimers, the corners of the links and the speed. Bend is where the
+// first corner is.
+const { columns, bend } = (() => {
+  const MOST = 375, BEND = [28, 52], least = [];
+  let ends = 0;  // Retimers of the last ones
+  for (const host of hosts) {
+    const nodes = [...host.nodes.filter(n => !connected.has(`${host.name}/${n.id}`)),
+                   ...[...ghosts.values()].filter(g => g.host === host.name).map(g => g.shape)];
+    const parent = n => nodes.find(p => p.id === n.parent);
+    const last = (n, up) => Math.max(0, ...(n.retimers || []).filter(r => isUpstream({ host, node: n }, r) === up).map(r => r.index));
+    for (const n of nodes) {
+      if (last(n, false) && !nodes.some(c => c.parent === n.id)) ends = SIDE;
+      const from = parent(n);
+      if (!from) continue;
+      let level = 0;
+      for (let p = parent(from); p && level < nodes.length; p = parent(p)) level++;
+      const links = nodes.filter(c => c.parent === from.id).length + between.length;
+      const corners = Math.max(BEND[0], 14 * last(from, false) + 10) + 12 * (links - 1);
+      const text = 6 * speed(n.link).length + 6, end = last(n, true) ? 14 * last(n, true) + 12 : 8;
+      least[level] = Math.min(MOST, Math.max(least[level] || 0, W + corners + text + end));
+    }
+  }
+  const sum = list => list.reduce((a, b) => a + b, 0);
+  const room = $("map").clientWidth - (16 + PAD * 2 + W + ends + 10) - sum(least);
+  const wanted = sum(least.map(l => MOST - l));
+  const part = $("map").clientWidth && wanted ? Math.max(0, Math.min(1, room / wanted)) : 1;
+  const at = [0];
+  for (const l of least) at.push(at.at(-1) + Math.floor(l + (MOST - l) * part));
+  return { columns: at, bend: Math.floor(BEND[0] + (BEND[1] - BEND[0]) * part) };
+})();
+
 for (const host of hosts) {
   const key = id => `${host.name}/${id}`;
   const shown = [...host.nodes.filter(n => !connected.has(key(n.id))),
@@ -565,14 +602,16 @@ for (const host of hosts) {
     const rows = children.map(c => place(c, level + 1));
     const at = rows.length ? (rows[0] + rows[rows.length - 1]) / 2 : row++;
     depth = Math.max(depth, level);
-    const where = { x: 16 + PAD + level * COL, y: top + HEAD + at * ROW };
+    const where = { x: 16 + PAD + columns[level], y: top + HEAD + at * ROW };
     if (n.ghost) Object.assign(n.ghost, where);
     else index.set(key(n.id), { node: n, host, ...where });
     return at;
   };
   // Show the ones whose parent is missing too.
   shown.filter(n => !shown.some(p => p.id === n.parent)).forEach(n => place(n, 0));
-  host.box = { x: 16, y: top, w: PAD * 2 + depth * COL + W + SIDE, h: HEAD + (row ? row * ROW - (ROW - H) : 16) + PAD };
+  const right = shown.some(n => index.get(key(n.id))?.x === 16 + PAD + columns[depth] &&
+                                (n.retimers || []).some(r => !isUpstream({ host, node: n }, r))) ? SIDE : 0;
+  host.box = { x: 16, y: top, w: PAD * 2 + columns[depth] + W + right, h: HEAD + (row ? row * ROW - (ROW - H) : 16) + PAD };
   host.empty = !row;
   // A loop between two columns goes below the routers. In the same column it needs room at the right.
   host.lanes = 0;
@@ -633,7 +672,7 @@ for (const [key, place] of index) {
   const down = place.node.ports.filter(p => !p.upstream).map(p => p.adapter);
   const last = Math.max(0, ...place.node.retimers.filter(r => down.includes(r.adapter) && !atOtherEnd(place, r))
                                                  .map(r => r.index));
-  turns.set(key, place.x + W + Math.max(52, 14 * last + 10));  // Room for the retimers
+  turns.set(key, place.x + W + Math.max(bend, 14 * last + 10));  // Room for the retimers
 }
 // Next free place in the column for a line that goes through the hosts from first to last.
 function turn(column, first, last) {
@@ -707,8 +746,14 @@ function deviceSide(place, upstream) {
   return own.length ? 14 * Math.max(...own.map(r => r.index)) + 12 : 0;
 }
 
-const svg = add($("map"), "svg", { width: width + 10, height: y, viewBox: `0 0 ${width + 10} ${y}`,
-                                   role: "group", "aria-label": "Topology" });
+const svg = add($("map"), "svg", { role: "group", "aria-label": "Topology" });
+// It gets smaller if it does not fit, but only as long as the text can be read.
+function sizeMap() {
+  svg.setAttribute("viewBox", `0 0 ${width + 10} ${y}`);
+  svg.style.maxWidth = `${width + 10}px`;
+  svg.style.minWidth = `${Math.round(.8 * (width + 10))}px`;
+}
+sizeMap();
 
 function interactive(e, name, tip, select) {
   e.setAttribute("tabindex", 0);
@@ -2166,8 +2211,7 @@ for (const h of hosts) {
     box.setAttribute("width", needed);
     if (h.box.x + needed > width) {
       width = h.box.x + needed;
-      svg.setAttribute("width", width + 10);
-      svg.setAttribute("viewBox", `0 0 ${width + 10} ${y}`);
+      sizeMap();
     }
   }
   if (problems) add(text, "title", {}, h.errors.join("\n"));
