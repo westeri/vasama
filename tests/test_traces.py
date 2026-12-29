@@ -44,6 +44,19 @@ class Traces(unittest.TestCase):
         self.assertEqual((last["sent"], last["space"], last["adapter"]), (False, "Router", None))
         self.assertEqual(trace["registers"][last["registers"][0][1]]["name"], "ROUTER_CS_0")
 
+    def test_inter_domain(self):
+        header = "0x00000703, {}, 0x0ed738b6, 0xbb40ff42, 0xe290c297, 0x07ffb2c0"
+        line = ("     kworker/1:1-50      [001] .....  {}: {}: type=TB_CFG_PKG_XDOMAIN_{}, size=8, domain=0, "
+                "route=703, data=[{}, " + header + ", {}]\n")
+        raw = HEADER + (
+            line.format("1.000001", "tb_tx", "REQ", "0x00000000", "0x10000005", "0x0000000f") +
+            line.format("1.000400", "tb_rx", "RESP, dropped=1", "0x80000000", "0x18000005", "0x00000010"))
+        trace = traces.decode(entries(raw), [], 0, raw)
+        self.assertTrue(lab.matches(trace, traces.TRACE))
+        found = [{f["name"]: f["value"] for _, i in e["registers"] for f in trace["registers"][i]["fields"]}
+                 for e in trace["entries"]]
+        self.assertEqual([(f["CM"], f["SN"], f["Packet Type"]) for f in found], [(0, 2, 0xf), (1, 3, 0x10)])
+
     def test_limits(self):
         with (unittest.mock.patch.object(traces, "MAX_ENTRIES", 1),
               unittest.mock.patch.object(traces, "MAX_RAW", 300)):

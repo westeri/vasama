@@ -105,6 +105,11 @@ class Decoder:
     def index(self, register):
         fields = tuple((name, value, register.value_name(name))
                        for name, value in register.fields().items())
+        if register.name == "Route String High" and not fields:
+            # The rest of it is in the route. This is set in everything that is sent to the
+            # connection manager.
+            to_cm = register.value >> 31
+            fields = (("CM", to_cm, "to the connection manager" if to_cm else "from the connection manager"),)
         key = register.name, register.value, fields
         if key not in self.known:
             self.known[key] = len(self.registers)
@@ -131,8 +136,7 @@ class Decoder:
     def decode(self, entry, start):
         router = self.routers.get((entry.domain, entry.route))
         if entry.offset is None:
-            # The first two are the route.
-            contents = entry.fields[2:]
+            contents = entry.fields
         else:
             try:
                 contents = entry.registers(router)

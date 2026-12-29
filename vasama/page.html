@@ -431,7 +431,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <button type="button" id="trace-latest" hidden>Go to the latest</button>
         <select id="trace-time" aria-label="Trace"></select>
         <select id="trace-router" aria-label="Router"></select>
-        <select id="trace-type" aria-label="Packets"><option value="">All packets</option><option value="Write">Writes</option><option value="Read">Reads</option><option value="other">Everything else</option><option value="bad">Errors</option></select>
+        <select id="trace-type" aria-label="Packets"><option value="">All packets</option><option value="Write">Writes</option><option value="Read">Reads</option><option value="Inter-Domain">Inter-domain</option><option value="other">Everything else</option><option value="bad">Errors</option></select>
         <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
         <button type="button" id="trace-save">Download</button>
         <button type="button" id="trace-run"></button>
@@ -3586,16 +3586,22 @@ const isAccess = e => /^(Read|Write) /.test(e.type);
 // Name of the event or error, for other packets this is empty.
 const eventOf = e => isAccess(e) ? "" : e.registers.flatMap(([, i]) => e.decoded[i].fields)
   .filter(f => f.name === "Event Code").map(f => f.text || `0x${hex(f.value)}`).join();
-const isBad = e => e.dropped || /error/i.test(e.type) || eventOf(e).startsWith("ERR_");
+// Which message it is. The CM bit of the route string tells who sent it.
+const isInterDomain = e => e.type.startsWith("Inter-Domain ");
+const fieldOf = (e, name) => e.registers.flatMap(([, i]) => e.decoded[i].fields).find(f => f.name === name);
+const messageOf = e => isInterDomain(e) && fieldOf(e, "Packet Type")?.text || "";
+const sequenceOf = e => fieldOf(e, "SN")?.value;
+const routeString = e => e.registers.map(([, i]) => e.decoded[i]).filter(r => /^Route String/.test(r.name)).map(r => `0x${hex(r.value, 8)}`).join(" ");
+const isBad = e => e.dropped || /error/i.test(`${e.type} ${messageOf(e)}`) || eventOf(e).startsWith("ERR_");
 // Selects the color, the same as in the page of tbtrace.
-const packetKind = e => (isBad(e) ? "bad" : e.type.startsWith("Inter-Domain ") ? "xdomain" : !isAccess(e) ? "event" : e.sent ? "sent" : "received") +
+const packetKind = e => (isBad(e) ? "bad" : isInterDomain(e) ? "xdomain" : !isAccess(e) ? "event" : e.sent ? "sent" : "received") +
   (e.type.startsWith("Write ") ? " write" : e.type.startsWith("Hot Plug ") ? " plug" : "");
 const registerText = r => `${r.name || ""} 0x${hex(r.value, 8)}`;
 function drawTrace(rows = TRACE_ROWS) {
   const text = $("trace-text").value.toLowerCase(), type = $("trace-type").value, router = $("trace-router").value;
   traceShown = tracePackets.filter(e =>
     (!router || routerOf(e) === router) && (!type || (type === "other" ? !isAccess(e) : type === "bad" ? isBad(e) : e.type.startsWith(type))) &&
-    (!text || [e.type, eventOf(e), e.task, e.name || "", e.offset === null ? "" : `0x${hex(e.offset, 4)}`,
+    (!text || [e.type, eventOf(e), messageOf(e), routeString(e), e.task, e.name || "", e.offset === null ? "" : `0x${hex(e.offset, 4)}`,
                ...e.registers.map(([, i]) => registerText(e.decoded[i]))].some(s => s.toLowerCase().includes(text))));
   traceBox.replaceChildren();
   const status = [traceNotes, traceShown.length ? "" : tracePackets.length ? "Nothing to show" : "There were no packets"].filter(Boolean);
@@ -3626,10 +3632,12 @@ function extendTrace(count = TRACE_ROWS) {
     add(tr, "td", {}, e.adapter === null ? "" : e.adapter);
     const space = e.space && !["Router", "Adapter"].includes(e.space) ? `${e.space} ` : "";
     const first = e.registers.length ? e.decoded[e.registers[0][1]] : null;
-    add(tr, "td", {}, e.offset === null ? "" : `${space}${e.name || (first && first.name) || ""} 0x${hex(e.offset, 4)}`.trim());
+    add(tr, "td", {}, e.offset === null ? messageOf(e) : `${space}${e.name || (first && first.name) || ""} 0x${hex(e.offset, 4)}`.trim());
     const event = eventOf(e);
-    add(tr, "td", {}, event ? event : e.registers.slice(0, 2).map(([, i]) => `0x${hex(e.decoded[i].value, 8)}`).join(" ") +
-                      (e.registers.length > 2 ? ` … ${e.registers.length} in total` : ""));
+    // The route has its own column.
+    const values = e.registers.filter(([, i]) => !/^Route String/.test(e.decoded[i].name));
+    add(tr, "td", {}, event ? event : isInterDomain(e) ? routeString(e) : values.slice(0, 2).map(([, i]) => `0x${hex(e.decoded[i].value, 8)}`).join(" ") +
+                      (values.length > 2 ? ` … ${values.length} in total` : ""));
     if (e.index === tracePicked) tr.classList.add("near");
     if (traceOpen.has(e.index)) openPacket(tr, e);
     const toggle = () => { pickPacket(e.index); openPacket(tr, e); };
@@ -3642,6 +3650,7 @@ function extendTrace(count = TRACE_ROWS) {
 const samePlace = (a, b) => ["host", "domain", "route", "adapter", "space", "offset"].every(k => a[k] === b[k]);
 const isError = e => eventOf(e).startsWith("ERR_") && !eventOf(e).startsWith("ERR_PLUG");
 function pairOf(e) {
+  if (isInterDomain(e)) return answerOf(e);
   const [, kind, what] = /^(Read|Write) (Request|Response)/.exec(e.type) || [];
   const step = what === "Request" ? 1 : -1;
   if (!what && !isError(e)) return null;
@@ -3656,7 +3665,29 @@ function pairOf(e) {
   }
   return null;
 }
+// Answer to the inter-domain request, or the other way around. The sequence numbers should be the same
+// but that is not always so.
+function answerOf(e) {
+  const isRequest = e.type.endsWith("Request"), step = isRequest ? 1 : -1;
+  for (let i = tracePackets.indexOf(e) + step; tracePackets[i]; i += step) {
+    const p = tracePackets[i];
+    if (Math.abs(p.time - e.time) > 10) return null;
+    if (!isInterDomain(p) || p.host !== e.host || p.domain !== e.domain || p.route !== e.route) continue;
+    // Both hosts can send requests at the same time.
+    if (p.type === e.type ? p.sent === e.sent : p.sent !== e.sent) return p.type === e.type ? null : p;
+  }
+  return null;
+}
 function packetNote(e, pair) {
+  if (isInterDomain(e)) {
+    const isRequest = e.type.endsWith("Request"), who = e.sent ? "Sent by this host" : "Sent by the other host";
+    if (!pair) return isRequest ? `${who} · no answer in the trace` : who;
+    const took = `${(Math.abs(pair.time - e.time) * 1000).toFixed(3)} ms`, [request, answer] = isRequest ? [e, pair] : [pair, e];
+    return [who, isRequest ? `answered in ${took}` : `answer to ${messageOf(pair) || "the request"} sent ${took} earlier`,
+            answer.dropped ? "the answer was dropped" : "",
+            sequenceOf(request) === sequenceOf(answer) ? "" : `sequence number of the request is ${sequenceOf(request)} but the answer has ${sequenceOf(answer)}`]
+      .filter(Boolean).join(" · ");
+  }
   const took = pair && `${(Math.abs(pair.time - e.time) * 1000).toFixed(3)} ms`;
   const task = `${e.sent ? "Sent by" : "Received in"} ${e.task}`;
   if (e.type.endsWith("Request")) {
