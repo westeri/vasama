@@ -914,6 +914,12 @@ class Network(unittest.TestCase):
                          (200, b"<4>[  101.500000] one\n[  102.500000] two\nlines\n"))
         self.assertEqual(self.get("/api/trace?id=1&raw=1"), (200, raw.encode()))
 
+        # The clocks are always different.
+        db.add_trace(now + 100, "lab2", {"entries": [{"time": now + 98}], "registers": [], "lost": 0,
+                                         "raw": " a-1 [0] ..... 202.500000: tb_rx: y"})
+        db.add_log("lab2", "1", [{"seq": 9, "time": now + 98.001, "timestamp": 202.586, "level": 7, "text": "z"}])
+        self.assertEqual(self.get("/api/trace?id=2&raw=log"), (200, b"<7>[  202.501000] z\n"))
+
     def test_trace_fails(self):
         self.start_agent()
         with (unittest.mock.patch.object(changes, "run", return_value=[]),

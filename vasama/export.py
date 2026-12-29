@@ -5,7 +5,6 @@ import json
 import re
 
 AROUND = 5  # Seconds of the kernel log before and after the packets
-CLOCKS = 0.5  # The clocks are never exactly the same
 PACKET = re.compile(r"\s(\d+\.\d+): tb_(?:tx|rx|event)\b")
 
 
@@ -18,12 +17,11 @@ def trace_start(raw, entries):
 def log_lines(messages, start):
     """Returns the messages in the format of dmesg -r with the clock of the trace.
 
-    The clock of the kernel log may not run when the system is suspended.
+    The clock of the kernel log starts earlier and may not run when the system is suspended.
     """
     lines = []
     for m in messages:
-        behind = m["time"] - m["timestamp"] - start
-        timestamp = max(0, m["timestamp"] + (behind if abs(behind) > CLOCKS else 0))
+        timestamp = max(0, m["time"] - start)
         level = "" if m["level"] is None else f"<{m['level']}>"
         lines += f"{level}[{timestamp:12.6f}] {m['text']}".split("\n")
     return lines
