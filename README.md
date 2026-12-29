@@ -192,8 +192,10 @@ Select a packet to see the contents. Requests are shown with the answer and how 
 it took, and answers with what was asked.
 
 Download gives a file that has the packets, the kernel log at that time and the
-registers of the devices, if a state was saved then. `tbtrace dump --html --input` makes
-a page of it. Only trace on a system where nobody else uses the trace buffer of the
+registers of the devices, if a state was saved then. Open in tbtrace makes a page of the
+same with `tbtrace dump --html` and opens it in a new tab. It has more ways to look at the
+packets. The collector needs `tbtrace` for this, either next to the Python module of tbtools
+or in `PATH`. Only trace on a system where nobody else uses the trace buffer of the
 kernel.
 
 ## Images

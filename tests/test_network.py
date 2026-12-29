@@ -24,7 +24,7 @@ import unittest
 import unittest.mock
 
 from vasama import (
-    agent, certificates, changes, collector, database, image, lab, registers, traces,
+    agent, certificates, changes, collector, database, export, image, lab, registers, traces,
 )
 
 from .test_topology import HOST_UUID, PEER_UUID
@@ -919,6 +919,36 @@ class Network(unittest.TestCase):
                                          "raw": " a-1 [0] ..... 202.500000: tb_rx: y"})
         db.add_log("lab2", "1", [{"seq": 9, "time": now + 98.001, "timestamp": 202.586, "level": 7, "text": "z"}])
         self.assertEqual(self.get("/api/trace?id=2&raw=log"), (200, b"<7>[  202.501000] z\n"))
+
+    def test_trace_page(self):
+        self.start_agent()
+        db = self.server.collector.database
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        tool = pathlib.Path(directory.name) / "tbtrace"
+        # Shows what it was given.
+        tool.write_text('#!/bin/sh\necho "$@"; cat "${3#--input=}"; [ -z "$4" ] || cat "${4#--dmesg=}"\n', encoding="utf-8")
+        tool.chmod(0o755)
+        now = 1.7e9
+        raw = " a-1 [0] ..... 100.500000: tb_tx: x\n"
+        db.add_trace(now, "lab/2", {"entries": [{"time": now - 2}], "registers": [], "lost": 0, "raw": raw})
+        name = "lab_2" + time.strftime("-%Y%m%d-%H%M%S", time.localtime(now))
+        with unittest.mock.patch.object(export, "find_tbtrace", return_value=str(tool)):
+            self.assertEqual(self.get("/api/trace?id=1&raw=html"), (200, f"dump --html --input={name}\n{raw}".encode()))
+            db.add_log("lab/2", "1", [{"seq": 0, "time": now - 1, "timestamp": 1, "level": 6, "text": "a"}])
+            self.assertEqual(self.get("/api/trace?id=1&raw=html")[1].decode(),
+                             f"dump --html --input={name} --dmesg={name}.log\n{raw}<6>[  101.500000] a\n")
+            db.add_state(now + 1, "lab/2", None, "change", b'{"format": 1, "devices": [1], "boot_time": 5, "time": 6}')
+            command, state = self.get("/api/trace?id=1&raw=html")[1].decode().split("\n", 1)
+            self.assertEqual(command, f"dump --html --input={name}")
+            self.assertEqual(json.loads(state)["dmesg"], ["<6>[  101.500000] a"])
+            self.assertEqual(self.get("/api/trace?id=2&raw=html")[0], 404)
+            self.assertTrue(json.loads(self.get("/api/lab")[1])["tbtrace"])
+            tool.write_text("#!/bin/sh\necho broken >&2; exit 1\n", encoding="utf-8")
+            self.assertEqual(self.get("/api/trace?id=1&raw=html"), (500, b"tbtrace failed: broken"))
+        with unittest.mock.patch.object(export, "find_tbtrace", return_value=None):
+            self.assertEqual(self.get("/api/trace?id=1&raw=html")[0], 500)
+            self.assertFalse(json.loads(self.get("/api/lab")[1])["tbtrace"])
 
     def test_trace_fails(self):
         self.start_agent()

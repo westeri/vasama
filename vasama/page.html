@@ -48,10 +48,13 @@ h2 { font-size: 14px; margin: 0 0 8px; }
 .kinds { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 10px 16px; }
 .kinds:empty { display: none; }
 .kinds label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
-button { font: inherit; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--ink); background: var(--surface);
+:is(button, a.button) { font: inherit; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--ink); background: var(--surface);
          border: 1px solid var(--link); border-radius: 6px; padding: 4px 12px; cursor: pointer;
          transition: background .1s, border-color .1s; }
-button:hover:not(:disabled) { background: var(--hover); border-color: var(--focus); }
+:is(button, a.button):hover:not(:disabled) { background: var(--hover); border-color: var(--focus); }
+a.button { text-decoration: none; white-space: nowrap; }
+#trace-pages { display: flex; gap: 8px; }
+#trace-pages:empty { display: none; }
 button.danger:hover:not(:disabled) { color: var(--bad); border-color: var(--bad); }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 16px; align-items: start;
        padding: 16px 24px 24px; }
@@ -445,6 +448,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <select id="trace-router" aria-label="Route"></select>
         <details class="menu" id="trace-type"><summary></summary><div></div></details>
         <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
+        <span id="trace-pages"></span>
         <button type="button" id="trace-save">Download</button>
         <button type="button" id="trace-run"></button>
       </div>
@@ -3464,7 +3468,7 @@ function traceControls(times) {
   $("trace-run").title = $("trace-run").disabled ? "Changes are not allowed on this host, or the agent is too old" : "";
   $("trace-run").textContent = on.length ? "Stop tracing" : "Start tracing";
   $("trace-run").classList.toggle("main", on.length > 0);
-  for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-save"]) $(id).hidden = !times;
+  for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-pages", "trace-save"]) $(id).hidden = !times;
   if (!live) $("trace-save").hidden = true;
   if (!times) $("trace-latest").hidden = true;
 }
@@ -3492,6 +3496,14 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
     traceKey = key;
     traceId = traceGroup[0].id;
     options("trace-time", groups.map(g => [g[0].id, `${regClock(g[0].time)}, ${count(g.reduce((n, t) => n + t.packets, 0), "packet")}`]), traceId);
+    // There is one page for each host.
+    if (lab.tbtrace) $("trace-pages").replaceChildren(...traceGroup.map(t => {
+      const link = document.createElement("a");
+      Object.assign(link, { href: `/api/trace?id=${t.id}&raw=html`, target: "_blank", rel: "noopener", className: "button",
+                            title: "Everything in the trace with the kernel log, in a new tab" });
+      link.textContent = traceGroup.length > 1 ? `Open ${t.host} in tbtrace` : "Open in tbtrace";
+      return link;
+    }));
     tracePackets = found.flatMap(t => t.entries.map(e => ({ ...e, host: t.host, decoded: t.registers })));
     tracePackets.sort((a, b) => a.time - b.time);
     tracePackets.forEach((e, i) => { e.index = i; });

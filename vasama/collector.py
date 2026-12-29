@@ -46,6 +46,9 @@ JITTER = 1
 CLOCK_COUNT = 50
 CLOCK_CHANGED = 1  # Seconds, the clock of the host was set
 MAX_CHECKED = 200
+# The page of tbtrace is not trusted, this way it cannot use the collector.
+PAGE_POLICY = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+               "style-src 'unsafe-inline'; img-src data:")
 
 MAX_CHANGE = 4096
 MAX_REGISTERS = 20000
@@ -417,6 +420,19 @@ class Collector:
             return ("\n".join(lines) + "\n").encode() if lines else None
         found = state and self.database.find_state(state["id"])
         return export.trace_state(found[2], trace, raw, lines) if found else None
+
+    def trace_page(self, number):
+        """Returns the trace as a page of tbtrace, None if there is no such trace."""
+        found = self.database.find_raw_trace(number)
+        if found is None:
+            return None
+        host, when, raw = found
+        name = re.sub(r"[^\w.-]", "_", host) + time.strftime("-%Y%m%d-%H%M%S", time.localtime(when))
+        state = self.export_trace(number, "full")
+        if state:
+            return export.trace_page(name, state)
+        # Names of the registers are not known.
+        return export.trace_page(name, raw, (self.export_trace(number, "log") or b"").decode().splitlines())
 
     def current_problems(self, names):
         with self.checking:
@@ -1033,7 +1049,7 @@ class Collector:
                 "sequence": sequence, "history": events, "awaited": awaited,
                 "pending": pending,
                 "running": list(running.values()), "tests": [t.describe() for t in tests.TESTS.values()],
-                "available": tests.available(combined),
+                "available": tests.available(combined), "tbtrace": export.find_tbtrace() is not None,
                 "saved_since": self.database.first_topology()}
 
     def past_lab(self, when):
@@ -1047,6 +1063,7 @@ class Collector:
         with self.checking:
             found = [self.find_problems(h["name"], when) for h in hosts]
         return {**lab.combine(hosts), "checks": found, "sequence": self.sequence(), "past": when,
+                "tbtrace": export.find_tbtrace() is not None,
                 "history": self.database.events_around(when, SHOWN_EVENTS),
                 "saved_since": self.database.first_topology()}
 
@@ -1280,6 +1297,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         elif "parts" in query:
             found = self.server.collector.export_trace(int(number), None)
+        elif query.get("raw") == ["html"]:
+            try:
+                page = self.server.collector.trace_page(int(number))
+            except ValueError as err:
+                self.reply(http.HTTPStatus.INTERNAL_SERVER_ERROR, str(err).encode())
+                return
+            if page is None:
+                self.reply(http.HTTPStatus.NOT_FOUND)
+            else:
+                self.reply(http.HTTPStatus.OK, page, "text/html; charset=utf-8",
+                           [("Content-Security-Policy", PAGE_POLICY)])
+            return
         elif "raw" in query:
             found = database.find_raw_trace(int(number))
             if found:
