@@ -360,8 +360,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
   .map, .pane, #details { overscroll-behavior: contain; }
 }
 /* Only the open tab, and the details if something in the tab is shown there. */
-.expanded :is(#map, #split, #switches), .expanded.alone :is(#side, #details) { display: none; }
-.expanded.alone main { grid-template-columns: minmax(0, 1fr); }
+.expanded :is(#map, #split, #switches) { display: none; }
 @media (max-width: 1100px), (max-height: 599px) { .expanded .pane { height: calc(100vh - 170px); min-height: 200px; } }
 #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
        border-radius: 6px; padding: 6px 10px; box-shadow: 0 2px 10px #0003; max-width: 320px; font-size: 12px; }
@@ -749,21 +748,18 @@ function goTo(time, names = logHosts, replace = false) {
   const url = time === null ? "/" : `/?time=${+time.toFixed(1)}`;
   if (replace) location.replace(url); else location.href = url;
 }
-// These do not show anything in the details.
-const ALONE = ["registers", "tests", "trace", "log"];
 let expanded = false;
 function expand(on) {
   expanded = on;
   document.body.classList.toggle("expanded", on);
   $("expand").textContent = on ? "Show topology" : "Expand";
-  $("expand").title = on ? "Escape does this too" : "Use the whole window for the tab";
+  $("expand").title = on ? "Escape does this too" : "Hide the topology to make room for the tab";
   try { sessionStorage.setItem("expanded", on); } catch { }
 }
 $("expand").addEventListener("click", () => expand(!expanded));
 let tab = null;
 function openTab(name) {
   if (tab === name) return;
-  document.body.classList.toggle("alone", ALONE.includes(name));
   if (tab === "log") logTime = logPlace();
   tab = name;
   for (const button of $("tabs").children) {
