@@ -428,6 +428,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
       </div>
       <div class="log-tools" id="trace-tools" hidden>
         <span id="trace-info"></span>
+        <button type="button" id="trace-latest" hidden>Go to the latest</button>
         <select id="trace-time" aria-label="Trace"></select>
         <select id="trace-router" aria-label="Router"></select>
         <select id="trace-type" aria-label="Packets"><option value="">All packets</option><option value="Write">Writes</option><option value="Read">Reads</option><option value="other">Everything else</option><option value="bad">Errors</option></select>
@@ -3393,6 +3394,11 @@ function traceStatus(text) {
   traceBox.replaceChildren();
   if (text) add(traceBox, "div", { class: "status" }, text);
 }
+// All of them are not added until they are needed.
+function showTraceLatest() {
+  $("trace-latest").hidden = traceRows >= traceShown.length
+    && traceBox.scrollHeight - traceBox.scrollTop - traceBox.clientHeight < 30;
+}
 function traceControls(times) {
   const hosts = tracedHosts(), on = hosts.filter(h => h.tracing);
   $("trace-info").textContent = on.length ? `Tracing ${on.map(h => h.name).join(" and ")}` : "";
@@ -3404,6 +3410,7 @@ function traceControls(times) {
   $("trace-run").classList.toggle("main", on.length > 0);
   for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-save"]) $(id).hidden = !times;
   if (!live) $("trace-save").hidden = true;
+  if (!times) $("trace-latest").hidden = true;
 }
 async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
   const mine = ++traceAsked;
@@ -3550,12 +3557,14 @@ function drawTrace(rows = TRACE_ROWS) {
   const status = [traceNotes, traceShown.length ? "" : tracePackets.length ? "Nothing to show" : "There were no packets"].filter(Boolean);
   if (status.length) add(traceBox, "div", { class: "status" }, status.join(" · "));
   traceRows = 0;
+  showTraceLatest();
   if (!traceShown.length) return;
   const t = add(traceBox, "table");
   const head = add(add(t, "thead"), "tr");
   for (const c of ["Time", "Since previous", ...(traceHosts.length > 1 ? ["Host"] : []), "Packet", "Router", "Adapter", "Register", "Value"]) add(head, "th", { scope: "col" }, c);
   add(t, "tbody");
   extendTrace(rows);
+  showTraceLatest();
 }
 function extendTrace(count = TRACE_ROWS) {
   const body = traceBox.querySelector("tbody");
@@ -3678,10 +3687,15 @@ if (hasTrace) {
   let typing;
   $("trace-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(filterTrace, 200); });
   $("trace-run").addEventListener("click", runTrace);
+  $("trace-latest").addEventListener("click", () => {
+    extendTrace(traceShown.length - traceRows);
+    traceBox.scrollTop = traceBox.scrollHeight;
+  });
   // There is one file for each host.
   $("trace-save").addEventListener("click", saveTrace);
   traceBox.addEventListener("scroll", () => {
     if (traceRows < traceShown.length && traceBox.scrollHeight - traceBox.scrollTop - traceBox.clientHeight < TRACE_NEAR) extendTrace();
+    if (tab === "trace") showTraceLatest();
   });
   if (live) {
     addEventListener("pagehide", () => {
