@@ -1061,7 +1061,7 @@ function stateActions(h) {
     form: box => {
       for (const [id, text] of [["sideband", "Sideband registers"], ["trace", "Contents of the trace buffer"], ["log", "Kernel log"]]) {
         const label = add(box, "label", { class: "check" });
-        add(label, "input", { type: "checkbox", id: `state-${id}` });
+        add(label, "input", { type: "checkbox", id: `state-${id}` }).checked = true;
         label.append(text);
       }
     },
