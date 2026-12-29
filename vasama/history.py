@@ -13,7 +13,7 @@ def is_same(old, new):
     """
     def contents(host):
         nodes = [
-            {**{k: n[k] for k in ("id", "uuid", "link", "authorized", "nvm_version", "retimers")},
+            {**{k: n[k] for k in ("id", "uuid", "link", "authorized", "nvm_version", "retimers", "tmu")},
              "plugged": [a["adapter"] for a in n["adapters"] if a["plugged"]],
              "lanes": [(p["adapter"], p["lanes"], p["target_speed"], p["credits"], p["cl_states"]) for p in n["ports"]]}
             for n in host["nodes"]

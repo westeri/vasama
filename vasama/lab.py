@@ -40,6 +40,7 @@ NODE = {
     "generation": None, "usb4_version": None, "nvm_version": OPTIONAL_STR, "authorized": None,
     "link": (LINK, type(None)), "ports": [PORT], "adapters": [ADAPTER], "parent": OPTIONAL_STR,
     "parent_adapter": OPTIONAL_INT, "retimers": [RETIMER], "firmware_cm": (bool, type(None)),
+    "tmu": OPTIONAL_STR,
 }
 HOP = {"router": str, "in_adapter": int, "in_hop": int, "out_adapter": int, "out_hop": int}
 TUNNEL = {
@@ -100,6 +101,7 @@ def add_missing(host):
     for n in nodes if isinstance(nodes, list) else []:
         if isinstance(n, dict):
             n.setdefault("firmware_cm", None)
+            n.setdefault("tmu", None)
         for key, values in MISSING.items():
             found = n.get(key) if isinstance(n, dict) else None
             for data in found if isinstance(found, list) else []:

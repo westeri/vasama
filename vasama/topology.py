@@ -92,6 +92,36 @@ def ports(router):
     ]
 
 
+TMU_RATES = {16: "HiFi", 1000: "LowRes"}  # TSPacketInterval in microseconds
+
+
+def tmu_mode(router, parent):
+    """Returns how the time of the router is synchronized, None if it is not known.
+
+    The time comes from the host router so that does not have a mode.
+    """
+    def read(source, name, field):
+        try:
+            return source.register(name).fields()[field]
+        except LookupError:
+            return None
+
+    upstream = next((a for a in router.adapters if a.is_lane0 and a.is_upstream), None)
+    if parent is None or upstream is None:
+        return None
+    # Only the version 2 routers have this register.
+    if read(upstream, "TMU_ADP_CS_8", "Enable Enhanced Uni-Directional Mode"):
+        return "Enhanced uni-directional, MedRes"
+    if read(upstream, "TMU_ADP_CS_3", "EnableUniDirectionalMode"):
+        # The packets are sent by the router above this.
+        rate = read(parent, "TMU_RTR_CS_3", "TSPacketInterval")
+        return "Off" if rate == 0 else ", ".join(filter(None, ("Uni-directional", TMU_RATES.get(rate))))
+    rate = read(router, "TMU_RTR_CS_3", "TSPacketInterval")
+    if rate is None:
+        return None
+    return "Bi-directional, HiFi" if rate else "Off"
+
+
 def adapter_kind(adapter):
     if adapter.is_lane0:
         kind = "Lane 0"
@@ -185,6 +215,7 @@ def node(device):
         "parent_adapter": parent_adapter(device),
         "retimers": [],
         "firmware_cm": None,
+        "tmu": None,
     }
     if device.parent_route is not None:
         data["parent"] = f"{device.domain}-{device.parent_route:x}"
@@ -271,6 +302,7 @@ def host(name, state):
     errors = list(state.errors)
     devices = state.find_devices()
     nodes = []
+    routers = {(d.domain, d.route): d for d in devices if d.is_router}
     for device in devices:
         if not device.is_router and not device.is_xdomain:
             continue
@@ -279,6 +311,7 @@ def host(name, state):
             try:
                 nodes[-1]["ports"] = ports(device)
                 nodes[-1]["adapters"] = adapters(device)
+                nodes[-1]["tmu"] = tmu_mode(device, routers.get((device.domain, device.parent_route)))
             except OSError as err:
                 # The rest does not need the registers.
                 errors.append(f"{device.kernel_name}: {err}")
@@ -397,6 +430,7 @@ def quick_host(devices, previous):
         if old:
             n["ports"] = old["ports"]
             n["adapters"] = old["adapters"]
+            n["tmu"] = old["tmu"]
     # Same name is not enough, it can be another device now.
     same = {n["id"] for n in nodes if (n["id"], n["uuid"]) in known}
 

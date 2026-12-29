@@ -199,6 +199,31 @@ class Topology(unittest.TestCase):
             (10, "DisplayPort OUT", "Disabled", None),
         ])
 
+    def test_tmu_mode(self):
+        def source(**registers):
+            def register(name):
+                return types.SimpleNamespace(fields=lambda: registers[name])
+            return types.SimpleNamespace(register=register, is_lane0=True, is_upstream=True)
+
+        def mode(rate, uni=0, parent=16, **registers):
+            router = source(TMU_RTR_CS_3={"TSPacketInterval": rate})
+            router.adapters = [source(TMU_ADP_CS_3={"EnableUniDirectionalMode": uni}, **registers)]
+            return topology.tmu_mode(router, source(TMU_RTR_CS_3={"TSPacketInterval": parent}))
+
+        self.assertEqual(mode(16), "Bi-directional, HiFi")
+        self.assertEqual(mode(0), "Off")
+        # Rate of the router itself is not used in this mode.
+        self.assertEqual(mode(0, uni=1), "Uni-directional, HiFi")
+        self.assertEqual(mode(0, uni=1, parent=1000), "Uni-directional, LowRes")
+        self.assertEqual(mode(0, uni=1, parent=5), "Uni-directional")
+        self.assertEqual(mode(16, uni=1, parent=0), "Off")
+        for enabled, expected in (1, "Enhanced uni-directional, MedRes"), (0, "Bi-directional, HiFi"):
+            self.assertEqual(mode(16, TMU_ADP_CS_8={"Enable Enhanced Uni-Directional Mode": enabled}), expected)
+        router = source()
+        router.adapters = [source()]
+        self.assertIsNone(topology.tmu_mode(router, source()))
+        self.assertIsNone(topology.tmu_mode(router, None), "host router")
+
     def test_lanes(self):
         def router(disabled, names=("LANE_ADP_CS_0", "LANE_ADP_CS_1")):
             def register(lane, name):
