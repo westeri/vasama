@@ -291,7 +291,10 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .menu .last { border-top: 1px solid var(--line); }
 /* The others must not move when these are shown. */
 :is(#log-latest, #trace-latest)[hidden] { display: block; visibility: hidden; }
-#trace-info { margin-right: auto; color: var(--ink-2); }
+#trace-run { margin-right: auto; }
+#trace-run.recording, #trace-run.recording:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); color: var(--surface); }
+#trace-text { flex: 1 1 100px; min-width: 0; max-width: 190px; }
+#trace-run svg { display: block; margin: 3px 0; fill: currentColor; }
 .trace table { font: 12px/1.5 ui-monospace, monospace; color: var(--text); }
 .trace th, .trace td { padding: 2px 14px 2px 0; border-bottom: 0; white-space: nowrap; }
 .trace td:last-child, .trace th:last-child { width: 100%; }
@@ -313,7 +316,6 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .trace .contents td:last-child { color: var(--good); }
 .trace .contents .zero td, .trace .contents td:first-child, .trace .contents .decimal { color: var(--ink-2); }
 .trace .status { padding: 6px 0; color: var(--ink-2); }
-.tracing-on::before { content: "●"; color: var(--bad); margin-right: 5px; }
 .problems tr[tabindex], .history tr[tabindex] { cursor: pointer; }
 .problems td { vertical-align: top; }
 .problems td:not(:last-child) { white-space: nowrap; }
@@ -442,7 +444,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <button type="button" id="reg-read">Read again</button>
       </div>
       <div class="log-tools" id="trace-tools" hidden>
-        <span id="trace-info"></span>
+        <button type="button" id="trace-run"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path/></svg></button>
         <button type="button" id="trace-latest" hidden>Go to the latest</button>
         <select id="trace-time" aria-label="Trace"></select>
         <select id="trace-router" aria-label="Route"></select>
@@ -450,7 +452,6 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
         <span id="trace-pages"></span>
         <button type="button" id="trace-save">Download</button>
-        <button type="button" id="trace-run"></button>
       </div>
       <div class="pane problems" id="problems" role="tabpanel" aria-labelledby="tab-problems" tabindex="0" hidden></div>
       <div class="pane" id="tunnels" role="tabpanel" aria-labelledby="tab-tunnels" tabindex="0" hidden></div>
@@ -3461,13 +3462,13 @@ function showTraceLatest() {
 }
 function traceControls(times) {
   const hosts = tracedHosts(), on = hosts.filter(h => h.tracing);
-  $("trace-info").textContent = on.length ? `Tracing ${on.map(h => h.name).join(" and ")}` : "";
-  $("trace-info").classList.toggle("tracing-on", on.length > 0);
   $("trace-run").hidden = !live || past !== null || !hosts.length;
   $("trace-run").disabled = !hosts.some(h => h.traceable);
-  $("trace-run").title = $("trace-run").disabled ? "Changes are not allowed on this host, or the agent is too old" : "";
-  $("trace-run").textContent = on.length ? "Stop tracing" : "Start tracing";
-  $("trace-run").classList.toggle("main", on.length > 0);
+  const action = on.length ? `Stop tracing on ${on.map(h => h.name).join(" and ")}` : "Start tracing";
+  $("trace-run").title = $("trace-run").disabled ? `${action}: changes are not allowed on this host, or the agent is too old` : action;
+  $("trace-run").setAttribute("aria-label", action);
+  $("trace-run").querySelector("path").setAttribute("d", on.length ? "M1 1H11V11H1Z" : "M2 0.5L11.5 6L2 11.5Z");
+  $("trace-run").classList.toggle("recording", on.length > 0);
   for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-pages", "trace-save"]) $(id).hidden = !times;
   if (!live) $("trace-save").hidden = true;
   if (!times) $("trace-latest").hidden = true;
