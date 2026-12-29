@@ -275,6 +275,17 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .regs [data-write]:hover { color: var(--focus); text-decoration-color: var(--focus); }
 .regs .status { padding: 6px 0; color: var(--ink-2); }
 .adapters tr[tabindex]:hover td:nth-child(2) { color: var(--focus); }
+.menu { position: relative; font-size: 13px; line-height: 18px; }
+.menu summary { min-width: 130px; padding: 4px 8px; cursor: pointer; color: var(--ink); background: var(--page);
+                border: 1px solid var(--link); border-radius: 6px; list-style: none; }
+.menu summary::after { content: "▾"; float: right; margin-left: 8px; }
+.menu div { position: absolute; z-index: 2; top: 100%; left: 0; margin-top: 4px; padding: 6px 12px 6px 8px; white-space: nowrap;
+            background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 10px #0003; }
+.menu label { display: flex; gap: 8px; align-items: center; padding: 3px 0; cursor: pointer; }
+.menu input { margin: 0; }
+.menu label:is(:first-child, .last) { font-weight: 600; }
+.menu label:first-child { border-bottom: 1px solid var(--line); }
+.menu .last { border-top: 1px solid var(--line); }
 /* The others must not move when these are shown. */
 :is(#log-latest, #trace-latest)[hidden] { display: block; visibility: hidden; }
 #trace-info { margin-right: auto; color: var(--ink-2); }
@@ -431,7 +442,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <button type="button" id="trace-latest" hidden>Go to the latest</button>
         <select id="trace-time" aria-label="Trace"></select>
         <select id="trace-router" aria-label="Router"></select>
-        <select id="trace-type" aria-label="Packets"><option value="">All packets</option><option value="Write">Writes</option><option value="Read">Reads</option><option value="Inter-Domain">Inter-domain</option><option value="other">Everything else</option><option value="bad">Errors</option></select>
+        <details class="menu" id="trace-type"><summary></summary><div></div></details>
         <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
         <button type="button" id="trace-save">Download</button>
         <button type="button" id="trace-run"></button>
@@ -3568,7 +3579,8 @@ function filterTrace() {
 }
 // Shows the packets around the problem.
 async function traceAt(f) {
-  for (const id of ["trace-router", "trace-type", "trace-text"]) $(id).value = "";
+  for (const id of ["trace-router", "trace-text"]) $(id).value = "";
+  setTraceTypes();
   traceHosts = [f.host];
   if (live) traceId = f.trace;
   openTab("trace");
@@ -3596,11 +3608,30 @@ const isBad = e => e.dropped || /error/i.test(`${e.type} ${messageOf(e)}`) || ev
 // Selects the color, the same as in the page of tbtrace.
 const packetKind = e => (isBad(e) ? "bad" : isInterDomain(e) ? "xdomain" : !isAccess(e) ? "event" : e.sent ? "sent" : "received") +
   (e.type.startsWith("Write ") ? " write" : e.type.startsWith("Hot Plug ") ? " plug" : "");
+const TRACE_TYPES = {
+  write: ["Writes", e => e.type.startsWith("Write ")], read: ["Reads", e => e.type.startsWith("Read ")],
+  xdomain: ["Inter-domain", isInterDomain], plug: ["Hot plug", e => e.type.startsWith("Hot Plug ")],
+  notification: ["Notifications", e => e.type.startsWith("Notification ")],
+  other: ["Everything else", e => !Object.entries(TRACE_TYPES).some(([k, [, is]]) => k !== "other" && is(e))],
+};
+const ALL_TYPES = Object.keys(TRACE_TYPES);
+const traceTypes = () => [...document.querySelectorAll("#trace-type input[value]:checked")].map(i => i.value);
+function setTraceTypes(types = ALL_TYPES, errors = false) {
+  const all = types.length === ALL_TYPES.length, names = types.map(k => TRACE_TYPES[k][0]);
+  document.querySelectorAll("#trace-type input[value]").forEach(i => { i.checked = types.includes(i.value); });
+  $("trace-all").checked = all;
+  $("trace-all").indeterminate = !all && types.length > 0;
+  $("trace-errors").checked = errors;
+  const text = all ? "All packets" : !names.length ? "No packets"
+    : types.length === ALL_TYPES.length - 1 ? `All but ${TRACE_TYPES[ALL_TYPES.find(k => !types.includes(k))][0].toLowerCase()}`
+    : names.length < 3 ? names.join(", ") : `${names[0]} and ${names.length - 1} more`;
+  document.querySelector("#trace-type summary").textContent = !errors ? text : all ? "Errors" : `${text}, only errors`;
+}
 const registerText = r => `${r.name || ""} 0x${hex(r.value, 8)}`;
 function drawTrace(rows = TRACE_ROWS) {
-  const text = $("trace-text").value.toLowerCase(), type = $("trace-type").value, router = $("trace-router").value;
+  const text = $("trace-text").value.toLowerCase(), types = traceTypes().map(k => TRACE_TYPES[k][1]), errors = $("trace-errors").checked, router = $("trace-router").value;
   traceShown = tracePackets.filter(e =>
-    (!router || routerOf(e) === router) && (!type || (type === "other" ? !isAccess(e) : type === "bad" ? isBad(e) : e.type.startsWith(type))) &&
+    (!router || routerOf(e) === router) && types.some(is => is(e)) && (!errors || isBad(e)) &&
     (!text || [e.type, eventOf(e), messageOf(e), routeString(e), e.task, e.name || "", e.offset === null ? "" : `0x${hex(e.offset, 4)}`,
                ...e.registers.map(([, i]) => registerText(e.decoded[i]))].some(s => s.toLowerCase().includes(text))));
   traceBox.replaceChildren();
@@ -3758,7 +3789,27 @@ if (hasTrace) {
   $("tab-trace").hidden = false;
   $("trace-time").addEventListener("change", () => showTrace(+$("trace-time").value));
   $("trace-router").addEventListener("change", filterTrace);
-  $("trace-type").addEventListener("change", filterTrace);
+  const menu = $("trace-type");
+  const choice = (text, attributes, label = {}) => {
+    const row = add(menu.lastElementChild, "label", label);
+    add(row, "input", { type: "checkbox", ...attributes });
+    row.append(text);
+  };
+  choice("All packets", { id: "trace-all" });
+  for (const [value, [text]] of Object.entries(TRACE_TYPES)) choice(text, { value });
+  choice("Only errors", { id: "trace-errors" }, { class: "last" });
+  setTraceTypes();
+  menu.addEventListener("change", ev => {
+    setTraceTypes(ev.target.id !== "trace-all" ? traceTypes() : ev.target.checked ? ALL_TYPES : [], $("trace-errors").checked);
+    filterTrace();
+  });
+  menu.addEventListener("keydown", ev => {
+    if (ev.key !== "Escape" || !menu.open) return;
+    ev.stopPropagation();
+    menu.open = false;
+    menu.firstElementChild.focus();
+  });
+  document.addEventListener("pointerdown", ev => { if (!menu.contains(ev.target)) menu.open = false; });
   let typing;
   $("trace-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(filterTrace, 200); });
   $("trace-run").addEventListener("click", runTrace);
@@ -3775,7 +3826,7 @@ if (hasTrace) {
   if (live) {
     addEventListener("pagehide", () => {
       try {
-        sessionStorage.setItem("trace", JSON.stringify({ hosts: traceHosts, id: traceId, type: $("trace-type").value,
+        sessionStorage.setItem("trace", JSON.stringify({ hosts: traceHosts, id: traceId, packets: [traceTypes(), $("trace-errors").checked],
           text: $("trace-text").value, router: $("trace-router").value, rows: traceRows, top: traceBox.scrollTop,
           key: traceKey, picked: tracePicked, open: [...traceOpen] }));
       } catch { }
@@ -3787,7 +3838,7 @@ function restoreTrace() {
     const saved = JSON.parse(sessionStorage.getItem("trace"));
     if (!live || !saved) return;
     if (saved.hosts.join() !== traceHosts.join()) return;
-    $("trace-type").value = saved.type;
+    setTraceTypes(...saved.packets || []);
     $("trace-text").value = saved.text;
     if (saved.key) {
       traceKey = saved.key;
