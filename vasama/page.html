@@ -2303,6 +2303,8 @@ function drawRetimers(place) {
   }
 }
 
+const duration = s => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${+(s / 3600).toFixed(1)} h`;
+
 // Runtime PM status of the devices. It changes often and nobody tells about it, so ask for it. The
 // page must not be loaded again because of these, that can read registers and wake up the hardware.
 let power = Object.fromEntries(lab.hosts.map(h => [h.name, h.power || []]));
@@ -3706,7 +3708,6 @@ function restoreTrace() {
 const showSavedTrace = restoreTrace();
 
 // Tests that the collector has run, and the ones that are running now.
-const duration = s => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${+(s / 3600).toFixed(1)} h`;
 async function showRuns() {
   let runs;
   try { runs = await readJson("/api/runs"); } catch (err) { $("tests").textContent = `Could not get the tests: ${err.message}`; return; }
