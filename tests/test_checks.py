@@ -4,10 +4,11 @@
 import json
 import time
 import unittest
+from unittest import mock
 
 import tbtools
 
-from vasama import agent, checks
+from vasama import agent, checks, spec
 
 from . import test_network
 from .test_topology import device
@@ -50,6 +51,8 @@ class Links(unittest.TestCase):
     """Link from adapter 7 of 0-1 to adapter 1 of 0-701."""
 
     def setUp(self):
+        # The routers have only the registers that are needed here.
+        self.enterContext(mock.patch.object(spec, "RULES", []))
         self.versions = [2, 2]
         self.supported = [GEN4_DUAL, GEN4_DUAL]
         self.target_speed = 0xe

@@ -10,6 +10,8 @@ itself reports when something is badly wrong is always the same, kernel_findings
 import json
 import re
 
+from . import spec
+
 SEVERITIES = ("error", "warning", "note")
 
 # Cable USB4 Support in PORT_CS_18. This was version of the cable in the older specs so it can be
@@ -360,12 +362,19 @@ def check_sleep(data):
     return [f for f in (s.finding(end) for s in sleeps.ended + sleeps.sleeping) if f]
 
 
+def check_spec(data):
+    """The rules are in their own files, see spec/__init__.py."""
+    for severity, message, device, adapter, reference in spec.failures(data.routers.values()):
+        yield finding(severity, message, device.domain, device.route, adapter, reference=reference)
+
+
 CHECKS = {
     "USB4 links that are not in USB4 mode": check_mode,
     "Links that are slower than they could be": check_speed,
     "Links that use only one lane": check_width,
     "Operations that do not complete": check_operations,
     "Routers that are lost in sleep": check_sleep,
+    "Registers that are against the USB4 specification": check_spec,
 }
 
 
