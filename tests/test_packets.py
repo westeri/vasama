@@ -158,13 +158,13 @@ class Sleep(unittest.TestCase):
         if notify:
             self.trace.notify(route, READY)
 
-    def wake(self, route, slept=True, configured=1, usb3=1, **status):
+    def wake(self, route, slept=True, configured=0, usb3=0, **status):
         self.trace.now += 10
         if route != HOST:  # The driver does not read these
             self.trace.read(route, None, "ROUTER_CS_6", **{"Sleep Ready": int(not slept)})
             self.trace.read(route, None, "ROUTER_CS_5", **{"Enter Sleep": int(not slept), "Enable Wake on USB3": usb3})
         self.trace.read(route, 1, "PORT_CS_18", **{"Wake on Connect Status": 0, **status})
-        self.trace.read(route, 1, "PORT_CS_19", **{"USB4 Port is Configured": configured, "Enable Wake on Disconnect": 1})
+        self.trace.read(route, 1, "PORT_CS_19", **{"USB4 Port is Configured": configured, "Enable Wake on USB4 Wake": 1})
         self.trace.write(route, 1, "PORT_CS_19", **{"USB4 Port is Configured": 1, "Enable Wake on Disconnect": 0})
 
     def test_good(self):
@@ -202,14 +202,14 @@ class Sleep(unittest.TestCase):
         self.sleep(HOST)
         self.assertEqual(self.check(packets.sleep_notification), (1, 1, ["0-3: there was no notification"]))
 
-    def test_not_kept(self):
+    def test_not_default(self):
         self.sleep(HUB)
         self.sleep(HOST)
-        self.wake(HOST, configured=0)
-        self.wake(HUB, usb3=0)
-        self.assertEqual(self.check(packets.kept_values), (2, 2, [
-            "0-3: Enable Wake on USB3 in ROUTER_CS_5 is 0, it was 1",
-            "0-0: USB4 Port is Configured in PORT_CS_19 of adapter 1 is 0, it was 1"]))
+        self.wake(HOST, configured=1)
+        self.wake(HUB, usb3=1)
+        self.assertEqual(self.check(packets.values_after_sleep), (2, 2, [
+            "0-3: Enable Wake on USB3 in ROUTER_CS_5 is 1",
+            "0-0: USB4 Port is Configured in PORT_CS_19 of adapter 1 is 1"]))
 
     def test_wrong_wake(self):
         self.sleep(HUB, wakes=0)
@@ -221,9 +221,9 @@ class Sleep(unittest.TestCase):
         """The values are the old ones then."""
         self.sleep(HUB, wakes=0)
         self.sleep(HOST, wakes=0)
-        self.wake(HOST, configured=0, **{"Wake on Disconnect Status": 1})
-        self.wake(HUB, slept=False, configured=0, **{"Wake on Disconnect Status": 1})
-        for function in packets.kept_values, packets.wake_status:
+        self.wake(HOST, configured=1, **{"Wake on Disconnect Status": 1})
+        self.wake(HUB, slept=False, configured=1, **{"Wake on Disconnect Status": 1})
+        for function in packets.values_after_sleep, packets.wake_status:
             self.assertEqual(self.check(function), (0, 0, []))
 
     def test_only_usb4_routers(self):

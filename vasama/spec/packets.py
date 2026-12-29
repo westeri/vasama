@@ -27,18 +27,13 @@ DEFAULTS = {
     "TMU_ADP_CS_3": {"EnableUniDirectionalMode": 0, "Inter-Domain Time Initiator": 0},
     "PORT_CS_19": {
         "Downstream Port Reset": 0, "USB4 Port is Configured": 0, "USB4 Port is Inter-Domain": 0,
-        "Enable Wake on Connect": 0, "Enable Wake on Disconnect": 0, "Enable Wake on Inter-Domain": 0,
+        "Enable Wake on Connect": 0, "Enable Wake on Disconnect": 0, "Enable Wake on USB4 Wake": 1,
+        "Enable Wake on Inter-Domain": 0,
     },
     "ADP_PCIE_CS_0": {"Path Enable": 0},
     "ADP_USB3_GX_CS_0": {"Valid": 0, "Path Enable": 0},
     "ADP_DP_CS_0": {"AUX Enable": 0, "Video Enable": 0},
     "PATH_CS_0": {"Valid": 0},
-}
-
-KEPT = {
-    "ROUTER_CS_5": ("Enable Wake on PCIe", "Enable Wake on USB3", "Enable Wake on DP"),
-    "PORT_CS_19": ("USB4 Port is Configured", "USB4 Port is Inter-Domain", "Enable Wake on Connect",
-                   "Enable Wake on Disconnect", "Enable Wake on USB4 Wake", "Enable Wake on Inter-Domain"),
 }
 
 WAKES = {"Wake on Connect Status": "Enable Wake on Connect",
@@ -114,6 +109,20 @@ def first_reads(packets):
             if key not in done and p.type == READ:
                 yield p, offset, name, {f["name"]: f["value"] for f in fields}
             done.add(key)
+
+
+def wrong_defaults(packets):
+    """Returns what is not the default value in each router that was read before it was written."""
+    found = {}
+    for p, offset, name, fields in first_reads(packets):
+        # The first path is for the control packets.
+        if name not in DEFAULTS or name == "PATH_CS_0" and offset < 2:
+            continue
+        where = "" if p.adapter is None else f" of adapter {p.adapter}"
+        found.setdefault(p.router, []).extend(
+            f"{field} in {name}{where} is {fields[field]}" for field, value in DEFAULTS[name].items()
+            if fields.get(field, value) != value)
+    return found
 
 
 def place(router, adapter=None):
@@ -242,17 +251,8 @@ def alternating_events(reset):
 @rule("reset", "6.3.1", "router")
 def default_values(reset):
     """Routers have the default values after they were disconnected."""
-    found = {}
     behind = [p for p in reset.after() if p.is_behind(reset.router, (reset.adapter,)) and p.router in reset.versions]
-    for p, offset, name, fields in first_reads(behind):
-        # The first path is for the control packets.
-        if name not in DEFAULTS or name == "PATH_CS_0" and offset < 2:
-            continue
-        where = "" if p.adapter is None else f" of adapter {p.adapter}"
-        found.setdefault(p.router, []).extend(
-            f"{field} in {name}{where} is {fields[field]}" for field, value in DEFAULTS[name].items()
-            if fields.get(field, value) != value)
-    for router, problems in found.items():
+    for router, problems in wrong_defaults(behind).items():
         yield place(router), ", ".join(problems) or None
 
 
@@ -295,21 +295,12 @@ def sleep_notification(sleep):
 
 
 @rule("sleep", "4.5.2", "router")
-def kept_values(sleep):
-    """USB4 port configuration and the enabled wakes are kept during the sleep."""
-    if not sleep.slept:
-        return
-    problems, checked = [], False
-    for p, _, name, fields in first_reads(sleep.after):
-        before = sleep.before.get((p.adapter, name))
-        if name not in KEPT or not before:
-            continue
-        checked = True
-        where = "" if p.adapter is None else f" of adapter {p.adapter}"
-        problems += [f"{field} in {name}{where} is {fields[field]}, it was {before[field]}" for field in KEPT[name]
-                     if field in fields and field in before and fields[field] != before[field]]
-    if checked:
-        yield place(sleep.router), ", ".join(problems) or None
+def values_after_sleep(sleep):
+    """Registers have the default values after the sleep."""
+    # The router keeps some of them but not in the registers.
+    if sleep.slept:
+        for router, problems in wrong_defaults(sleep.after).items():
+            yield place(router), ", ".join(problems) or None
 
 
 @rule("sleep", "8.2.2.4", "port")
