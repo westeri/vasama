@@ -54,6 +54,7 @@ MAX_LOG = 50000
 LOG_BATCH = 500
 
 PRODUCT_UUID = "/sys/class/dmi/id/product_uuid"
+VPD_SERIAL = "/sys/firmware/vpd/ro/serial_number"  # Chromebooks do not have the UUID
 
 MAX_COMMAND = 16384
 MAX_ANSWER = 15 << 20
@@ -90,21 +91,51 @@ def read_key(path):
     return key
 
 
-def derive_key(secret, product_uuid=PRODUCT_UUID):
+class NoIdentity(ValueError):
+    """There is nothing in the system that tells it apart from the others."""
+
+
+def system_identity(product_uuid=PRODUCT_UUID, vpd_serial=VPD_SERIAL):
+    """Returns what is different in each system and stays the same."""
+    def read(path):
+        try:
+            return pathlib.Path(path).read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            return ""
+
+    uuid = read(product_uuid).lower()
+    digits = uuid.replace("-", "")
+    # Some systems do not have a real one.
+    if (re.fullmatch("[0-9a-f]{32}", digits) and len(set(digits)) > 1
+            and uuid != "03000200-0400-0500-0006-000700080009"):
+        return uuid
+    serial = read(vpd_serial)
+    if len(set(serial)) > 1:
+        return f"serial {serial}"
+    raise NoIdentity("this system does not have a unique UUID or serial number")
+
+
+def derive_key(secret, **paths):
     """Returns key that is the same after each boot, even if nothing can be stored.
 
-    The secret can be shared by many hosts, UUID of the system makes the key different.
+    The secret can be shared by many hosts, identity of the system makes the key different.
     """
     secret = pathlib.Path(secret).read_text(encoding="ascii").strip()
     if not re.fullmatch("[0-9a-f]{64}", secret):
         raise ValueError("the secret is not valid")
-    uuid = pathlib.Path(product_uuid).read_text(encoding="ascii").strip().lower()
-    digits = uuid.replace("-", "")
-    # Some systems do not have a real one.
-    if (not re.fullmatch("[0-9a-f]{32}", digits) or len(set(digits)) == 1
-            or uuid == "03000200-0400-0500-0006-000700080009"):
-        raise ValueError(f"this system does not have a unique UUID: {uuid}")
-    return hmac.new(bytes.fromhex(secret), uuid.encode(), hashlib.sha256).hexdigest()
+    identity = system_identity(**paths)
+    return hmac.new(bytes.fromhex(secret), identity.encode(), hashlib.sha256).hexdigest()
+
+
+def find_key(secret, path):
+    """Returns the derived key, or the one that is stored if there is nothing to derive it from."""
+    if not secret:
+        return read_key(path)
+    try:
+        return derive_key(secret)
+    except NoIdentity as err:
+        log(f"Using the key in {path}, {err}")
+        return read_key(path)
 
 
 def agent_id(key):
@@ -825,7 +856,7 @@ def drop_privileges(user):
 
 def run(args):
     try:
-        key = derive_key(args.secret) if args.secret else read_key(args.key)
+        key = find_key(args.secret, args.key)
         client = Client(args.collector, args.ca, key)
         saved, log_reader, saved_log, crashes = None, None, [], []
         if args.input:

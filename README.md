@@ -213,8 +213,10 @@ use `make install CHANGES=` if they should not be. Writing registers is not, use
 Python module of tbtools.
 
 The same image can be used on many hosts. The ID comes from a secret in the image
-and UUID of the system, so each host needs to be approved only once. Anyone who
-has the image can pretend to be one of the hosts, so do not publish it.
+and UUID of the system, so each host needs to be approved only once. Chromebooks
+do not have the UUID, there the serial number is used if the kernel has
+`CONFIG_GOOGLE_VPD`. Otherwise the key is stored on the host. Anyone who has the
+image can pretend to be one of the hosts, so do not publish it.
 
 The agent is started again if it ends or stops responding, see `/var/log/vasama.log`
 for the reason. Details of a host tell if the agent is not the same as the one the

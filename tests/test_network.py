@@ -151,12 +151,12 @@ class Network(unittest.TestCase):
         self.store.create_image_secret()
         self.assertEqual(self.store.image_secret.read_text(), secret)
 
-        uuid = self.directory / "product_uuid"
+        uuid, serial = self.directory / "product_uuid", self.directory / "serial_number"
         keys = []
         for value in ("12345678-1234-4321-8765-0123456789AB", "12345678-1234-4321-8765-0123456789ab",
                       "12345678-1234-4321-8765-0123456789cd"):
             uuid.write_text(value + "\n")
-            keys.append(agent.derive_key(self.store.image_secret, uuid))
+            keys.append(agent.derive_key(self.store.image_secret, product_uuid=uuid, vpd_serial=serial))
         self.assertEqual(keys[0], keys[1])
         self.assertNotEqual(keys[0], keys[2])
         self.assertRegex(keys[0], "^[0-9a-f]{64}$")
@@ -166,7 +166,29 @@ class Network(unittest.TestCase):
                       "03000200-0400-0500-0006-000700080009"):
             uuid.write_text(value + "\n")
             with self.assertRaises(ValueError):
-                agent.derive_key(self.store.image_secret, uuid)
+                agent.derive_key(self.store.image_secret, product_uuid=uuid, vpd_serial=serial)
+
+        # The serial number is only used if there is no UUID.
+        def derive():
+            return agent.derive_key(self.store.image_secret, product_uuid=uuid, vpd_serial=serial)
+        serial.write_text("ABC123")
+        first = derive()
+        serial.write_text("ABC124")
+        self.assertNotEqual(derive(), first)
+        uuid.write_text("12345678-1234-4321-8765-0123456789ab\n")
+        self.assertEqual(derive(), keys[0])
+        uuid.unlink()
+        serial.write_text("ABC123")
+        self.assertEqual(derive(), first)
+
+        # Without those the key is stored.
+        path = self.directory / "stored.key"
+        with unittest.mock.patch.object(agent, "system_identity", side_effect=agent.NoIdentity("no")):
+            stored = agent.find_key(self.store.image_secret, path)
+            self.assertEqual(agent.find_key(self.store.image_secret, path), stored)
+        self.assertEqual(path.read_text().strip(), stored)
+        with self.assertRaises(OSError):
+            agent.find_key(self.directory / "missing", path)
 
     def test_certificate(self):
         # The key that signed the certificates must not be anywhere.
