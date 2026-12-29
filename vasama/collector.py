@@ -28,7 +28,7 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, lab, links, page,
-               registers, states, streams, suspend, switches, tests, traces)
+               power, registers, states, streams, suspend, switches, tests, traces)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -129,6 +129,7 @@ class Collector:
         self.database = database.Database(store.database)
         # Earlier versions used these.
         self.database.import_files(store.events, store.changes)
+        self.power = {}  # Runtime PM status, not in the topology because it changes often
         self.updated = {}  # Time of the last topology
         self.seen = {}
         self.pending = {}
@@ -289,6 +290,17 @@ class Collector:
             self.refresh()
             self.find_switches()
             self.changed.notify_all()
+
+    def update_power(self, agent, devices):
+        """The page asks for these, it is not loaded again when they change."""
+        power.check(devices)
+        with self.changed:
+            self.power[agent] = devices
+
+    def current_power(self):
+        with self.changed:
+            return {self.agents[i]["name"]: self.power[i]
+                    for i, online in self.online.items() if online and i in self.power}
 
     def save_topology(self, agent, name, host, now, changes):
         """Saves the topology if it changed. Needs the lock."""
@@ -971,6 +983,7 @@ class Collector:
                 "traceable": i in self.changeable and "trace" in self.allowed[i],
                 "writable": i in self.writable,
                 "last_seen": int(self.seen.get(i, 0)),
+                "power": self.power.get(i, []) if online else [],
                 "agent": self.version_of.get(i),
                 "agent_current": self.version_of.get(i) == self.agent_version,
             }
@@ -1374,6 +1387,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             after = urllib.parse.parse_qs(url.query).get("after", [""])[0]
             changed = collector.wait(after)
             self.reply(http.HTTPStatus.OK if changed else http.HTTPStatus.NO_CONTENT)
+        elif url.path == "/api/power":
+            self.reply(http.HTTPStatus.OK, json.dumps(collector.current_power()).encode(), "application/json")
         elif url.path == "/api/log":
             self.find_log(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/events":
@@ -1462,6 +1477,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 collector.update(agent, json.loads(body), age, offset if math.isfinite(offset) else 0)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid state from {agent[:16]}: {err}", file=sys.stderr)
+                self.reply(http.HTTPStatus.BAD_REQUEST)
+                return
+            self.reply(http.HTTPStatus.NO_CONTENT)
+        elif self.path == "/agent/power":
+            try:
+                collector.update_power(agent, json.loads(body))
+            except (ValueError, RecursionError) as err:
+                print(f"Invalid power status from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
                 return
             self.reply(http.HTTPStatus.NO_CONTENT)

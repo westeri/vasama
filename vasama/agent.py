@@ -16,6 +16,7 @@ import hmac
 import http.client
 import itertools
 import json
+import math
 import os
 import pathlib
 import platform
@@ -33,7 +34,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, kernellog, lab, registers, states, streams, suspend, topology, traces
+from . import changes, kernellog, lab, power, registers, states, streams, suspend, topology, traces
 
 BUS = pathlib.Path("/sys/bus/thunderbolt")  # Not there if the driver is not loaded
 
@@ -49,6 +50,10 @@ MAX_RETRY = 60
 MAX_QUEUED = 50
 MAX_STATES = 3  # These are around 1 MB each
 STATE = b"+"  # Lines that have the full state start with this
+
+POWER = b"~"  # Same for the runtime PM status
+POWER_INTERVAL = 5
+POWER_REFRESH = 30  # The times change even if nothing else does
 
 MAX_LOG = 50000
 LOG_BATCH = 500
@@ -188,6 +193,8 @@ class Reader:
         self.asked = False  # Send it even if nothing changed
         self.settle_end = 0
         self.discarded = 0
+        self.power = None
+        self.power_read = self.power_sent = -math.inf
         # These are for the full read.
         self.pipe = None
         self.contents = b""
@@ -212,6 +219,19 @@ class Reader:
             "name": self.name, "complete": True, "kernel": platform.release(), "time": time.time(),
             "errors": [], "nodes": [], "tunnels": [],
         }
+
+    def send_power(self):
+        """Sends the runtime PM status if it changed. This does not wake up the hardware."""
+        now = time.monotonic()
+        if now - self.power_read < POWER_INTERVAL:
+            return
+        self.power_read = now
+        found = power.read()
+        if power.is_same(self.power, found) and now - self.power_sent < POWER_REFRESH:
+            return
+        self.power, self.power_sent = found, now
+        self.output.write(POWER + json.dumps(found).encode() + b"\n")
+        self.output.flush()
 
     def send_quick(self, events=()):
         """Sends what can be found out without waking up the hardware."""
@@ -401,13 +421,14 @@ class Reader:
         self.send_quick()
 
         while os.waitpid(network, os.WNOHANG)[0] == 0:
-            timeout = 5
+            timeout = POWER_INTERVAL
             # Ends the whole process if it does not get here again, the init script starts it again.
             # This works also when it is stuck in tbtools.
             signal.alarm(LOOP_LIMIT)
             if self.change is None:
                 # This can be started by others too.
                 self.update_tracing()
+            self.send_power()
             # Reading the topology would fill the trace.
             if self.changed and self.pipe is None and not self.tracing and not self.suspending:
                 left = max(self.read_at, self.settled_at) - time.monotonic()
@@ -601,6 +622,10 @@ def is_state(line):
     return line.startswith(STATE)
 
 
+def is_topology(line):
+    return not line.startswith((STATE, POWER))
+
+
 def send_all(client, queue):
     """Sends everything in the queue. Returns the last status."""
     while queue:
@@ -610,11 +635,15 @@ def send_all(client, queue):
             status = client.post("/agent/full-state", state[len(STATE):], age)
             if status == http.HTTPStatus.NOT_FOUND:
                 status = http.HTTPStatus.NO_CONTENT  # Earlier collectors do not need these
+        elif state.startswith(POWER):
+            status = client.post("/agent/power", state[len(POWER):])
+            if status == http.HTTPStatus.NOT_FOUND:
+                status = http.HTTPStatus.NO_CONTENT
         else:
             status = client.post("/agent/state", state, age)
         if status == http.HTTPStatus.FORBIDDEN:
             # Only what is there when we are approved matters.
-            while any(not is_state(line) for _, line in itertools.islice(queue, 1, None)):
+            while any(is_topology(line) for _, line in itertools.islice(queue, 1, None)):
                 queue.popleft()
             break
         if status not in (http.HTTPStatus.NO_CONTENT, http.HTTPStatus.BAD_REQUEST,
@@ -784,6 +813,9 @@ def add_lines(waiting, lines):
     waiting.extend(lines)
     for old in [e for e in waiting if is_state(e[1])][:-MAX_STATES]:
         waiting.remove(old)
+    # Only the last one of these matters.
+    for old in [e for e in waiting if e[1].startswith(POWER)][:-1]:
+        waiting.remove(old)
 
 
 def send_loop(client, pipe):
@@ -807,13 +839,14 @@ def send_loop(client, pipe):
         if None in new:
             return
         add_lines(waiting, new)
-        last = next((line for _, line in reversed(new) if not is_state(line)), last)
+        last = next((line for _, line in reversed(new) if is_topology(line)), last)
 
         previous, wait = status, HEARTBEAT
         try:
-            if not waiting:
+            # The runtime PM status is sent all the time and the answer does not tell about the topology.
+            if all(line.startswith(POWER) for _, line in waiting):
                 status = client.post("/agent/ping")
-                if status in (http.HTTPStatus.CONFLICT, http.HTTPStatus.FORBIDDEN):
+                if last and status in (http.HTTPStatus.CONFLICT, http.HTTPStatus.FORBIDDEN):
                     # The collector was restarted and does not have it any more.
                     waiting.append((time.monotonic(), last))
             if waiting:

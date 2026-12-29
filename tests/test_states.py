@@ -268,6 +268,35 @@ class States(test_network.Network):
         self.assertLessEqual(sent.count("/agent/full-state"), 1 + agent.MAX_STATES)
         self.assertEqual(sent[-1], "/agent/full-state")
 
+    def test_restart_with_power(self):
+        """The topology is sent again even if the runtime PM status is sent all the time."""
+        read_end, write_end = os.pipe()
+        known, again = threading.Event(), threading.Event()
+        sent = []
+
+        def post(path, body=b"", age=0):
+            sent.append(path)
+            if path == "/agent/state":
+                (again if known.is_set() else known).set()
+            return 409 if path == "/agent/ping" and not again.is_set() else 204
+
+        thread = threading.Thread(target=agent.send_loop, daemon=True,
+                                  args=(types.SimpleNamespace(post=post), read_end))
+        thread.start()
+        with os.fdopen(write_end, "wb", 0) as f:
+            # Nothing to send again yet.
+            f.write(agent.POWER + b"[]\n")
+            for _ in range(50):
+                if "/agent/power" in sent:
+                    break
+                time.sleep(0.1)
+            f.write(b"{}\n")
+            self.assertTrue(known.wait(5))
+            f.write(agent.POWER + b"[]\n")
+            self.assertTrue(again.wait(5))
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+
 
 # Only the tests above, not the ones it inherits.
 for _name in dir(test_network.Network):
