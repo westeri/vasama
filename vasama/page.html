@@ -293,6 +293,9 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 :is(#log-latest, #trace-latest)[hidden] { display: block; visibility: hidden; }
 #trace-run { margin-right: auto; }
 #trace-run.recording, #trace-run.recording:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); color: var(--surface); }
+/* Usually it does not take this long. */
+#trace-run.busy { animation: busy .8s ease-in-out .7s infinite alternate; }
+@keyframes busy { to { opacity: .4; } }
 #trace-text { flex: 1 1 100px; min-width: 0; max-width: 190px; }
 #trace-run svg { display: block; margin: 3px 0; fill: currentColor; }
 .trace table { font: 12px/1.5 ui-monospace, monospace; color: var(--text); }
@@ -446,7 +449,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
       <div class="log-tools" id="trace-tools" hidden>
         <button type="button" id="trace-run"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path/></svg></button>
         <button type="button" id="trace-latest" hidden>Go to the latest</button>
-        <select id="trace-time" aria-label="Trace"></select>
+        <select id="trace-time" aria-label="Trace" hidden></select>
         <select id="trace-router" aria-label="Route"></select>
         <details class="menu" id="trace-type"><summary></summary><div></div></details>
         <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
@@ -3425,11 +3428,17 @@ const showSaved = restoreRegisters();
 
 // Control packets of the selected hosts, in the order they were sent and received.
 const TRACE_ROWS = 300, TRACE_NEAR = 400;
+const TRACE_KEPT = ["trace", "trace-time", "trace-router", "trace-pages"], MAX_KEPT = 1000000;
 const SAME_TRACE = 5;  // Seconds, the hosts are stopped at the same time
 let tracePackets = [], traceShown = [], traceRows = 0, traceAsked = 0, traceNote = "";
 // Places in tracePackets: the one that was selected last, and the ones that are open.
 let tracePicked = null, traceOpen = new Set();
 const traceBox = $("trace");
+let unloading = false;
+addEventListener("beforeunload", () => {
+  unloading = true;
+  setTimeout(() => { unloading = false; }, 2000);  // Downloads do this too
+});
 async function traceRequest(query) {
   const response = await fetch(`/api/trace?${query}`);
   if (response.status !== 200) throw new Error(`error ${response.status}`);
@@ -3475,8 +3484,10 @@ function traceControls(times) {
 }
 async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
   const mine = ++traceAsked;
-  traceControls(false);
+  // These stay as they are until there is something else to show.
+  traceControls(!$("trace-time").hidden);
   if (!traceHosts.length) {
+    traceControls(false);
     traceStatus("Select a host, or a link between two of them.");
     return;
   }
@@ -3485,6 +3496,7 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
     const groups = traceGroups(await Promise.all(traceHosts.map(traceTimes)));
     if (mine !== traceAsked) return;
     if (!groups.length) {
+      traceControls(false);
       traceStatus([traceNote, running ? "Tracing. Stop it to see the packets." : "Nothing has been traced yet."].filter(Boolean).join(" · "));
       return;
     }
@@ -3519,7 +3531,8 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
     else if (tracePicked !== null) goToPacket(tracePicked);
     else traceBox.scrollTop = 0;
   } catch (err) {
-    if (mine === traceAsked) traceStatus(`Could not get the trace: ${err.message}`);
+    // Loading the page again interrupts this.
+    if (mine === traceAsked && !unloading) traceStatus(`Could not get the trace: ${err.message}`);
   }
 }
 // What was not saved at that time cannot be selected.
@@ -3775,27 +3788,35 @@ function openPacket(tr, e) {
     }
   }
 }
+let traceBusy = false;
 // Asks the password only if it is not known yet.
 async function runTrace() {
+  if (traceBusy) return;
   const on = tracedHosts().filter(h => h.tracing), enabled = !on.length;
   const hosts = (enabled ? tracedHosts().filter(h => h.traceable) : on).map(h => h.name);
+  // The page is loaded again when the host tells this.
+  const setTracing = () => { for (const h of lab.hosts) if (hosts.includes(h.name)) h.tracing = enabled; };
   const action = {
     title: `${enabled ? "Start" : "Stop"} tracing on ${hosts.join(" and ")}`, ok: enabled ? "Start" : "Stop", hosts,
     text: enabled ? "Records all the control packets until it is stopped. The previous contents of the trace buffer of the kernel are lost."
                   : "Stops recording and gets the packets.",
     command: { operation: "trace", enabled },
-    after: () => { traceId = null; showTrace(); },
+    after: () => { setTracing(); traceId = null; showTrace(); },
   };
   let password = null;
   try { password = sessionStorage.getItem("change-password"); } catch { }
   if (!password) { change(action); return; }
   reading++;
   traceAsked++;
-  $("trace-run").disabled = true;
-  if (!enabled) traceStatus("Getting the packets…");
-  const { again, message } = await sendChange(action, password);
+  traceBusy = true;
+  $("trace-run").classList.add("busy");
+  if (!enabled && !tracePackets.length) traceStatus("Getting the packets…");
+  const { again, done, message } = await sendChange(action, password);
+  $("trace-run").classList.remove("busy");
+  traceBusy = false;
   reading--;
   if (again) { change(action); return; }
+  if (done) setTracing();
   traceId = null;
   traceNote = message;
   showTrace();
@@ -3845,6 +3866,12 @@ if (hasTrace) {
           text: $("trace-text").value, router: $("trace-router").value, rows: traceRows, top: traceBox.scrollTop,
           key: traceKey, picked: tracePicked, open: [...traceOpen] }));
       } catch { }
+      // This is shown until the packets are here again, so that nothing flickers.
+      try {
+        sessionStorage.removeItem("trace-shown");
+        const html = TRACE_KEPT.map(id => $(id).innerHTML);
+        if (tab === "trace" && html.join("").length < MAX_KEPT) sessionStorage.setItem("trace-shown", JSON.stringify(html));
+      } catch { }
     });
   }
 }
@@ -3863,6 +3890,14 @@ function restoreTrace() {
     // Show the new one if it was just stopped.
     if (sessionStorage.getItem("tab") !== "trace") { traceId = saved.id; return; }
     options("trace-router", [[saved.router, saved.router]], saved.router);
+    const shown = JSON.parse(sessionStorage.getItem("trace-shown"));
+    if (shown && tracedHosts().length) {
+      TRACE_KEPT.forEach((id, i) => { $(id).innerHTML = shown[i]; });
+      if (saved.id !== null) $("trace-time").value = saved.id;
+      $("trace-router").value = saved.router;
+      traceControls($("trace-time").options.length > 0);
+      traceBox.scrollTop = saved.top;
+    }
     return () => showTrace(saved.id, { rows: Math.max(TRACE_ROWS, saved.rows), top: saved.top });
   } catch { }
 }

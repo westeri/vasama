@@ -572,6 +572,9 @@ class Collector:
                 result = {"done": False, "margins": [], "message": "no result, it may have been done"
                           if request["started"] else "the host did not answer, nothing was done"}
             trace = None
+            if result["done"] and changes.is_trace(command) and agent in self.hosts:
+                # The host tells this too but it takes a while.
+                self.hosts[agent]["tracing"] = command["enabled"]
             if result["done"] and command == {"operation": "trace", "enabled": False}:
                 # The change was successful even if this is not.
                 try:
