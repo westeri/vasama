@@ -7,13 +7,15 @@ PROTOCOL_VERSIONS = {1: 4, 2: 5}
 HIGHEST = {"Maximal DPCD Rev": 3, "8b10b Maximal Link Rate": 3, "Maximal Lane Count": 2}
 
 
-@rule(Adapter, "8.2.2.6")
+def has_capabilities(adapter):
+    # The capabilities are for the connection so DP OUT may have none before that.
+    return (adapter.kind == "DisplayPort IN"
+            or adapter.kind == "DisplayPort OUT" and adapter["ADP_CS_4"]["Plugged"])
+
+
+@rule(Adapter, "8.2.2.6", when=has_capabilities)
 def dp_capabilities(adapter):
-    if adapter.kind not in ("DisplayPort IN", "DisplayPort OUT"):
-        return
-    # The capabilities are for the connection so there may be none before that.
-    if adapter.kind == "DisplayPort OUT" and not adapter["ADP_CS_4"]["Plugged"]:
-        return
+    """Capabilities of the DP adapter are valid, and the required ones are there."""
     fields, usb4 = adapter["DP_LOCAL_CAP"], adapter.router.version
     version, expected = fields["Protocol Adapter Version"], PROTOCOL_VERSIONS.get(usb4)
     if expected and version != expected:

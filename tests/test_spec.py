@@ -106,7 +106,7 @@ def raw_paths(paths):
             for hop, values in sorted(paths.items()) for i, value in enumerate(values)]
 
 
-def findings(created, major=2):
+def report(created, major=2):
     devices = [
         device(f"0-{route:x}", "device", route, generation=4 if major else 3,
                usb4_version={"major": major, "minor": 0} if major else None, registers=raw(registers),
@@ -115,10 +115,13 @@ def findings(created, major=2):
                          for number, values in adapters.items()])
         for route, registers, adapters in created
     ]
-    report = checks.from_state("host", tbtools.State.parse(json.dumps({
+    return checks.from_state("host", tbtools.State.parse(json.dumps({
         "format": 1, "tbtools": "0.8.0", "kernel": "7.4.0", "time": 1, "boot_time": 0,
         "errors": [], "devices": devices})))
-    return [f for f in report["findings"] if (f["reference"] or "").startswith("USB4 spec, section")
+
+
+def findings(created, major=2):
+    return [f for f in report(created, major)["findings"] if (f["reference"] or "").startswith("USB4 spec, section")
             and "TBT3-Compatible mode," not in f["message"]]
 
 
@@ -216,6 +219,35 @@ class Rules(unittest.TestCase):
                 self.assertEqual((found[0]["severity"], found[0]["reference"]),
                                  (rules[name].severity, rules[name].reference))
                 self.assertEqual(found[0]["node"], "0-3" if router else "0-0")
+
+    def test_results(self):
+        def results(*args):
+            rules = report(*args)["rules"]
+            self.assertEqual(rules["routers"], 2)
+            return {r.name: (found["checked"], found["failed"])
+                    for r, found in zip(spec.RULES, rules["rules"])}
+
+        created = routers()
+        found = results(created)
+        self.assertEqual({failed for _, failed in found.values()}, {0})
+        self.assertEqual(found["router_ready"], (2, 0))
+        self.assertEqual(found["host_wakes"], (1, 0))
+        self.assertEqual(found["dp_capabilities"], (2, 0))
+        self.assertEqual(found["path_output"], (2, 0))
+        # There are no such paths.
+        self.assertEqual(found["path_shared_buffers"], (0, 0))
+        for number in 6, 7:
+            created[HUB][2][number]["ADP_CS_6"] = 1
+        self.assertEqual(results(created)["protocol_adapter_errors"], (9, 2))
+        found = results(routers(), None)
+        self.assertEqual(found["router_ready"], (0, 0))
+        self.assertEqual(found["max_adapter"], (2, 0))
+
+    def test_titles(self):
+        """The page shows these."""
+        for r in spec.RULES:
+            with self.subTest(rule=r.name):
+                self.assertTrue(r.title)
 
     def test_all_are_tested(self):
         """Each rule has a case here, and there are no two with the same name."""

@@ -334,8 +334,8 @@ switch has been without power, add `identity()` too.
 ## USB4 specification
 
 Registers that are against the USB4 specification are shown with the other problems. The rules are
-in `vasama/spec`. Nothing is changed in the hardware, so these find only what can be seen from the
-registers.
+in `vasama/spec`, and the page has a list of them after the problems. Nothing is changed in the
+hardware, so these find only what can be seen from the registers.
 
 To add one, write a function to the file where it belongs. It gets each target of the routers, and
 yields what is wrong:
@@ -343,15 +343,18 @@ yields what is wrong:
 ```python
 @rule(Adapter, "8.2.2.1")
 def adapter_number(adapter):
+    """Adapter Number matches the adapter."""
     number = adapter["ADP_CS_3"]["Adapter Number"]
     if number != adapter.number:
         yield f"Adapter Number in ADP_CS_3 is {number} but this is adapter {adapter.number}"
 ```
 
 The target is `Router`, `Adapter`, `Port` (USB4 port), `Link` (USB4 port that has the link up) or
-`Path` (enabled path), and then comes the section of the specification. The rule is not run if the
-router does not have the register, or if it is a TBT3 router and `tbt3=True` is not given. Add also
-a case to `CASES` in `tests/test_spec.py` that breaks the register, the tests fail if there is none.
+`Path` (enabled path), and then comes the section of the specification. If it is only for some of
+them, add for example `when=lambda a: a.is_lane`. The rule is not run if the router does not have
+the register, or if it is a TBT3 router and `tbt3=True` is not given. The docstring is what must be
+true, and it is shown in the page. Add also a case to `CASES` in `tests/test_spec.py` that breaks
+the register, the tests fail if there is none.
 
 ## Tests from the command line
 

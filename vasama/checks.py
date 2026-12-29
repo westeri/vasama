@@ -52,6 +52,7 @@ class Input:
         self.state = state
         self.routers = {(d.domain, d.route): d for d in state.find_devices() if d.is_router}
         self.entries = state.trace()
+        self.rules = None  # What was checked by check_spec()
 
     def trace(self):
         if self.entries is None:
@@ -364,7 +365,8 @@ def check_sleep(data):
 
 def check_spec(data):
     """The rules are in their own files, see spec/__init__.py."""
-    for severity, message, device, adapter, reference in spec.failures(data.routers.values()):
+    failures, data.rules = spec.check(data.routers.values())
+    for severity, message, device, adapter, reference in failures:
         yield finding(severity, message, device.domain, device.route, adapter, reference=reference)
 
 
@@ -427,7 +429,8 @@ def lost_entries(state):
 
 def nothing(name, reason):
     """Returns the same as from_state() when there is nothing to check."""
-    return {"host": name, "findings": [], "skipped": [{"check": "Everything", "reason": reason}]}
+    return {"host": name, "findings": [], "rules": None,
+            "skipped": [{"check": "Everything", "reason": reason}]}
 
 
 def has_trace(contents):
@@ -473,4 +476,4 @@ def from_state(name, state, last=None):
         f["node"] = f"{f['domain']}-{f['route']:x}"
         f["time"] = None if f["timestamp"] is None else round(start + f["timestamp"], 6)
     findings.sort(key=lambda f: (f["timestamp"] or 0, SEVERITIES.index(f["severity"])))
-    return {"host": name, "findings": findings, "skipped": skipped}
+    return {"host": name, "findings": findings, "skipped": skipped, "rules": data.rules}

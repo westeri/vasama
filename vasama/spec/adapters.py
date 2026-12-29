@@ -20,6 +20,7 @@ VENDOR_SPECIFIC = 0xff
 
 @rule(Adapter, "8.2.2")
 def adapter_capabilities(adapter):
+    """Adapter has the capabilities of its type."""
     required = (LANE_0 if adapter.lane == 0 else LANE if adapter.lane == 1
                 else PROTOCOL if adapter.is_protocol else set())
     # Do not complain if the state does not have all the registers.
@@ -30,6 +31,7 @@ def adapter_capabilities(adapter):
 
 @rule(Adapter, "8.2.2.1")
 def adapter_type(adapter):
+    """Type of the adapter is valid, and in this version of USB4."""
     fields = adapter["ADP_CS_2"]
     kind = (fields["Adapter Type Protocol"], fields["Adapter Type Version"],
             fields["Adapter Type Sub-type"])
@@ -42,16 +44,16 @@ def adapter_type(adapter):
 
 @rule(Adapter, "8.2.2.1", tbt3=True)
 def adapter_number(adapter):
+    """Adapter Number matches the adapter."""
     number = adapter["ADP_CS_3"]["Adapter Number"]
     if number != adapter.number:
         yield f"Adapter Number in ADP_CS_3 is {number} but this is adapter {adapter.number}"
 
 
-@rule(Adapter, "8.2.2.1")
+# Anything goes in the lane 1 adapters.
+@rule(Adapter, "8.2.2.1", when=lambda a: a.lane != 1)
 def counters(adapter):
-    # Anything goes in the lane 1 adapters.
-    if adapter.lane == 1:
-        return
+    """What is told about the counters does not conflict."""
     fields = adapter["ADP_CS_1"]
     if fields["Counters Configuration Space Flag"] and not fields["Max Counter Sets"]:
         yield "Counters are supported according to ADP_CS_1 but Max Counter Sets is 0"
@@ -60,11 +62,9 @@ def counters(adapter):
         yield "Locking of the bytes counter is supported according to ADP_CS_1 but the counter is not"
 
 
-@rule(Adapter, "8.2.2.1")
+@rule(Adapter, "8.2.2.1", when=lambda a: not a.is_lane)
 def protocol_adapter_errors(adapter):
-    """These are only for the lane adapters."""
-    if adapter.is_lane:
-        return
+    """Lock and the link errors are only in the lane adapters."""
     for register, name in (("ADP_CS_3", "HEC Error"), ("ADP_CS_3", "Flow Control Error"),
                            ("ADP_CS_4", "Lock"), ("ADP_CS_6", "HEC Errors"),
                            ("ADP_CS_8", "ECC Errors")):

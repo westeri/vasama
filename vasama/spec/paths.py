@@ -8,6 +8,7 @@ MIN_CONTROL_CREDITS = 2
 
 @rule(Path, "8.2.3", severity="error", tbt3=True)
 def path_output(path):
+    """Paths go to an adapter that is there, and to HopID it supports."""
     number, hop = path["Output Adapter"], path["Output HopID"]
     output = path.router.adapter(number)
     if not output:
@@ -25,7 +26,7 @@ def path_output(path):
 
 @rule(Router, "8.2.3", severity="error", tbt3=True)
 def shared_output(router):
-    """Packets of two paths cannot be told apart if both have the same output."""
+    """Two paths do not have the same output, the packets could not be told apart."""
     outputs = {}
     for path in Path.all(router):
         outputs.setdefault((path["Output Adapter"], path["Output HopID"]), []).append(path)
@@ -37,38 +38,43 @@ def shared_output(router):
 
 @rule(Path, "8.2.3.3", severity="error", tbt3=True)
 def path_scheduling(path):
+    """Paths have weight, and priority is 1-7."""
     if not path["Weight"]:
         yield f"Weight of the path with HopID {path.hop} is 0"
     if not 1 <= path["Priority"] <= 7:
         yield f"Priority of the path with HopID {path.hop} is {path['Priority']}, it must be 1-7"
 
 
-@rule(Path, "8.2.3", severity="error", tbt3=True)
+# The number of counters is not valid in the lane 1 adapters.
+@rule(Path, "8.2.3", severity="error", tbt3=True,
+      when=lambda p: p["Counter Enable"] and p.adapter.lane != 1)
 def path_counter(path):
-    # The number of counters is not valid in the lane 1 adapters.
-    if path["Counter Enable"] and path.adapter.lane != 1:
-        sets = path.adapter["ADP_CS_1"]["Max Counter Sets"]
-        if path["Counter ID"] >= sets:
-            yield (f"Path with HopID {path.hop} uses counter {path['Counter ID']} but there are only"
-                   f" {sets}")
+    """Paths use a counter that is there."""
+    sets = path.adapter["ADP_CS_1"]["Max Counter Sets"]
+    if path["Counter ID"] >= sets:
+        yield (f"Path with HopID {path.hop} uses counter {path['Counter ID']} but there are only"
+               f" {sets}")
 
 
-@rule(Path, "5.3.2.1", severity="error", tbt3=True)
+# These are used only in the lane adapters.
+@rule(Path, "5.3.2.1", severity="error", tbt3=True,
+      when=lambda p: p.adapter.is_lane and p.is_dedicated)
 def path_credits(path):
-    # These are used only in the lane adapters.
-    if path.adapter.is_lane and path.is_dedicated and not path["Path Credits Allocated"]:
+    """Paths with dedicated flow control have credits."""
+    if not path["Path Credits Allocated"]:
         yield f"Path with HopID {path.hop} has flow control but no credits"
 
 
-@rule(Path, "8.2.2.1", severity="error")
+@rule(Path, "8.2.2.1", severity="error", when=lambda p: p.adapter.lane == 0 and p.is_shared)
 def path_shared_buffers(path):
-    if (path.adapter.lane == 0 and path.is_shared
-            and not path.adapter["ADP_CS_3"]["Shared Buffering Capable"]):
+    """Paths use shared buffers only if the port supports them."""
+    if not path.adapter["ADP_CS_3"]["Shared Buffering Capable"]:
         yield f"Path with HopID {path.hop} uses shared buffers but the port does not support them"
 
 
 @rule(Port, "5.3.2.1", severity="error", tbt3=True)
 def port_buffers(port):
+    """Paths do not use more buffers than the port has."""
     fields = port["ADP_CS_4"]
     total, used = fields["Total Buffers"], fields["Non-Flow Controlled Buffers"]
     # The buffers are for both lanes.
@@ -82,10 +88,10 @@ def port_buffers(port):
         yield f"The paths have {used} buffers but Total Buffers in ADP_CS_4 is {total}"
 
 
-@rule(Adapter, "5.3.2.1", severity="error")
+@rule(Adapter, "5.3.2.1", severity="error", when=lambda a: a.lane == 0 or a.is_host_interface)
 def control_credits(adapter):
-    if adapter.lane == 0 or adapter.is_host_interface:
-        for path in adapter.paths():
-            if path.hop == 0 and path["Path Credits Allocated"] < MIN_CONTROL_CREDITS:
-                yield (f"Path 0 has {path['Path Credits Allocated']} credits, it must have at least"
-                       f" {MIN_CONTROL_CREDITS}")
+    """Path 0 has at least 2 credits."""
+    for path in adapter.paths():
+        if path.hop == 0 and path["Path Credits Allocated"] < MIN_CONTROL_CREDITS:
+            yield (f"Path 0 has {path['Path Credits Allocated']} credits, it must have at least"
+                   f" {MIN_CONTROL_CREDITS}")

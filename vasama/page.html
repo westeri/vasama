@@ -302,6 +302,11 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .problems td:not(:last-child) { white-space: nowrap; }
 .problems .error td:first-child { color: var(--bad); }
 .problems .warning td:first-child { color: var(--busy); }
+#rules { margin-top: 14px; }
+#rules summary { cursor: pointer; color: var(--ink-2); }
+#rules table { margin-top: 6px; }
+#rules .passed td:first-child { color: var(--good); }
+#rules .failed td:first-child { color: var(--bad); }
 .problems p { margin: 10px 0 0; color: var(--ink-2); }
 .history td:last-child { text-align: right; padding: 2px 4px; }
 .history td button { padding: 1px 8px; }
@@ -461,6 +466,7 @@ const lab = JSON.parse(document.getElementById("lab").textContent);
 const $ = id => document.getElementById(id);
 
 // Everything that comes from the data goes through these so it is always text.
+const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 function add(parent, name, attrs = {}, text) {
   const svg = parent.namespaceURI === "http://www.w3.org/2000/svg" || name === "svg";
   const e = svg ? document.createElementNS("http://www.w3.org/2000/svg", name)
@@ -2586,6 +2592,32 @@ function drawProblems() {
   for (const c of lab.checks) for (const s of c.skipped) {
     add(box, "p", {}, `Not checked${manyHosts ? ` on ${c.host}` : ""}: ${s.check} (${s.reason})`);
   }
+  drawRules(box);
+}
+// What was checked against the USB4 specification, what is wrong is with the other problems.
+function drawRules(box) {
+  const found = lab.checks.map(c => c.rules).filter(r => r && r.routers);
+  if (!found.length) return;
+  // The rules are the same for all the hosts.
+  const sum = (i, name) => found.reduce((n, r) => n + r.rules[i][name], 0);
+  const rules = found[0].rules.map((r, i) => ({ ...r, checked: sum(i, "checked"), failed: sum(i, "failed") }));
+  const failed = rules.filter(r => r.failed), passed = rules.filter(r => r.checked && !r.failed), others = rules.filter(r => !r.checked);
+  const details = add(box, "details", { id: "rules" });
+  try { details.open = sessionStorage.getItem("rules") !== null; } catch { }
+  details.addEventListener("toggle", () => {
+    try { details.open ? sessionStorage.setItem("rules", "1") : sessionStorage.removeItem("rules"); } catch { }
+  });
+  add(details, "summary", {}, [
+    `${count(rules.length, "rule")} of the USB4 specification in ${count(found.reduce((n, r) => n + r.routers, 0), "router")}`,
+    failed.length ? `✗ ${failed.length} failed` : null, `✓ ${passed.length} passed`,
+    others.length ? `${others.length} had nothing to check` : null].filter(Boolean).join(" · "));
+  const t = add(details, "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
+  for (const c of ["Result", "Section", "Checked", "Rule"]) add(head, "th", { scope: "col" }, c);
+  for (const r of [...failed, ...passed, ...others]) {
+    const tr = add(body, "tr", { class: r.failed ? "failed" : r.checked ? "passed" : "" });
+    for (const c of [r.failed ? "✗ failed" : r.checked ? "✓ passed" : "–", r.section,
+                     r.failed ? `${r.failed} of ${count(r.checked, r.target)}` : r.checked ? count(r.checked, r.target) : "nothing", r.rule]) add(tr, "td", {}, c);
+  }
 }
 if (lab.checks) {
   $("tab-problems").hidden = false;
@@ -2824,7 +2856,6 @@ for (const p of live && past === null && lab.pending || []) {
   add(box, "code", {}, `python3 -m vasama collector approve ${p.id} NAME`);
 }
 
-const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 const all = lab.hosts.flatMap(h => h.nodes);
 $("summary").textContent = starting ? `Waiting for ${count(awaited.length, "host")}` : [count(lab.hosts.length, "host"),
   count(all.filter(n => n.kind === "router" && n.route !== 0).length, "device router"),

@@ -9,40 +9,52 @@ class Missing(Exception):
 
 
 class Rule:
-    def __init__(self, function, target, section, severity, tbt3):
-        self.function, self.target = function, target
-        self.reference = f"USB4 spec, section {section}"
-        self.severity, self.tbt3 = severity, tbt3
+    def __init__(self, function, target, section, severity, tbt3, when):
+        self.function, self.target, self.section = function, target, section
+        self.severity, self.tbt3, self.when = severity, tbt3, when
         self.name = function.__name__
+        self.title = (function.__doc__ or "").split("\n")[0].rstrip(".")
+        self.reference = f"USB4 spec, section {section}"
 
     def run(self, router):
-        """Returns the messages, and numbers of the adapters each one is about."""
+        """Returns how many targets were checked and how many of them failed, and the messages.
+
+        Each message has numbers of the adapters it is about.
+        """
+        checked = failed = 0
         found = {}
         if router.version is None and not self.tbt3:
-            return found
+            return checked, failed, found
         for target in self.target.all(router):
             try:
-                for message in self.function(target):
-                    numbers = found.setdefault(message, [])
-                    if target.number is not None and target.number not in numbers:
-                        numbers.append(target.number)
+                if self.when and not self.when(target):
+                    continue
+                messages = list(self.function(target))
             except Missing:
                 # Not all the routers have all the registers.
                 continue
-        return found
+            checked += 1
+            failed += bool(messages)
+            for message in messages:
+                numbers = found.setdefault(message, [])
+                if target.number is not None and target.number not in numbers:
+                    numbers.append(target.number)
+        return checked, failed, found
 
 
-def rule(target, section, severity="warning", tbt3=False):
+def rule(target, section, severity="warning", tbt3=False, when=None):
     """Adds the function to the rules.
 
     It is called with each target (Router, Adapter, Port, Link or Path) of each router, and yields a
     message for everything that is wrong. There must not be any if the router works as it should. If
     it reads a register that is not there it is not run for that target.
 
-    The section is from the USB4 specification. Set tbt3 if this is the same in the TBT3 routers.
+    The section is from the USB4 specification. Set tbt3 if this is the same in the TBT3 routers. If
+    it is only for some of the targets, when tells if it is for the given one. First line of the
+    docstring is what must be true, that is shown in the page.
     """
     def add(function):
-        RULES.append(Rule(function, target, section, severity, tbt3))
+        RULES.append(Rule(function, target, section, severity, tbt3, when))
         return function
     return add
 
@@ -65,6 +77,7 @@ class Registers:
 
 
 class Router(Registers):
+    name = "router"
     number = None
 
     def __init__(self, device):
@@ -130,6 +143,8 @@ class Router(Registers):
 class Adapter(Registers):
     """Adapter that is in use. In lane adapters the lane is 0 or 1, in others it is None."""
 
+    name = "adapter"
+
     def __init__(self, router, adapter):
         super().__init__(adapter)
         self.router = router
@@ -162,6 +177,8 @@ class Adapter(Registers):
 class Port:
     """USB4 port, registers are the ones of the lane 0 adapter."""
 
+    name = "port"
+
     def __init__(self, lane0):
         self.lane0, self.lane1 = lane0, lane0.lane1
         self.router, self.number = lane0.router, lane0.number
@@ -181,6 +198,8 @@ class Port:
 class Link(Port):
     """USB4 port that has the link up."""
 
+    name = "link"
+
     @property
     def is_lane1_active(self):
         return bool(self.lane1 and self.lane1.source.link_generation)
@@ -192,6 +211,8 @@ class Link(Port):
 
 class Path:
     """Enabled path through the router. Fields of both registers are read with path["Valid"]."""
+
+    name = "path"
 
     def __init__(self, adapter, hop, fields):
         self.adapter, self.router = adapter, adapter.router

@@ -8,36 +8,37 @@ BOTH_WIDTHS = 0x3
 
 
 def differs(port, register, *names):
-    if port.lane1:
-        ours, others = port[register], port.lane1[register]
-        for name in names:
-            if ours[name] != others[name]:
-                yield (f"{name} in {register} is {ours[name]:#x} in lane 0 but"
-                       f" {others[name]:#x} in lane 1")
+    ours, others = port[register], port.lane1[register]
+    for name in names:
+        if ours[name] != others[name]:
+            yield (f"{name} in {register} is {ours[name]:#x} in lane 0 but {others[name]:#x} in"
+                   " lane 1")
 
 
-@rule(Port, "8.2.2.3")
+@rule(Port, "8.2.2.3", when=lambda p: p.lane1)
 def lanes_support_same(port):
+    """Both lanes support the same speeds and widths."""
     yield from differs(port, "LANE_ADP_CS_0", "Supported Link Speeds", "Supported Link Widths")
 
 
-@rule(Link, "8.2.2.4")
+# Lane 1 is allowed to ignore the target speed, and the width is not used with Gen 4. These can be
+# different for a moment when lane 1 is disabled to change the width.
+@rule(Link, "8.2.2.4", when=lambda l: l.generation < 4 and l.is_lane1_active)
 def lanes_have_same_target(link):
-    # Lane 1 is allowed to ignore the target speed, and the width is not used with Gen 4. These can
-    # be different for a moment when lane 1 is disabled to change the width.
-    if link.generation < 4 and link.is_lane1_active:
-        yield from differs(link, "LANE_ADP_CS_1", "Target Link Width")
+    """Both lanes have the same target width."""
+    yield from differs(link, "LANE_ADP_CS_1", "Target Link Width")
 
 
-@rule(Link, "8.2.2.3")
+# The values are valid only when the lane is active.
+@rule(Link, "8.2.2.3", when=lambda l: l.is_lane1_active)
 def lanes_run_the_same(link):
-    # The values are valid only when the lane is active.
-    if link.is_lane1_active:
-        yield from differs(link, "LANE_ADP_CS_1", "Current Link Speed", "Negotiated Link Width")
+    """Both lanes have the same current speed and width."""
+    yield from differs(link, "LANE_ADP_CS_1", "Current Link Speed", "Negotiated Link Width")
 
 
 @rule(Port, "8.2.2.3")
 def supported_links(port):
+    """Required speeds and widths are supported, and asymmetric link only with Gen 4."""
     fields = port["LANE_ADP_CS_0"]
     speeds = fields["Supported Link Speeds"]
     if fields["Supported Link Widths"] != BOTH_WIDTHS:
@@ -52,6 +53,7 @@ def supported_links(port):
 
 @rule(Link, "8.2.2.3")
 def low_power_states(link):
+    """Enabled CL states are supported."""
     for name in "CL0s", "CL1", "CL2":
         # This is not used with Gen 4.
         if name == "CL0s" and link.generation == 4:
@@ -62,6 +64,7 @@ def low_power_states(link):
 
 @rule(Link, "8.2.2.4")
 def port_status(link):
+    """Status of the port is right for a link that is up."""
     fields = link["PORT_CS_18"]
     if not fields["Router Detected"]:
         yield "The link is up but Router Detected is not set in PORT_CS_18"
@@ -74,6 +77,7 @@ def port_status(link):
 
 @rule(Link, "8.2.2.4")
 def rs_fec(link):
+    """RS-FEC is enabled only for the speed of the link."""
     for generation in 2, 3:
         name = f"RS-FEC Enabled (Gen {generation})"
         if link["PORT_CS_18"][name] and link.generation != generation:
