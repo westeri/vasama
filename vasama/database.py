@@ -458,6 +458,10 @@ class Database:
             db.execute("DELETE FROM traces WHERE id <= ?", (number - MAX_TRACES,))
         return number
 
+    def remove_trace(self, number):
+        with self.lock, self.connection as db:
+            db.execute("DELETE FROM traces WHERE id = ?", (number,))
+
     def traces(self, host):
         """Returns traces of the host without the contents, the newest first."""
         with self.lock:

@@ -5,7 +5,8 @@ import time
 
 from .. import links
 from ..links import Refused
-from ..runs import Failure, Number, Run
+from ..runs import SPEC, Failure, Number, Run
+from ..spec import packets
 
 INTERVAL = 0.3
 BACK_TIME = 60  # Hubs can have many devices behind them
@@ -25,6 +26,7 @@ class ResetTest(Run):
                [(n, f"{n} times") for n in (10, 20, 50, 100, 500)]),
         Number("pause", "Pause", 5, ("-p", "--pause"), "seconds between the resets, 5 by default", 0, 3600,
                [(0, "None"), (5, "5 seconds"), (30, "30 seconds"), (60, "1 minute")], metavar="SECONDS"),
+        SPEC,
     )
 
     @classmethod
@@ -38,6 +40,10 @@ class ResetTest(Run):
         self.command = {"operation": "reset-port", "device": node["id"], "uuid": node["uuid"],
                         "adapter": port["adapter"]}
         self.expected = links.behind(data, link)
+        # The driver disables lane 1 if only one is used.
+        speed = link["link"]
+        self.lanes = 2 if speed and max(speed["rx_lanes"], speed["tx_lanes"]) > 1 else 1
+        self.port = (node["domain"], node["route"]), port["adapter"]
         self.results["done"] = 0
 
     def execute(self):
@@ -46,7 +52,7 @@ class ResetTest(Run):
             if number > 1:
                 self.wait(self.settings["pause"])
             self.show(f"Reset {number} of {count}, waiting for the link…", (number - 1) / count)
-            with self.attempt(f"reset {number} of {count}"):
+            with self.attempt(f"reset {number} of {count}"), self.traced([self.host], self.check_packets):
                 before = self.count_removed()
                 self.disconnects += 1
                 result = self.change(self.host, self.command)
@@ -55,6 +61,9 @@ class ResetTest(Run):
                 self.wait_back(before, result["time"])
                 with self.lock:
                     self.results["done"] += 1
+
+    def check_packets(self, trace, nodes):
+        return packets.check_reset(trace, nodes, *self.port, self.lanes)
 
     def count_removed(self):
         device = next(d for d in self.link["peers"] or [self.link["device"]] if d["host"] == self.host)

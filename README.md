@@ -356,6 +356,11 @@ the register, or if it is a TBT3 router and `tbt3=True` is not given. The docstr
 true, and it is shown in the page. Add also a case to `CASES` in `tests/test_spec.py` that breaks
 the register, the tests fail if there is none.
 
+Some of the registers are changed by the driver right after a port is reset or the host resumes, so
+these can be seen only from the control packets. The reset and suspend tests check them with
+`--spec`, or with the same setting in the page. The result has a list of what was checked, and the
+traces that have something wrong are kept. The rules are in `vasama/spec/packets.py`.
+
 ## Tests from the command line
 
 The collector runs the tests of the links, hosts and switches, so the page can be closed in the meantime. All

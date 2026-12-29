@@ -9,10 +9,11 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import client, collector, lab, links, runs, streams, switches, tests
+from vasama import client, collector, lab, links, runs, streams, switches, tests, traces
 from vasama.tests import link as link_test, plug as plug_test, reset as reset_test
 from vasama.tests import suspend as suspend_test, swap as swap_test
 
+from . import test_packets
 from .test_topology import HOST_UUID, PEER_UUID
 
 LINK = {"mode": "USB4", "rx_speed": 20, "rx_lanes": 2, "tx_speed": 20, "tx_lanes": 2}
@@ -103,13 +104,16 @@ class Runs(unittest.TestCase):
     def serve(self, agent):
         name = {"a": "lab1", "b": "lab2"}[agent]
         while not self.ended:
-            request = self.collector.take_request(agent, ["registers", "changes", "data", "suspend", "refresh"])
+            request = self.collector.take_request(agent, ["registers", "changes", "data", "suspend", "refresh", "trace"])
             if not request:
                 return
             command = request["command"]
             if command == lab.REFRESH:
                 self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "margins": []})
                 self.send(agent, {**(self.now.get(agent) or self.hosts[agent]), "time": time.time()})
+                continue
+            if traces.is_read(command):
+                self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "trace": self.trace})
                 continue
             self.commands.append((name, command))
             result = {"id": request["id"], "done": True, "message": "", "margins": []}
@@ -426,6 +430,84 @@ class Runs(unittest.TestCase):
               unittest.mock.patch.object(reset_test, "BACK_TIME", 0.1)):
             run = self.run_test("reset", count=1)
         self.assertIn("lab1 0-301 did not come back", run["reason"])
+
+    # Checks of the control packets
+
+    def packets(self, *events, lost=0):
+        """Trace where the port of the first host is reset, events are lane adapter and is it unplug."""
+        trace = test_packets.Trace()
+        trace.write("0", 1, "PORT_CS_19", 100, **{"Downstream Port Reset": 1})
+        for adapter, unplug in events:
+            trace.event("0", adapter, unplug)
+        for e in trace.entries:
+            e.update(space=None, offset=None, name=None, task="x")
+            e["registers"] = [[offset or 0, i] for offset, i in e["registers"]]
+        return {**trace.contents(), "lost": lost, "raw": ""}
+
+    def reset_traced(self, trace, **settings):
+        node = host(HOST_UUID, peer("0-1", PEER_UUID, 1))
+        node["nodes"][0]["usb4_version"] = "2.0"
+        self.connect(node)
+        self.trace = trace
+
+        def answer(name, command):
+            if command["operation"] == "reset-port":
+                self.send("a", host(HOST_UUID))
+                threading.Timer(0.05, self.send, "a").start()
+            return {}
+        self.answer = answer
+        with unittest.mock.patch.object(reset_test, "INTERVAL", 0.01):
+            return self.run_test("reset", pause=0, spec=True, **settings)
+
+    GOOD = (1, True), (1, False), (2, False)
+
+    def test_packets(self):
+        run = self.reset_traced(self.packets(*self.GOOD), count=2)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(self.operations(), ["trace", "reset-port", "trace"] * 2)
+        spec = run["results"]["spec"]
+        self.assertEqual([(r["checked"], r["failed"]) for r in spec["rules"]], [(2, 0), (4, 0), (4, 0), (0, 0)])
+        # These are not needed if there is nothing wrong.
+        self.assertEqual(self.collector.database.traces("lab1"), [])
+        self.assertIn("USB4 spec 6.3.1: Routers have the default values after they were disconnected: not checked",
+                      client.report(run))
+
+    def test_packets_fail(self):
+        run = self.reset_traced(self.packets(*self.GOOD[:2]), count=2)
+        self.assertEqual((run["outcome"], run["reason"]), ("failed", "1 rule of the USB4 specification failed"))
+        # All of them were done because the link works.
+        self.assertEqual(run["results"]["done"], 2)
+        self.assertEqual(len(self.collector.database.traces("lab1")), 2)
+        self.assertIn("    0-0 adapter 2: there was no plug event after the unplug event", client.report(run))
+
+    def test_packets_are_lost(self):
+        run = self.reset_traced(self.packets(lost=5), count=1)
+        self.assertEqual((run["outcome"], run["results"]["spec"]), ("passed", {"rules": [], "skipped": 1}))
+        self.assertIn("1 of the traces did not have all the packets", client.report(run))
+
+    def test_tracing_is_stopped(self):
+        with unittest.mock.patch.object(reset_test.ResetTest, "wait_back", side_effect=runs.Failure("x")):
+            run = self.reset_traced(self.packets(*self.GOOD), count=1)
+        self.assertEqual(run["reason"], "x (reset 1 of 1)")
+        self.assertEqual(self.commands[-1], ("lab1", {"operation": "trace", "enabled": False}))
+        # What was traced is there even if the link did not come back.
+        self.assertEqual(run["results"]["spec"]["rules"][0]["checked"], 1)
+
+    def test_tracing_does_not_start(self):
+        self.connect()
+        self.answer = lambda name, command: {"done": False, "message": "tracing is on already"}
+        run = self.run_test("reset", count=2, spec=True, keep_going=True)
+        self.assertEqual((run["outcome"], run["reason"]), ("failed", "could not trace lab1: tracing is on already"))
+        # Somebody else has started it.
+        self.assertEqual(self.operations(), ["trace"])
+
+    def test_suspend_packets(self):
+        self.trace = self.packets()
+        self.connect()
+        run = self.suspend(count=1, spec=True)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(self.operations(), ["trace", "suspend", "trace"])
+        self.assertEqual([r["checked"] for r in run["results"]["spec"]["rules"]], [0] * 4)
 
     # Suspend test
 

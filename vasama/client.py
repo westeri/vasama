@@ -103,6 +103,17 @@ def exit_status(outcome):
     return {"passed": PASSED, "failed": FAILED}.get(outcome, NOT_RUN)
 
 
+def report_rules(spec):
+    lines = []
+    for r in spec["rules"]:
+        state = "failed" if r["failed"] else "passed" if r["checked"] else "not checked"
+        lines.append(f"  USB4 spec {r['section']}: {r['rule']}: {state}")
+        lines += [f"    {p}" for p in r["problems"]]
+    if spec["skipped"]:
+        lines.append(f"  {spec['skipped']} of the traces did not have all the packets so they were not checked")
+    return lines
+
+
 def report(run):
     """Returns the result as text."""
     results = run["results"]
@@ -114,6 +125,8 @@ def report(run):
         lines += [f"  {r['name']}: no {test} margin, {reason}" for test, reason in r["failed"].items()]
     if len(results["failures"]) > 1:
         lines += [f"  {f['where']}: {f['reason']}" for f in results["failures"]]
+    if "spec" in results:
+        lines += report_rules(results["spec"])
     lines += [f"  Kernel of {f['host']}: {f['message']}" + (f" ({f['count']} times)" if f["count"] > 1 else "")
               for f in results["kernel"]]
     return "\n".join(lines)

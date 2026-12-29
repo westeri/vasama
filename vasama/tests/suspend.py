@@ -5,7 +5,8 @@ import time
 
 from .. import suspend
 from ..links import Refused
-from ..runs import BACK_TIME, INTERVAL, SETTLE, Choice, Failure, HostRun, Number
+from ..runs import BACK_TIME, INTERVAL, SETTLE, SPEC, Choice, Failure, HostRun, Number
+from ..spec import packets
 
 
 class SuspendTest(HostRun):
@@ -27,6 +28,7 @@ class SuspendTest(HostRun):
                ("-s", "--state"), "s2idle by default", {s: s for s in suspend.STATES}),
         Number("pause", "Pause", 5, ("-p", "--pause"), "seconds between these, 5 by default", 0, 3600,
                [(0, "None"), (5, "5 seconds"), (30, "30 seconds"), (60, "1 minute")], metavar="SECONDS"),
+        SPEC,
     )
 
     @classmethod
@@ -47,7 +49,8 @@ class SuspendTest(HostRun):
             text = f"Suspend {number} of {count}, "
             self.show(f"{text}{' and '.join(self.names)} sleeping for {seconds} seconds…",
                       (number - 1) / count, (number - .5) / count, seconds)
-            with self.attempt(f"suspend {number} of {count}"):
+            with (self.attempt(f"suspend {number} of {count}"),
+                  self.traced(self.names, packets.check_sleep)):
                 self.suspend(self.settings["state"], seconds)
                 resumed = time.time()
                 self.show(f"{text}checking the devices…", (number - .5) / count)

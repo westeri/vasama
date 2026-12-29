@@ -502,11 +502,11 @@ class Collector:
     def change(self, name, command, who):
         """Makes a change on a host and waits for the result."""
         result = self.make_change(name, command, who)
-        del result["time"]
+        del result["time"], result["trace"]
         return result
 
     def make_change(self, name, command, who, run=None):
-        """Run is the test this is part of. Returns time of the change too."""
+        """Run is the test this is part of. Returns time of the change and ID of the trace too."""
         changes.check(command)
         with self.changed:
             self.refresh()
@@ -537,10 +537,11 @@ class Collector:
             if not result:
                 result = {"done": False, "margins": [], "message": "no result, it may have been done"
                           if request["started"] else "the host did not answer, nothing was done"}
+            trace = None
             if result["done"] and command == {"operation": "trace", "enabled": False}:
                 # The change was successful even if this is not.
                 try:
-                    self.read_trace(agent, name, requested)
+                    trace = self.read_trace(agent, name, requested)
                 except Refused as err:
                     result = {**result, "message": f"could not read the trace: {err}"}
             now = self.log_change(name, "done" if result["done"] else "failed", command, who,
@@ -552,7 +553,8 @@ class Collector:
                     self.database.add_state(now, name, self.topology_of(agent, name), "failed", contents)
                 except Refused as err:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
-        return {**{k: result[k] for k in ("done", "message", "margins", "data", "sleep") if k in result}, "time": now}
+        return {**{k: result[k] for k in ("done", "message", "margins", "data", "sleep") if k in result}, "time": now,
+                "trace": trace}
 
     def current_switches(self, data):
         """Port is None if nothing is connected, and place if nothing is seen there. Needs the lock."""
@@ -776,7 +778,7 @@ class Collector:
             self.changed.notify_all()
 
     def read_trace(self, agent, name, stopped):
-        """Gets what was traced and adds it to the database. Needs the lock.
+        """Gets what was traced and adds it to the database. Returns ID of it. Needs the lock.
 
         The hosts are stopped at the same time but reading takes longer on some of them.
         """
@@ -786,7 +788,7 @@ class Collector:
         result = request["result"] or {"done": False, "message": "the host did not answer"}
         if not result["done"]:
             raise Refused(result["message"][:200])
-        self.database.add_trace(stopped, name, result["trace"])
+        return self.database.add_trace(stopped, name, result["trace"])
 
     def topology_of(self, agent, name):
         """Returns ID of the current one in the database. Needs the lock."""

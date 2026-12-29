@@ -304,9 +304,12 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .problems .warning td:first-child { color: var(--busy); }
 #rules { margin-top: 14px; }
 #rules summary { cursor: pointer; color: var(--ink-2); }
-#rules table { margin-top: 6px; }
-#rules .passed td:first-child { color: var(--good); }
-#rules .failed td:first-child { color: var(--bad); }
+.rules { margin-top: 6px; }
+.rules td { vertical-align: top; }
+.rules td:not(:last-child) { white-space: nowrap; }
+.rules .passed td:first-child { color: var(--good); }
+.rules .failed td:first-child { color: var(--bad); }
+.rules .problem { color: var(--ink-2); overflow-wrap: anywhere; }
 .problems p { margin: 10px 0 0; color: var(--ink-2); }
 .history td:last-child { text-align: right; padding: 2px 4px; }
 .history td button { padding: 1px 8px; }
@@ -1929,12 +1932,15 @@ function settingsText({ test, settings }) {
 function drawNotes(box) {
   const run = current.shown;
   if (!run) return;
-  const { failures, kernel } = run.results;
+  const { failures, kernel, spec } = run.results;
   if (failures.length > 1 || run.progress) {
     for (const f of failures.slice(0, 20)) add(box, "p", { class: "lower" }, `⚠ Failed ${f.where}: ${f.reason}`);
     if (failures.length > 20) add(box, "p", { class: "lower" }, `And ${failures.length - 20} more.`);
   }
   for (const f of kernel) add(box, "p", { class: "lower" }, `⚠ Kernel of ${f.host}: ${f.message}${f.count > 1 ? ` (${count(f.count, "time")})` : ""}`);
+  if (!spec) return;
+  if (spec.rules.length) ruleTable(box, spec.rules);
+  if (spec.skipped) add(box, "p", {}, `${count(spec.skipped, "trace")} did not have all the packets, so ${spec.skipped > 1 ? "they were" : "it was"} not checked.`);
 }
 async function openRun(id) {
   let run;
@@ -2594,6 +2600,16 @@ function drawProblems() {
   }
   drawRules(box);
 }
+function ruleTable(box, rules) {
+  const t = add(box, "table", { class: "rules" }), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
+  for (const c of ["Result", "Section", "Checked", "Rule"]) add(head, "th", { scope: "col" }, c);
+  for (const r of rules) {
+    const tr = add(body, "tr", { class: r.failed ? "failed" : r.checked ? "passed" : "" });
+    for (const c of [r.failed ? "✗ failed" : r.checked ? "✓ passed" : "–", r.section,
+                     r.failed ? `${r.failed} of ${count(r.checked, r.target)}` : r.checked ? count(r.checked, r.target) : "nothing", r.rule]) add(tr, "td", {}, c);
+    for (const p of r.problems || []) add(tr.lastChild, "div", { class: "problem" }, p);
+  }
+}
 // What was checked against the USB4 specification, what is wrong is with the other problems.
 function drawRules(box) {
   const found = lab.checks.map(c => c.rules).filter(r => r && r.routers);
@@ -2611,13 +2627,7 @@ function drawRules(box) {
     `${count(rules.length, "rule")} of the USB4 specification in ${count(found.reduce((n, r) => n + r.routers, 0), "router")}`,
     failed.length ? `✗ ${failed.length} failed` : null, `✓ ${passed.length} passed`,
     others.length ? `${others.length} had nothing to check` : null].filter(Boolean).join(" · "));
-  const t = add(details, "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
-  for (const c of ["Result", "Section", "Checked", "Rule"]) add(head, "th", { scope: "col" }, c);
-  for (const r of [...failed, ...passed, ...others]) {
-    const tr = add(body, "tr", { class: r.failed ? "failed" : r.checked ? "passed" : "" });
-    for (const c of [r.failed ? "✗ failed" : r.checked ? "✓ passed" : "–", r.section,
-                     r.failed ? `${r.failed} of ${count(r.checked, r.target)}` : r.checked ? count(r.checked, r.target) : "nothing", r.rule]) add(tr, "td", {}, c);
-  }
+  ruleTable(details, [...failed, ...passed, ...others]);
 }
 if (lab.checks) {
   $("tab-problems").hidden = false;

@@ -10,6 +10,7 @@ import traceback
 
 from . import history, lab, links
 from .links import Refused
+from .spec import packets
 
 SETTLE = 3  # The driver is still setting up the link
 LINK_WAIT = 30  # For the link to come back after something failed
@@ -138,6 +139,11 @@ class Ports(Setting):
         super().add_option(parser, type=lambda text: text.split(","), metavar="PORT,PORT")
 
 
+# For the tests that use traced().
+SPEC = Flag("spec", "Check against the USB4 specification", ("--spec",),
+            "trace the control packets and check that the routers follow the USB4 specification")
+
+
 # Tests
 
 
@@ -184,6 +190,8 @@ class Run:
         self.lock = threading.Lock()  # For the results and progress
         self.results = {"failures": [], "kernel": [], "drops": 0, "values": [],
                         "kernels": {name: kernels[name] for name in self.hosts}}
+        if settings.get(SPEC.name):
+            self.results["spec"] = {"rules": [], "skipped": 0}
         self.disconnects = 0  # How many times this has disconnected the link
         self.step = {"text": "Starting…", "part": 0, "next": 0, "seconds": 0, "passed": None}
         self.stepped = self.saved = time.monotonic()
@@ -265,6 +273,54 @@ class Run:
         """Makes a change on each host at the same time. Returns the results of the hosts."""
         with concurrent.futures.ThreadPoolExecutor(len(commands)) as pool:
             return dict(zip(commands, pool.map(self.change, commands, commands.values())))
+
+    @contextlib.contextmanager
+    def traced(self, hosts, check):
+        """Checks the control packets of what is done with this, if it was asked in the settings.
+
+        Check gets the trace and the devices of each host, see spec.packets.
+        """
+        if not self.settings[SPEC.name]:
+            yield
+            return
+        nodes = {h["name"]: h["nodes"] for h in self.collector.topology()["hosts"]}
+        started = []
+        try:
+            for name in hosts:
+                result = self.change(name, {"operation": "trace", "enabled": True})
+                if not result["done"]:
+                    raise Fatal(f"could not trace {name}: {result['message']}")
+                started.append(name)
+            yield
+        finally:
+            # It must not be left on whatever happened.
+            problems = [p for p in (self.check_trace(name, nodes[name], check) for name in started) if p]
+        if problems:
+            raise Failure("; ".join(problems))
+
+    def check_trace(self, name, nodes, check):
+        """Stops tracing and checks what is there. Returns the reason if that was not possible."""
+        try:
+            result = self.collector.make_change(name, {"operation": "trace", "enabled": False}, self.who, self)
+        except Refused as err:
+            result = {"done": False, "message": str(err)}
+        if not result["done"]:
+            return f"could not stop tracing {name}: {result['message']}"
+        if not result["trace"]:
+            return f"{name}: {result['message']}"
+        trace = self.collector.database.find_trace(result["trace"])
+        # Something that is missing would look like the router did not send it.
+        found = [] if trace["lost"] else check(trace, nodes)
+        with self.lock:
+            spec = self.results["spec"]
+            if trace["lost"]:
+                spec["skipped"] += 1
+            else:
+                spec["rules"] = packets.add(spec["rules"], found)
+        if not trace["lost"] and not any(r["failed"] for r in found):
+            # There can be many, and the earlier ones are removed when there are too many.
+            self.collector.database.remove_trace(result["trace"])
+        return None
 
     def use_switch(self, name, port):
         """Connects the port of the switch, or nothing if it is None."""
@@ -386,6 +442,9 @@ class Run:
             reasons.insert(0, f"{len(failures)} failed, the first one was {first['where']}: {first['reason']}")
         if drops:
             reasons.append(f"the link went down {drops} time{'s' if drops > 1 else ''}")
+        broken = [r for r in self.results.get("spec", {"rules": []})["rules"] if r["failed"]]
+        if broken:
+            reasons.append(f"{len(broken)} rule{'s' if len(broken) > 1 else ''} of the USB4 specification failed")
         warned = sorted({f["host"] for f in self.results["kernel"]} - set(self.crashed()))
         warning = f"the kernel of {' and '.join(warned)} reported warnings" if warned else ""
         if warned and self.settings["strict"]:
