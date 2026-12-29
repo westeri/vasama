@@ -346,6 +346,10 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
   #details { max-height: 100%; overflow: auto; }
   .map, .pane, #details { overscroll-behavior: contain; }
 }
+/* Only the open tab, and the details if something in the tab is shown there. */
+.expanded :is(#map, #split, #switches), .expanded.alone :is(#side, #details) { display: none; }
+.expanded.alone main { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1100px), (max-height: 599px) { .expanded .pane { height: calc(100vh - 170px); min-height: 200px; } }
 #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
        border-radius: 6px; padding: 6px 10px; box-shadow: 0 2px 10px #0003; max-width: 320px; font-size: 12px; }
 #tip b { display: block; }
@@ -398,6 +402,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
           <input id="history-time" type="datetime-local" step="1" required>
           <button>Show</button>
         </form>
+        <div class="log-tools"><button type="button" id="expand"></button></div>
       </div>
       <div class="log-tools" id="reg-tools" hidden>
         <span id="reg-place"></span>
@@ -730,9 +735,21 @@ function goTo(time, names = logHosts, replace = false) {
   const url = time === null ? "/" : `/?time=${+time.toFixed(1)}`;
   if (replace) location.replace(url); else location.href = url;
 }
+// These do not show anything in the details.
+const ALONE = ["registers", "tests", "trace", "log"];
+let expanded = false;
+function expand(on) {
+  expanded = on;
+  document.body.classList.toggle("expanded", on);
+  $("expand").textContent = on ? "Show topology" : "Expand";
+  $("expand").title = on ? "Escape does this too" : "Use the whole window for the tab";
+  try { sessionStorage.setItem("expanded", on); } catch { }
+}
+$("expand").addEventListener("click", () => expand(!expanded));
 let tab = null;
 function openTab(name) {
   if (tab === name) return;
+  document.body.classList.toggle("alone", ALONE.includes(name));
   if (tab === "log") logTime = logPlace();
   tab = name;
   for (const button of $("tabs").children) {
@@ -2752,7 +2769,12 @@ function intro() {
   add($("details"), "span", { class: "summary" }, "Select a host, router, link, retimer or tunnel.");
 }
 intro();
-document.addEventListener("keydown", ev => { if (ev.key === "Escape") intro(); });
+document.addEventListener("keydown", ev => {
+  if (ev.key !== "Escape") return;
+  // It closes the dialog and clears the filter too.
+  if (!expanded) intro();
+  else if (!document.querySelector("dialog[open]") && !ev.target.value) expand(false);
+});
 function setTheme(theme) { document.documentElement.dataset.theme = theme; }
 $("theme").addEventListener("click", () => {
   const dark = getComputedStyle(document.documentElement).colorScheme === "dark";
@@ -3718,6 +3740,12 @@ function divider(id, { box, variable, unit, limits, now, move, keys }) {
     box: document.querySelector("main"), variable: "--side", unit: "px", keys: { ArrowLeft: 20, ArrowRight: -20 },
     limits: () => [260, Math.max(260, innerWidth * .6)], now: () => $("details").offsetWidth, move: ev => -ev.clientX,
   });
+}
+
+{
+  let saved = null;
+  try { saved = sessionStorage.getItem("expanded"); } catch { }
+  expand(saved === "true");
 }
 
 // These stay where they are when the page is loaded again.
