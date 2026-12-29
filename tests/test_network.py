@@ -495,6 +495,14 @@ class Network(unittest.TestCase):
         self.assertTrue(other.past_lab(time.time() + 1)["hosts"][0]["online"])
         self.assertEqual(other.database.events(1)[0]["details"], "online")
 
+        # When it is removed it is there only as long as it was online.
+        now = time.time()
+        other.database.add_events(now + 10, "lab2", [("removed", "Agent", "offline")])
+        self.assertEqual(len(other.past_lab(now + 20)["hosts"]), 1)
+        other.agents = {}
+        self.assertEqual(len(other.past_lab(now + 5)["hosts"]), 1)
+        self.assertEqual(other.past_lab(now + 20)["hosts"], [])
+
     def test_monitor(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")

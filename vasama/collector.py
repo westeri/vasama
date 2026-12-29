@@ -669,6 +669,9 @@ class Collector:
             previous = self.positions.pop(name, None)
             place = self.places.get(name, {}).get(previous if port is None else port)
             data = lab.combine(self.current_hosts())
+            # Something else can be connected there now.
+            online = {h["name"] for h in data["hosts"] if h["online"]}
+            host = place["host"] if place and place["host"] in online else ""
             # What changes after this is not because of the ones that are done.
             self.switched = {other: s for other, s in self.switched.items() if not s["done"]}
             self.switched[name] = {"time": time.monotonic(), "previous": previous, "before": data,
@@ -695,7 +698,7 @@ class Collector:
                     self.find_switches()
                 self.store.write(self.store.positions, self.positions)
                 if not run:
-                    self.database.add_events(time.time(), place["host"] if place else "", [(action, what, details)])
+                    self.database.add_events(time.time(), host, [(action, what, details)])
                 self.version += 1
                 self.changed.notify_all()
         return {"name": name, "port": port}
@@ -1052,8 +1055,13 @@ class Collector:
     def past_lab(self, when):
         """Returns the same as lab() but how it was at the given time."""
         hosts = []
+        with self.changed:
+            approved = {a["name"] for a in self.agents.values()}
         for name, host in self.database.find_topologies(when).items():
             offline = self.database.offline_since(name, when)
+            # It was not there any more, and it has been removed after that.
+            if offline is not None and name not in approved:
+                continue
             hosts.append({**host, "name": name, "online": offline is None,
                           "last_seen": int(offline or 0),
                           "state": self.database.state_at(name, when)})

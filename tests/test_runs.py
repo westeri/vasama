@@ -861,6 +861,23 @@ class Runs(unittest.TestCase):
             with self.assertRaisesRegex(links.Refused, "there is no"):
                 self.collector.set_switch(name, port, "me")
 
+    def test_switch_without_host(self):
+        self.connect()
+        self.add_switch()
+
+        def last():
+            return next(e["host"] for e in self.collector.lab()["history"] if e["what"] == "Disconnect one")
+        self.collector.set_switch("one", None, "me")
+        self.collector.set_switch("one", "1", "me")
+        self.collector.set_switch("one", None, "me")
+        self.assertEqual(last(), "lab1")
+        # Something else can be there now.
+        self.collector.set_switch("one", "1", "me")
+        self.collector.switches["one"].connect = lambda port: None
+        self.collector.seen["a"] = 1
+        self.collector.set_switch("one", None, "me")
+        self.assertEqual(last(), "")
+
     def test_switch_settings_are_broken(self):
         self.store.switches.write_text("x")
         self.assertEqual(self.start_collector().switches, {})

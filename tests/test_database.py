@@ -173,6 +173,9 @@ class Database(unittest.TestCase):
         self.assertEqual([e["action"] for e in self.database.events(9, "changes", (6.6, 0), (6, 1000))], ["error"])
         self.assertEqual(self.database.offline_since("a", 4.5), 4)
         self.assertEqual(self.database.offline_since("a", 5), None)
+        # The switch can be used when the host is not there.
+        self.database.add_events(4.1, "a", [("requested", "Connect", ""), ("done", "Connect", ""), ("failed", "Connect", "")])
+        self.assertEqual(self.database.offline_since("a", 4.5), 4)
         self.assertEqual(self.database.offline_since("b", 4.5), None)
         self.database.add_events(4.2, "a", [("removed", "Hub", "")])
         self.assertEqual(self.database.offline_since("a", 4.5), None)

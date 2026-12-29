@@ -229,12 +229,13 @@ class Database:
     def offline_since(self, host, time):
         """Returns when the host went offline, None if it was online at the given time.
 
-        If there is anything after that it must have been online again.
+        If anything changed there after that it must have been online again. What is done from here
+        does not tell that, the switch can be used without the host.
         """
         with self.lock:
             row = self.connection.execute(
                 "SELECT time, action, what FROM events WHERE host = ? AND time <= ? "
-                "AND action NOT IN ('note', 'error', 'warning') "
+                "AND action NOT IN ('note', 'error', 'warning', 'requested', 'done', 'failed') "
                 "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
         return row[0] if row and row[1:] == ("removed", "Agent") else None
 
