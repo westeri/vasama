@@ -104,11 +104,11 @@ from the same time then, and Log on the line opens it directly.
 
 Full state of the host, the same as from `tbdump --export`, is saved when the topology
 changes and when a test or any other change fails. Use Save in the details of a host to
-do it at any other time, also with the sideband registers, trace and kernel log. When an
-earlier moment is open its registers are in the Registers tab, and the details of the
-host have Compare and Download. The file is for `tbdump --input`, `tbman --input` and
-the other tools. Last 5000 of the automatic states are kept, that is around 150 MB,
-and all the others.
+do it at any other time, also with the sideband registers, trace and kernel log. The details
+of the host have Compare and Download for the last one. When an earlier moment is open
+these are for the state of that time, and its registers are in the Registers tab. The
+file is for `tbdump --input`, `tbman --input` and the other tools. Last 5000 of the
+automatic states are kept, that is around 150 MB, and all the others.
 
 The collector needs the Python module of tbtools to show registers of these. `make run`
 finds it from `~/devel/tbtools/target/release`, use `TBTOOLS` if it is somewhere else.
@@ -197,9 +197,9 @@ more ways to look at the packets. The collector needs `tbtrace` for this, either
 Python module of tbtools or in `PATH`.
 
 To get the trace as a file use Save in the details of the host before starting a new one, and
-select the contents of the trace buffer. Older ones are in `/api/trace?id=1&raw=full` of the
-collector, the same address as Open in tbtrace has but with `full`. Only trace on a system
-where nobody else uses the trace buffer of the kernel.
+select the contents of the trace buffer, then Download. Older ones are in
+`/api/trace?id=1&raw=full` of the collector, the same address as Open in tbtrace has but
+with `full`. Only trace on a system where nobody else uses the trace buffer of the kernel.
 
 ## Images
 

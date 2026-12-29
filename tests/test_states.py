@@ -99,6 +99,8 @@ class States(test_network.Network):
         self.assertEqual((event["action"], event["what"]), ("saved", "State"))
         past = json.loads(self.get(f"/api/lab?time={event['time']}")[1])["hosts"][0]["state"]
         self.assertEqual(past["id"], json.loads(data)["id"])
+        # The last one is there also when looking at how it is now.
+        self.assertEqual(json.loads(self.get("/api/lab")[1])["hosts"][0]["state"], past)
         self.assertEqual(self.get(f"/api/state?id={past['id']}"), (200, CONTENTS.encode()))
         self.assertEqual(self.get("/api/state?id=99")[0], 404)
         self.assertEqual(self.get("/api/state?id=x")[0], 400)

@@ -1051,41 +1051,32 @@ function drawCompare(results, { registers, added, removed, hidden }, before, aft
 }
 const STATE_REASONS = { change: "", failed: " because of the failure", saved: " by user" };
 function stateActions(h) {
-  if (past !== null) {
-    return !h.state ? [] : [compareAction(h), { where: stateRow(h), title: `Download state of ${h.name}`, button: "Download",
-                              go: () => download(`/api/state?id=${h.state.id}`) }];
-  }
-  if (!h.saveable) return [];
+  const saved = !h.state ? [] : [compareAction(h), { where: stateRow(h), title: `Download state of ${h.name}`, button: "Download",
+                                 go: () => download(`/api/state?id=${h.state.id}`) }];
+  if (past !== null || !h.saveable) return saved;
   return [{
-    where: "State", title: `Save state of ${h.name}`, ok: "Save", button: "Save", noLogin: true,
-    text: "Saves all the registers with the topology, select it in the history to see them again. " +
-          "The file is for tbdump --input and tbman --input. It has UUIDs and DROMs of the devices, and the kernel log can tell even more.",
+    where: "Save a new state", title: `Save a new state of ${h.name}`, ok: "Save", button: "Save", noLogin: true,
+    text: "Saves all the registers with the topology. After that it can be downloaded for tbdump --input and tbman --input, " +
+          "and it is in the history. It has UUIDs and DROMs of the devices, and the kernel log can tell even more.",
     form: box => {
-      for (const [id, text, checked] of [["sideband", "Sideband registers"], ["trace", "Contents of the trace buffer"],
-                                         ["log", "Kernel log"], ["download", "Download the file too", true]]) {
+      for (const [id, text] of [["sideband", "Sideband registers"], ["trace", "Contents of the trace buffer"], ["log", "Kernel log"]]) {
         const label = add(box, "label", { class: "check" });
-        add(label, "input", { type: "checkbox", id: `state-${id}` }).checked = !!checked;
+        add(label, "input", { type: "checkbox", id: `state-${id}` });
         label.append(text);
       }
     },
     run: async () => {
-      const [sideband, trace, log, file] = ["sideband", "trace", "log", "download"].map(id => $(`state-${id}`).checked);
+      const [sideband, trace, log] = ["sideband", "trace", "log"].map(id => $(`state-${id}`).checked);
       try {
         const response = await fetch("/api/state", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ host: h.name, sideband, trace, log }),
         });
         if (response.status !== 200) throw new Error(await response.text() || `error ${response.status}`);
-        const { id } = await response.json();
-        if (file) {
-          download(`/api/state?id=${id}`);
-          // The page is loaded again after this.
-          await new Promise(done => setTimeout(done, 1000));
-        }
       } catch (err) { return { done: false, message: `Not saved: ${err.message}`, margins: [] }; }
       return { done: true, message: "", margins: [] };
     },
-  }];
+  }, ...saved];
 }
 
 // The same colors as in tbman.

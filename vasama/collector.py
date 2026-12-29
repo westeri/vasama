@@ -353,6 +353,9 @@ class Collector:
         # One is enough for each.
         if topology is not None and not self.database.has_state(topology):
             self.database.add_state(time.time() - age, name, topology, "change", contents)
+            with self.changed:
+                self.version += 1  # The page shows the last one
+                self.changed.notify_all()
             self.update_problems(name)
 
     def find_problems(self, name, when):
@@ -1029,7 +1032,7 @@ class Collector:
 
     def lab(self):
         with self.changed:
-            hosts = self.current_hosts()
+            hosts = [{**h, "state": self.database.last_state(h["name"])} for h in self.current_hosts()]
             sequence = self.sequence()
             awaited = self.awaited
             pending = [{"id": i[:16], "host": p["host"], "address": p["address"]}

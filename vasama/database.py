@@ -310,12 +310,16 @@ class Database:
                     "ORDER BY time, id LIMIT 1", (host, time, time + NEAR_STATE)).fetchone()
         return dict(zip(("id", "time", "reason"), found)) if found else None
 
-    def states(self, host):
+    def last_state(self, host):
+        """Returns the same as state_at() of the newest state, None if there is nothing."""
+        return next(iter(self.states(host, 1)), None)
+
+    def states(self, host, count=SHOWN_STATES):
         """Returns states of the host without the contents, the newest first."""
         with self.lock:
             rows = self.connection.execute(
                 "SELECT id, time, reason FROM states WHERE host = ? ORDER BY time DESC, id DESC LIMIT ?",
-                (host, SHOWN_STATES)).fetchall()
+                (host, count)).fetchall()
         return [dict(zip(("id", "time", "reason"), row)) for row in rows]
 
     def find_state(self, number):
