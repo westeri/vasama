@@ -3458,7 +3458,7 @@ function traceGroups(all) {
   }
   return groups;
 }
-let traceGroup = [];
+let traceGroup = [], traceStarts = new Map();  // When the clock of each trace was zero
 function traceStatus(text) {
   tracePackets = traceShown = [];
   traceBox.replaceChildren();
@@ -3510,9 +3510,11 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
     traceId = traceGroup[0].id;
     options("trace-time", groups.map(g => [g[0].id, `${regClock(g[0].time)}, ${count(g.reduce((n, t) => n + t.packets, 0), "packet")}`]), traceId);
     // There is one page for each host.
+    traceStarts = new Map(found.map((t, i) => [traceGroup[i].id, t.start]));
     if (lab.tbtrace) $("trace-pages").replaceChildren(...traceGroup.map(t => {
       const link = document.createElement("a");
-      Object.assign(link, { href: `/api/trace?id=${t.id}&raw=html`, target: "_blank", rel: "noopener", className: "button",
+      link.dataset.id = t.id;
+      Object.assign(link, { target: "_blank", rel: "noopener", className: "button",
                             title: "Everything in the trace with the kernel log, in a new tab" });
       link.textContent = traceGroup.length > 1 ? `Open ${t.host} in tbtrace` : "Open in tbtrace";
       return link;
@@ -3520,6 +3522,7 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
     tracePackets = found.flatMap(t => t.entries.map(e => ({ ...e, host: t.host, decoded: t.registers })));
     tracePackets.sort((a, b) => a.time - b.time);
     tracePackets.forEach((e, i) => { e.index = i; });
+    linkPages();
     const routers = [...new Set(tracePackets.map(routerOf))].sort();
     const old = $("trace-router").value;
     options("trace-router", [["", "All routes"], ...routers.map(k => [k, k])], routers.includes(old) ? old : "");
@@ -3577,8 +3580,17 @@ function forgetPackets() {
   traceOpen.clear();
 }
 const traceLines = () => [...traceBox.querySelectorAll("tr.packet")];
+// The page of tbtrace opens from the packet that is selected here.
+function linkPages() {
+  const e = tracePicked === null ? null : tracePackets[tracePicked];
+  for (const link of $("trace-pages").children) {
+    const start = traceStarts.get(+link.dataset.id);
+    link.href = `/api/trace?id=${link.dataset.id}&raw=html${e && typeof start === "number" ? `#time=${Math.max(0, e.time - start).toFixed(6)}` : ""}`;
+  }
+}
 function pickPacket(index) {
   tracePicked = index;
+  linkPages();
   const at = traceShown.findIndex(e => e.index === index);
   traceLines().forEach((tr, i) => tr.classList.toggle("near", i === at));
 }

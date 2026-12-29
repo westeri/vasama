@@ -944,6 +944,8 @@ class Network(unittest.TestCase):
             self.assertEqual(json.loads(state)["dmesg"], ["<6>[  101.500000] a"])
             self.assertEqual(self.get("/api/trace?id=2&raw=html")[0], 404)
             self.assertTrue(json.loads(self.get("/api/lab")[1])["tbtrace"])
+            # The page is opened from the selected packet with this.
+            self.assertAlmostEqual(json.loads(self.get("/api/trace?id=1")[1])["start"], now - 102.5, delta=1e-5)
             tool.write_text("#!/bin/sh\necho broken >&2; exit 1\n", encoding="utf-8")
             self.assertEqual(self.get("/api/trace?id=1&raw=html"), (500, b"tbtrace failed: broken"))
         with unittest.mock.patch.object(export, "find_tbtrace", return_value=None):

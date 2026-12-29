@@ -1330,6 +1330,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
         else:
             found = database.find_trace(int(number))
+            if found:
+                # The page of tbtrace has this clock.
+                raw = database.find_raw_trace(int(number))[2].decode(errors="replace")
+                found["start"] = export.trace_start(raw, found["entries"])
         if found is None:
             self.reply(http.HTTPStatus.NOT_FOUND)
         else:
