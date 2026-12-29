@@ -552,7 +552,8 @@ for (const host of hosts) {
   };
   // Show the ones whose parent is missing too.
   shown.filter(n => !shown.some(p => p.id === n.parent)).forEach(n => place(n, 0));
-  host.box = { x: 16, y: top, w: PAD * 2 + depth * COL + W + SIDE, h: HEAD + row * ROW - (ROW - H) + PAD };
+  host.box = { x: 16, y: top, w: PAD * 2 + depth * COL + W + SIDE, h: HEAD + (row ? row * ROW - (ROW - H) : 16) + PAD };
+  host.empty = !row;
   // A loop between two columns goes below the routers. In the same column it needs room at the right.
   host.lanes = 0;
   for (const [a, b] of between.filter(ends => isLoop(ends) && ends[0].host === host)) {
@@ -2108,6 +2109,7 @@ for (const h of hosts) {
   const box = add(group, "rect", { class: "group", x: h.box.x, y: h.box.y, width: h.box.w, height: h.box.h, rx: 10 });
   add(group, "text", { class: "host", x: h.box.x + PAD, y: h.box.y + 27 }, h.name);
   const offset = PAD + 12 + h.name.length * 9;
+  if (h.empty) add(group, "text", { class: "minor", x: h.box.x + PAD, y: h.box.y + HEAD + 8 }, "No host controller");
   const problems = h.errors.length ? ` · ⚠ could not read everything (${h.errors.length})` : "";
   const offline = h.online === false
     ? ` · ⚠ offline since ${marginTime(h.last_seen)}` : "";
