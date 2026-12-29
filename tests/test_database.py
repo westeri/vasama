@@ -383,6 +383,28 @@ class LogLoop(unittest.TestCase):
             self.collector.add_log("id", {"boot": "x", "now": 500.0, "messages": [message(0, time=499.0)]})
         self.assertEqual(self.collector.database.find_log()[0][-1]["time"], 1999.0)
 
+    def test_clock_delay(self):
+        """How long it takes to get here must not move the messages."""
+        def add(seq, now, delay):
+            with unittest.mock.patch.object(collector.time, "time", return_value=now + 1000 + delay):
+                self.collector.add_log("id", {"boot": "x", "now": now, "messages": [message(seq, time=now)]})
+            newest = max(self.collector.database.find_log()[0], key=lambda m: m["id"])
+            return round(newest["time"] - now, 3)
+
+        self.assertEqual(add(0, 500.0, 0.001), 1000.001)
+        self.assertEqual(add(1, 501.0, 0.02), 1000.001)
+        self.assertEqual(add(2, 502.0, 0), 1000)
+        # The same is used for the packets.
+        self.assertEqual(self.collector.clock_offset("id", 1000.3), 1000)
+        self.assertEqual(self.collector.clock_offset("other", 7), 7)
+        # The clock was set, to either direction.
+        self.assertEqual(add(3, 400.0, 60), 1060)
+        self.assertEqual(add(4, 600.0, -5), 995)
+        # The old ones are forgotten.
+        for _ in range(collector.CLOCK_COUNT):
+            self.collector.clock_offset("id", 995.1)
+        self.assertEqual(self.collector.clock_offset("id", 995.2), 995.1)
+
     def test_invalid(self):
         good = {"boot": "x", "now": 1.0, "messages": [message(1)]}
         for bad in ({**good, "boot": "a b"}, {**good, "now": float("nan")}, {**good, "extra": 1},

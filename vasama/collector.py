@@ -8,6 +8,7 @@ kept here, and nothing is accepted from an agent before it is approved.
 import argparse
 import base64
 import binascii
+import collections
 import hashlib
 import hmac
 import http.server
@@ -42,6 +43,8 @@ SHOWN_EVENTS = 200
 MAX_EVENTS = 2000
 MAX_RUNS = 200
 JITTER = 1
+CLOCK_COUNT = 50
+CLOCK_CHANGED = 1  # Seconds, the clock of the host was set
 MAX_CHECKED = 200
 
 MAX_CHANGE = 4096
@@ -131,6 +134,7 @@ class Collector:
         self.database.import_files(store.events, store.changes)
         self.power = {}  # Runtime PM status, not in the topology because it changes often
         self.updated = {}  # Time of the last topology
+        self.clocks = {}  # Last differences to the clock of each agent
         self.seen = {}
         self.pending = {}
         self.agents = {}
@@ -257,6 +261,20 @@ class Collector:
     def has_state(self, agent):
         with self.changed:
             return agent in self.hosts
+
+    def clock_offset(self, agent, offset):
+        """Returns how much the clock of the agent is behind.
+
+        The offset is from the current request and has also the time it took to get here. That is
+        different each time, so the smallest one is used. This way the packets and the messages of
+        the kernel log stay in the right order.
+        """
+        with self.changed:
+            last = self.clocks.setdefault(agent, collections.deque(maxlen=CLOCK_COUNT))
+            if last and offset - min(last) > CLOCK_CHANGED:
+                last.clear()
+            last.append(offset)
+            return min(last)
 
     def update(self, agent, host, age=0, offset=0):
         """Offset is how much the clock of the agent is behind."""
@@ -899,7 +917,7 @@ class Collector:
         if data["now"] is not None and not math.isfinite(data["now"]):
             raise ValueError("invalid time")
         # Clocks of the hosts can be different.
-        offset = time.time() - data["now"] if data["now"] is not None else 0
+        offset = self.clock_offset(agent, time.time() - data["now"]) if data["now"] is not None else 0
         for m in data["messages"]:
             if (not 0 <= m["seq"] < 1 << 62 or not math.isfinite(m["time"])
                     or not math.isfinite(m["timestamp"]) or not 0 <= (m["level"] or 0) <= 7
@@ -1463,6 +1481,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             offset = time.time() - float(self.headers.get("X-Time", "nan"))
         except ValueError:
             offset = math.nan
+        offset = collector.clock_offset(agent, offset) if math.isfinite(offset) else 0
         body = self.read_body(MAX_RESULT if self.path in ("/agent/result", "/agent/full-state")
                               else MAX_STATE)
         if body is None:
@@ -1476,7 +1495,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 age = float(self.headers.get("X-Age", 0))
                 if not 0 <= age <= 7 * 24 * 3600:
                     raise ValueError("invalid age")
-                collector.update(agent, json.loads(body), age, offset if math.isfinite(offset) else 0)
+                collector.update(agent, json.loads(body), age, offset)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid state from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
@@ -1528,7 +1547,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.reply(http.HTTPStatus.NO_CONTENT)
         elif self.path == "/agent/result":
             try:
-                collector.set_result(agent, json.loads(body), offset if math.isfinite(offset) else 0)
+                collector.set_result(agent, json.loads(body), offset)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid result from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
