@@ -402,37 +402,28 @@ class Collector:
         return export.log_lines(self.database.messages(
             trace["host"], first - export.AROUND, last + export.AROUND), start)
 
-    def export_trace(self, number, what):
-        """Returns the trace with the registers, and the kernel log if what is full.
-
-        Only the log if that is asked. None if it was not saved. Tells which of them there
-        are if what is None.
-        """
+    def export_trace(self, number):
+        """Returns the trace with the registers and the kernel log, None if no state was saved."""
         trace = self.database.find_trace(number)
-        if trace is None:
+        state = trace and self.database.state_at(trace["host"], trace["time"])
+        found = state and self.database.find_state(state["id"])
+        if not found:
             return None
         raw = self.database.find_raw_trace(number)[2].decode(errors="replace")
-        state = self.database.state_at(trace["host"], trace["time"])
-        lines = self.trace_log(trace, raw) if what != "registers" else []
-        if what is None:
-            return {"registers": state is not None, "log": bool(lines)}
-        if what == "log":
-            return ("\n".join(lines) + "\n").encode() if lines else None
-        found = state and self.database.find_state(state["id"])
-        return export.trace_state(found[2], trace, raw, lines) if found else None
+        return export.trace_state(found[2], trace, raw, self.trace_log(trace, raw))
 
     def trace_page(self, number):
         """Returns the trace as a page of tbtrace, None if there is no such trace."""
-        found = self.database.find_raw_trace(number)
-        if found is None:
+        trace = self.database.find_trace(number)
+        if trace is None:
             return None
-        host, when, raw = found
-        name = re.sub(r"[^\w.-]", "_", host) + time.strftime("-%Y%m%d-%H%M%S", time.localtime(when))
-        state = self.export_trace(number, "full")
+        name = re.sub(r"[^\w.-]", "_", trace["host"]) + time.strftime("-%Y%m%d-%H%M%S", time.localtime(trace["time"]))
+        state = self.export_trace(number)
         if state:
             return export.trace_page(name, state)
         # Names of the registers are not known.
-        return export.trace_page(name, raw, (self.export_trace(number, "log") or b"").decode().splitlines())
+        raw = self.database.find_raw_trace(number)[2]
+        return export.trace_page(name, raw, self.trace_log(trace, raw.decode(errors="replace")))
 
     def current_problems(self, names):
         with self.checking:
@@ -1298,8 +1289,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif not re.fullmatch("[0-9]{1,18}", number):
             self.reply(http.HTTPStatus.BAD_REQUEST)
             return
-        elif "parts" in query:
-            found = self.server.collector.export_trace(int(number), None)
         elif query.get("raw") == ["html"]:
             try:
                 page = self.server.collector.trace_page(int(number))
@@ -1316,13 +1305,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             found = database.find_raw_trace(int(number))
             if found:
                 host, created, contents = found
-                what, suffix, content_type = query["raw"][0], "trace", "text/plain; charset=utf-8"
-                if what in ("full", "registers", "log"):
-                    contents = self.server.collector.export_trace(int(number), what)
-                    if what == "log":
-                        suffix = "log"
-                    else:
-                        suffix, content_type = "json", "application/json"
+                suffix, content_type = "trace", "text/plain; charset=utf-8"
+                if query["raw"] == ["full"]:
+                    contents = self.server.collector.export_trace(int(number))
+                    suffix, content_type = "json", "application/json"
                 if contents is None:
                     self.reply(http.HTTPStatus.NOT_FOUND)
                 else:

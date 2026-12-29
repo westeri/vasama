@@ -891,13 +891,8 @@ class Network(unittest.TestCase):
         entries = [{"time": now - 4}, {"time": now - 2}]
         db.add_trace(now, "lab2", {"entries": entries, "registers": [], "lost": 0, "raw": raw})
         # The state was not saved.
-        def parts():
-            return json.loads(self.get("/api/trace?id=1&parts=1")[1])
-
-        self.assertEqual(parts(), {"registers": False, "log": False})
-        for what in ("full", "registers", "log"):
-            self.assertEqual(self.get(f"/api/trace?id=1&raw={what}")[0], 404)
-        self.assertEqual(self.get("/api/trace?id=2&parts=1")[0], 404)
+        for number in (1, 2):
+            self.assertEqual(self.get(f"/api/trace?id={number}&raw=full")[0], 404)
 
         db.add_state(now + 1, "lab2", None, "change", b'{"format": 1, "devices": [1], "boot_time": 5, "time": 6}')
         # The host was suspended for 50 s after the boot.
@@ -908,17 +903,14 @@ class Network(unittest.TestCase):
         self.assertEqual((state["devices"], state["trace"]), ([1], raw.split("\n")))
         self.assertEqual((state["time"], state["boot_time"]), (round(now), round(now - 104.5)))
         self.assertEqual(state["dmesg"], ["<4>[  101.500000] one", "[  102.500000] two", "lines"])
-        self.assertEqual(parts(), {"registers": True, "log": True})
-        self.assertNotIn("dmesg", json.loads(self.get("/api/trace?id=1&raw=registers")[1]))
-        self.assertEqual(self.get("/api/trace?id=1&raw=log"),
-                         (200, b"<4>[  101.500000] one\n[  102.500000] two\nlines\n"))
         self.assertEqual(self.get("/api/trace?id=1&raw=1"), (200, raw.encode()))
 
         # The clocks are always different.
         db.add_trace(now + 100, "lab2", {"entries": [{"time": now + 98}], "registers": [], "lost": 0,
                                          "raw": " a-1 [0] ..... 202.500000: tb_rx: y"})
         db.add_log("lab2", "1", [{"seq": 9, "time": now + 98.001, "timestamp": 202.586, "level": 7, "text": "z"}])
-        self.assertEqual(self.get("/api/trace?id=2&raw=log"), (200, b"<7>[  202.501000] z\n"))
+        db.add_state(now + 101, "lab2", None, "saved", b'{"format": 1, "devices": [], "boot_time": 5, "time": 6}')
+        self.assertEqual(json.loads(self.get("/api/trace?id=2&raw=full")[1])["dmesg"], ["<7>[  202.501000] z"])
 
     def test_trace_page(self):
         self.start_agent()

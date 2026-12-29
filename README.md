@@ -191,12 +191,15 @@ because reading those would fill the trace.
 Select a packet to see the contents. Requests are shown with the answer and how long
 it took, and answers with what was asked.
 
-Download gives a file that has the packets, the kernel log at that time and the
-registers of the devices, if a state was saved then. Open in tbtrace makes a page of the
-same with `tbtrace dump --html` and opens it in a new tab. It has more ways to look at the
-packets. The collector needs `tbtrace` for this, either next to the Python module of tbtools
-or in `PATH`. Only trace on a system where nobody else uses the trace buffer of the
-kernel.
+Open in tbtrace makes a page of the trace with `tbtrace dump --html` and opens it in a new
+tab. It has the kernel log at that time, names of the registers if a state was saved then, and
+more ways to look at the packets. The collector needs `tbtrace` for this, either next to the
+Python module of tbtools or in `PATH`.
+
+To get the trace as a file use Save in the details of the host before starting a new one, and
+select the contents of the trace buffer. Older ones are in `/api/trace?id=1&raw=full` of the
+collector, the same address as Open in tbtrace has but with `full`. Only trace on a system
+where nobody else uses the trace buffer of the kernel.
 
 ## Images
 

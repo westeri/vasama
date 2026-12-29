@@ -454,7 +454,6 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
         <details class="menu" id="trace-type"><summary></summary><div></div></details>
         <input id="trace-text" type="search" placeholder="Filter" aria-label="Filter packets">
         <span id="trace-pages"></span>
-        <button type="button" id="trace-save">Download</button>
       </div>
       <div class="pane problems" id="problems" role="tabpanel" aria-labelledby="tab-problems" tabindex="0" hidden></div>
       <div class="pane" id="tunnels" role="tabpanel" aria-labelledby="tab-tunnels" tabindex="0" hidden></div>
@@ -3482,8 +3481,7 @@ function traceControls(times) {
   $("trace-run").setAttribute("aria-label", action);
   $("trace-run").querySelector("path").setAttribute("d", on.length ? "M1 1H11V11H1Z" : "M2 0.5L11.5 6L2 11.5Z");
   $("trace-run").classList.toggle("recording", on.length > 0);
-  for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-pages", "trace-save"]) $(id).hidden = !times;
-  if (!live) $("trace-save").hidden = true;
+  for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-pages"]) $(id).hidden = !times;
   if (!times) $("trace-latest").hidden = true;
 }
 async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
@@ -3541,42 +3539,6 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
     // Loading the page again interrupts this.
     if (mine === traceAsked && !unloading) traceStatus(`Could not get the trace: ${err.message}`);
   }
-}
-// What was not saved at that time cannot be selected.
-async function saveTrace() {
-  const group = traceGroup;
-  let parts;
-  $("trace-save").disabled = true;
-  try { parts = await Promise.all(group.map(t => traceRequest(`id=${t.id}&parts=1`))); }
-  catch (err) { traceStatus(`Could not get the trace: ${err.message}`); return; }
-  finally { $("trace-save").disabled = false; }
-  if (busy) return;
-  change({
-    title: `Download trace of ${group.map(t => t.host).join(" and ")}`, ok: "Download", noLogin: true,
-    text: "The file with the registers is for tbtrace dump --html --input. Without them it is the trace of the kernel, " +
-          "and that does not tell names of the registers.",
-    form: box => {
-      for (const [id, text, missing] of [["packets", "Packets"], ["registers", "Registers of the devices", "no state was saved at that time"],
-                                         ["log", "Kernel log", "nothing was logged at that time"]]) {
-        const without = missing ? group.filter((t, i) => !parts[i][id]) : [];
-        const label = add(box, "label", { class: "check" });
-        const input = add(label, "input", { type: "checkbox", id: `trace-with-${id}` });
-        input.checked = without.length < group.length;
-        input.disabled = !missing || !input.checked;
-        const where = group.length > 1 ? `${without.map(t => t.host).join(" and ")}: ` : "";
-        label.append(without.length ? `${text} (${where}${missing})` : text);
-      }
-    },
-    run: async () => {
-      const [registers, log] = ["registers", "log"].map(id => $(`trace-with-${id}`).checked);
-      group.forEach(({ id }, i) => {
-        const both = registers && parts[i].registers, logged = log && parts[i].log;
-        download(`/api/trace?id=${id}&raw=${both ? logged ? "full" : "registers" : "1"}`);
-        if (logged && !both) download(`/api/trace?id=${id}&raw=log`);
-      });
-      return { done: true, message: "", margins: [] };
-    },
-  });
 }
 let traceKey = null;
 function forgetPackets() {
@@ -3869,8 +3831,6 @@ if (hasTrace) {
     extendTrace(traceShown.length - traceRows);
     traceBox.scrollTop = traceBox.scrollHeight;
   });
-  // There is one file for each host.
-  $("trace-save").addEventListener("click", saveTrace);
   traceBox.addEventListener("scroll", () => {
     if (traceRows < traceShown.length && traceBox.scrollHeight - traceBox.scrollTop - traceBox.clientHeight < TRACE_NEAR) extendTrace();
     if (tab === "trace") showTraceLatest();
