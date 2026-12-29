@@ -802,6 +802,7 @@ function interactive(e, name, tip, select) {
 const hasLog = live || (lab.log && lab.log.length > 0);
 const hasTrace = live || (lab.traces && lab.traces.length > 0);
 let traceHosts = [], traceId = null;
+let traceTime = past;  // Shows what was traced then if none of them is selected, null is the newest
 let logHosts = [], logTime = null;  // Where to open the log
 const hasSaved = live && typeof lab.saved_since === "number";
 let leaving = false;
@@ -846,6 +847,7 @@ function logOf(names, time = null) {
   if (hasTrace && names.join() !== traceHosts.join()) {
     traceHosts = names;
     traceId = null;
+    traceTime = past;
     if (tab === "trace") showTrace();
   }
   if (!hasLog) return;
@@ -2711,6 +2713,8 @@ function showEvent(e) {
   $("log-text").value = $("log-level").value = "";
   if (e.host) selectHost(e.host, e.time);
   else logOf([], e.time);
+  traceId = null;
+  traceTime = e.time;
   openTab("log");
 }
 const historyBox = $("history"), HISTORY_COUNT = 200;
@@ -3429,6 +3433,7 @@ const showSaved = restoreRegisters();
 const TRACE_ROWS = 300, TRACE_NEAR = 400;
 const TRACE_KEPT = ["trace", "trace-time", "trace-router", "trace-pages"], MAX_KEPT = 1000000;
 const SAME_TRACE = 5;  // Seconds, the hosts are stopped at the same time
+const EVENT_TIME = .1;  // Precision of the history
 let tracePackets = [], traceShown = [], traceRows = 0, traceAsked = 0, traceNote = "";
 // Places in tracePackets: the one that was selected last, and the ones that are open.
 let tracePicked = null, traceOpen = new Set();
@@ -3443,7 +3448,7 @@ async function traceRequest(query) {
   if (response.status !== 200) throw new Error(`error ${response.status}`);
   return response.json();
 }
-const traceTimes = async host => live ? (await traceRequest(new URLSearchParams({ host }))).map(t => ({ ...t, host }))
+const traceTimes = async host => live ? (await traceRequest(new URLSearchParams({ host, ...(traceTime !== null && { around: traceTime }) }))).map(t => ({ ...t, host }))
   : lab.traces.map((t, id) => ({ id, host: t.host, time: t.time, packets: t.entries.length })).filter(t => t.host === host);
 const traceFind = id => live ? traceRequest(`id=${id}`) : { ...lab.traces[id], id };
 const tracedHosts = () => lab.hosts.filter(h => traceHosts.includes(h.name));
@@ -3457,6 +3462,12 @@ function traceGroups(all) {
   }
   return groups;
 }
+// Returns the ones that were running at the given time and what is in them, null if there is nothing.
+async function traceDuring(groups, time) {
+  const group = groups.filter(g => g[0].time >= time - EVENT_TIME).pop();
+  const found = group && await Promise.all(group.map(t => traceFind(t.id)));
+  return found && found.some(t => t.entries.length && t.entries[0].time <= time + EVENT_TIME) ? { group, found } : null;
+}
 let traceGroup = [], traceStarts = new Map();  // When the clock of each trace was zero
 function traceStatus(text) {
   tracePackets = traceShown = [];
@@ -3468,7 +3479,7 @@ function showTraceLatest() {
   $("trace-latest").hidden = traceRows >= traceShown.length
     && traceBox.scrollHeight - traceBox.scrollTop - traceBox.clientHeight < 30;
 }
-function traceControls(times) {
+function traceControls(times, packets = times) {
   const hosts = tracedHosts(), on = hosts.filter(h => h.tracing);
   $("trace-run").hidden = !live || past !== null || !hosts.length;
   $("trace-run").disabled = !hosts.some(h => h.traceable);
@@ -3477,13 +3488,14 @@ function traceControls(times) {
   $("trace-run").setAttribute("aria-label", action);
   $("trace-run").querySelector("path").setAttribute("d", on.length ? "M1 1H11V11H1Z" : "M2 0.5L11.5 6L2 11.5Z");
   $("trace-run").classList.toggle("recording", on.length > 0);
-  for (const id of ["trace-time", "trace-router", "trace-type", "trace-text", "trace-pages"]) $(id).hidden = !times;
-  if (!times) $("trace-latest").hidden = true;
+  $("trace-time").hidden = !times;
+  for (const id of ["trace-router", "trace-type", "trace-text", "trace-pages"]) $(id).hidden = !packets;
+  if (!packets) $("trace-latest").hidden = true;
 }
 async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
   const mine = ++traceAsked;
   // These stay as they are until there is something else to show.
-  traceControls(!$("trace-time").hidden);
+  traceControls(!$("trace-time").hidden, !$("trace-text").hidden);
   if (!traceHosts.length) {
     traceControls(false);
     traceStatus("Select a host, or a link between two of them.");
@@ -3498,15 +3510,27 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
       traceStatus([traceNote, running ? "Tracing. Stop it to see the packets." : "Nothing has been traced yet."].filter(Boolean).join(" · "));
       return;
     }
-    traceGroup = groups.find(g => g.some(t => t.id === id)) || groups[0];
-    const found = await Promise.all(traceGroup.map(t => traceFind(t.id)));
+    const times = groups.map(g => [g[0].id, `${regClock(g[0].time)}, ${count(g.reduce((n, t) => n + t.packets, 0), "packet")}`]);
+    const selected = groups.find(g => g.some(t => t.id === id)) || (traceTime === null ? groups[0] : null);
+    const during = selected ? null : await traceDuring(groups, traceTime);
+    if (mine !== traceAsked) return;
+    if (!selected && !during) {
+      forgetPackets();
+      traceId = traceKey = null;
+      options("trace-time", [["", `Nothing at ${regClock(traceTime)}`], ...times], "");
+      traceControls(true, false);
+      traceStatus("Nothing was traced at this time. The other traces can be selected from the list.");
+      return;
+    }
+    traceGroup = selected || during.group;
+    const found = during ? during.found : await Promise.all(traceGroup.map(t => traceFind(t.id)));
     if (mine !== traceAsked) return;
     // The packets are the same if this is.
     const key = traceGroup.map(t => `${t.host} ${t.id}`).join();
     if (traceKey !== null && traceKey !== key) forgetPackets();
     traceKey = key;
     traceId = traceGroup[0].id;
-    options("trace-time", groups.map(g => [g[0].id, `${regClock(g[0].time)}, ${count(g.reduce((n, t) => n + t.packets, 0), "packet")}`]), traceId);
+    options("trace-time", times, traceId);
     // There is one page for each host.
     traceStarts = new Map(found.map((t, i) => [traceGroup[i].id, t.start]));
     if (lab.tbtrace) $("trace-pages").replaceChildren(...traceGroup.map(t => {
@@ -3528,6 +3552,8 @@ async function showTrace(id = traceId, { rows = TRACE_ROWS, top = null } = {}) {
     const lost = found.filter(t => t.lost).map(t => `${t.lost} oldest packets of ${t.host} did not fit`);
     traceNotes = [traceNote, running ? "Tracing now, this is the previous one" : "", ...lost].filter(Boolean).join(" · ");
     drawTrace(rows);
+    // What happened last before that moment.
+    if (during) pickPacket(Math.max(0, tracePackets.findLastIndex(e => e.time <= traceTime + EVENT_TIME)));
     if (top !== null) traceBox.scrollTop = top;
     else if (tracePicked !== null) goToPacket(tracePicked);
     else traceBox.scrollTop = 0;
@@ -3775,7 +3801,7 @@ async function runTrace() {
     text: enabled ? "Records all the control packets until it is stopped. The previous contents of the trace buffer of the kernel are lost."
                   : "Stops recording and gets the packets.",
     command: { operation: "trace", enabled },
-    after: () => { setTracing(); traceId = null; showTrace(); },
+    after: () => { setTracing(); traceId = traceTime = null; showTrace(); },
   };
   let password = null;
   try { password = sessionStorage.getItem("change-password"); } catch { }
@@ -3791,7 +3817,7 @@ async function runTrace() {
   reading--;
   if (again) { change(action); return; }
   if (done) setTracing();
-  traceId = null;
+  traceId = traceTime = null;
   traceNote = message;
   showTrace();
 }
@@ -3834,7 +3860,7 @@ if (hasTrace) {
   if (live) {
     addEventListener("pagehide", () => {
       try {
-        sessionStorage.setItem("trace", JSON.stringify({ hosts: traceHosts, id: traceId, packets: [traceTypes(), $("trace-errors").checked],
+        sessionStorage.setItem("trace", JSON.stringify({ hosts: traceHosts, id: traceId, past, time: traceTime, packets: [traceTypes(), $("trace-errors").checked],
           text: $("trace-text").value, router: $("trace-router").value, rows: traceRows, top: traceBox.scrollTop,
           key: traceKey, picked: tracePicked, open: [...traceOpen] }));
       } catch { }
@@ -3854,23 +3880,27 @@ function restoreTrace() {
     if (saved.hosts.join() !== traceHosts.join()) return;
     setTraceTypes(...saved.packets || []);
     $("trace-text").value = saved.text;
-    if (saved.key) {
+    // At another moment it is not the same trace.
+    const same = saved.past === past;
+    if (same) traceTime = saved.time;
+    if (same && saved.key) {
       traceKey = saved.key;
       tracePicked = saved.picked;
       traceOpen = new Set(saved.open);
     }
     // Show the new one if it was just stopped.
-    if (sessionStorage.getItem("tab") !== "trace") { traceId = saved.id; return; }
+    if (sessionStorage.getItem("tab") !== "trace") { if (same) traceId = saved.id; return; }
     options("trace-router", [[saved.router, saved.router]], saved.router);
     const shown = JSON.parse(sessionStorage.getItem("trace-shown"));
     if (shown && tracedHosts().length) {
       TRACE_KEPT.forEach((id, i) => { $(id).innerHTML = shown[i]; });
-      if (saved.id !== null) $("trace-time").value = saved.id;
+      $("trace-time").value = saved.id ?? "";
       $("trace-router").value = saved.router;
-      traceControls($("trace-time").options.length > 0);
+      traceControls($("trace-time").options.length > 0, saved.id !== null);
       traceBox.scrollTop = saved.top;
     }
-    return () => showTrace(saved.id, { rows: Math.max(TRACE_ROWS, saved.rows), top: saved.top });
+    if (same) return () => showTrace(saved.id, { rows: Math.max(TRACE_ROWS, saved.rows), top: saved.top });
+    return () => showTrace(null);
   } catch { }
 }
 const showSavedTrace = restoreTrace();

@@ -888,6 +888,10 @@ class Network(unittest.TestCase):
         self.assertEqual(request["result"]["trace"]["entries"][0]["time"], 103.5)
         self.assertEqual(self.get(f"/api/trace?id={found['id']}&raw=1"), (200, b"# tracer: nop\n"))
         self.assertEqual(self.get("/api/trace?id=9")[0], 404)
+        around = lambda time: [t["id"] for t in json.loads(self.get(f"/api/trace?host=lab2&around={time}")[1])]
+        self.assertEqual((around(1.5), around(9999999999)), ([found["id"]], [found["id"]]))
+        for wrong in ("x", "", "-1", "nan"):
+            self.assertEqual(self.get(f"/api/trace?host=lab2&around={wrong}")[0], 400 if wrong else 200)
         self.assertEqual(self.get("/api/trace?id=x")[0], 400)
         events = json.loads(self.get("/api/lab")[1])["history"]
         self.assertEqual([e["what"] for e in events], ["Stop tracing"] * 2 + ["Start tracing"] * 2)

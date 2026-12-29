@@ -1296,7 +1296,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         number = query.get("id", [""])[0]
         database = self.server.collector.database
         if "host" in query:
-            found = database.traces(query["host"][0])
+            around = query.get("around", [None])[0]
+            if around is not None and not re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,6})?", around):
+                self.reply(http.HTTPStatus.BAD_REQUEST)
+                return
+            found = database.traces(query["host"][0], None if around is None else float(around))
         elif not re.fullmatch("[0-9]{1,18}", number):
             self.reply(http.HTTPStatus.BAD_REQUEST)
             return

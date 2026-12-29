@@ -467,12 +467,21 @@ class Database:
         with self.lock, self.connection as db:
             db.execute("DELETE FROM traces WHERE id = ?", (number,))
 
-    def traces(self, host):
-        """Returns traces of the host without the contents, the newest first."""
+    def traces(self, host, around=None):
+        """Returns traces of the host without the contents, the newest first.
+
+        These are the last ones, or the ones before and after the given time.
+        """
+        def find(where, order, *values):
+            return self.connection.execute(
+                f"SELECT id, time, packets FROM traces WHERE host = ? AND {where} "
+                f"ORDER BY {order} LIMIT ?", (host, *values)).fetchall()
         with self.lock:
-            rows = self.connection.execute(
-                "SELECT id, time, packets FROM traces WHERE host = ? ORDER BY id DESC LIMIT ?",
-                (host, SHOWN_TRACES)).fetchall()
+            if around is None:
+                rows = find("1", "id DESC", SHOWN_TRACES)
+            else:
+                rows = (find("time >= ?", "time, id", around, SHOWN_TRACES // 2)[::-1]
+                        + find("time < ?", "time DESC, id DESC", around, SHOWN_TRACES // 2))
         return [dict(zip(("id", "time", "packets"), row)) for row in rows]
 
     def trace_at(self, host, since, until):

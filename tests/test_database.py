@@ -180,6 +180,15 @@ class Database(unittest.TestCase):
         self.database.add_events(4.2, "a", [("removed", "Hub", "")])
         self.assertEqual(self.database.offline_since("a", 4.5), None)
 
+    def test_traces_around(self):
+        for i in range(10):
+            self.database.add_trace(i, "a", {"entries": [], "raw": ""})
+        self.database.add_trace(5, "b", {"entries": [], "raw": ""})
+        with unittest.mock.patch.object(database, "SHOWN_TRACES", 4):
+            self.assertEqual([t["time"] for t in self.database.traces("a")], [9, 8, 7, 6])
+            self.assertEqual([t["time"] for t in self.database.traces("a", 4)], [5, 4, 3, 2])
+            self.assertEqual([t["time"] for t in self.database.traces("a", 20)], [9, 8])
+
     def test_log(self):
         self.assertEqual(self.database.add_log("a", "boot1", []), 0)
         self.assertEqual(self.database.add_log("a", "boot1", [message(3), message(7)]), 8)
