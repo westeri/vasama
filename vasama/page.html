@@ -3598,12 +3598,11 @@ const isAccess = e => /^(Read|Write) /.test(e.type);
 // Name of the event or error, for other packets this is empty.
 const eventOf = e => isAccess(e) ? "" : e.registers.flatMap(([, i]) => e.decoded[i].fields)
   .filter(f => f.name === "Event Code").map(f => f.text || `0x${hex(f.value)}`).join();
-// Which message it is. The CM bit of the route string tells who sent it.
+// Which message it is.
 const isInterDomain = e => e.type.startsWith("Inter-Domain ");
 const fieldOf = (e, name) => e.registers.flatMap(([, i]) => e.decoded[i].fields).find(f => f.name === name);
 const messageOf = e => isInterDomain(e) && fieldOf(e, "Packet Type")?.text || "";
 const sequenceOf = e => fieldOf(e, "SN")?.value;
-const routeString = e => e.registers.map(([, i]) => e.decoded[i]).filter(r => /^Route String/.test(r.name)).map(r => `0x${hex(r.value, 8)}`).join(" ");
 const isBad = e => e.dropped || /error/i.test(`${e.type} ${messageOf(e)}`) || eventOf(e).startsWith("ERR_");
 // Selects the color, the same as in the page of tbtrace.
 const packetKind = e => (isBad(e) ? "bad" : isInterDomain(e) ? "xdomain" : !isAccess(e) ? "event" : e.sent ? "sent" : "received") +
@@ -3632,7 +3631,7 @@ function drawTrace(rows = TRACE_ROWS) {
   const text = $("trace-text").value.toLowerCase(), types = traceTypes().map(k => TRACE_TYPES[k][1]), errors = $("trace-errors").checked, router = $("trace-router").value;
   traceShown = tracePackets.filter(e =>
     (!router || routerOf(e) === router) && types.some(is => is(e)) && (!errors || isBad(e)) &&
-    (!text || [e.type, eventOf(e), messageOf(e), routeString(e), e.task, e.name || "", e.offset === null ? "" : `0x${hex(e.offset, 4)}`,
+    (!text || [e.type, eventOf(e), messageOf(e), e.task, e.name || "", e.offset === null ? "" : `0x${hex(e.offset, 4)}`,
                ...e.registers.map(([, i]) => registerText(e.decoded[i]))].some(s => s.toLowerCase().includes(text))));
   traceBox.replaceChildren();
   const status = [traceNotes, traceShown.length ? "" : tracePackets.length ? "Nothing to show" : "There were no packets"].filter(Boolean);
@@ -3665,9 +3664,9 @@ function extendTrace(count = TRACE_ROWS) {
     const first = e.registers.length ? e.decoded[e.registers[0][1]] : null;
     add(tr, "td", {}, e.offset === null ? messageOf(e) : `${space}${e.name || (first && first.name) || ""} 0x${hex(e.offset, 4)}`.trim());
     const event = eventOf(e);
-    // The route has its own column.
-    const values = e.registers.filter(([, i]) => !/^Route String/.test(e.decoded[i].name));
-    add(tr, "td", {}, event ? event : isInterDomain(e) ? routeString(e) : values.slice(0, 2).map(([, i]) => `0x${hex(e.decoded[i].value, 8)}`).join(" ") +
+    // The route has its own column. What is in the inter-domain packets are not registers.
+    const values = isInterDomain(e) ? [] : e.registers.filter(([, i]) => !/^Route String/.test(e.decoded[i].name));
+    add(tr, "td", {}, event ? event : values.slice(0, 2).map(([, i]) => `0x${hex(e.decoded[i].value, 8)}`).join(" ") +
                       (values.length > 2 ? ` … ${values.length} in total` : ""));
     if (e.index === tracePicked) tr.classList.add("near");
     if (traceOpen.has(e.index)) openPacket(tr, e);
