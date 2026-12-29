@@ -2642,7 +2642,11 @@ function selectProblem(f, tr) {
     const show = (button, go) => actions.push({ where: "Show in", button, title: `Show in ${button}`, go });
     if (f.node === null) { }  // There is nothing about it in the trace
     else if (live ? f.trace !== null : lab.traces.some(t => t.host === f.host)) show("Trace", () => traceAt(f));
-    if (live || lab.log.some(m => m.host === f.host)) show("Kernel log", () => { logOf([f.host], f.time); openTab("log"); });
+    if (live || lab.log.some(m => m.host === f.host)) show("Kernel log", () => {
+      $("log-text").value = $("log-level").value = "";
+      logOf([f.host], f.time);
+      openTab("log");
+    });
   }
   select(what, "Problem", [
     ["What", f.message], ["Times", f.count > 1 ? f.count : null], ["Where", `${f.host} ${problemPlace(f)}`], ["Severity", f.severity],
