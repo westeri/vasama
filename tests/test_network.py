@@ -111,6 +111,24 @@ class Network(unittest.TestCase):
         self.assertEqual(self.client.post("/agent/ping"), 403)
         self.assertEqual(self.names(), [])
 
+    def test_no_driver(self):
+        output = io.BytesIO()
+        reader = agent.Reader(output, "")
+        with (unittest.mock.patch.object(agent, "BUS", self.directory / "missing"),
+              unittest.mock.patch("os.fork", side_effect=AssertionError)):
+            reader.start_full()
+            self.assertFalse(reader.changed)
+            # Nothing new, unless it is asked.
+            reader.start_full()
+            self.assertEqual(len(output.getvalue().splitlines()), 1)
+            reader.asked = True
+            reader.start_full()
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        found = json.loads(lines[0])
+        lab.check_host(found)
+        self.assertEqual((found["complete"], found["nodes"]), (True, []))
+
     def test_derived_key(self):
         self.store.create_image_secret()
         secret = self.store.image_secret.read_text()

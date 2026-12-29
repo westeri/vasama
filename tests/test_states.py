@@ -8,6 +8,7 @@ import http.client
 import io
 import json
 import os
+import pathlib
 import ssl
 import sys
 import threading
@@ -227,6 +228,7 @@ class States(test_network.Network):
         module = types.SimpleNamespace(State=types.SimpleNamespace(capture=lambda: state))
         for _ in range(2):
             with unittest.mock.patch.dict(sys.modules, tbtools=module), \
+                    unittest.mock.patch.object(agent, "BUS", pathlib.Path("/")), \
                     unittest.mock.patch("vasama.topology.host", lambda name, state: host()):
                 reader.start_full()
             while reader.pipe is not None:

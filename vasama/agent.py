@@ -35,6 +35,8 @@ import urllib.parse
 
 from . import changes, kernellog, lab, registers, states, streams, suspend, topology, traces
 
+BUS = pathlib.Path("/sys/bus/thunderbolt")  # Not there if the driver is not loaded
+
 # Reading the topology wakes up the hardware and takes seconds, so do not do it all the time.
 MIN_INTERVAL = 10
 SETTLE = 1
@@ -174,16 +176,19 @@ class Reader:
             self.output.write(STATE + state + b"\n")
         self.output.flush()
 
+    def empty_host(self):
+        return {
+            "name": self.name, "complete": True, "kernel": platform.release(), "time": time.time(),
+            "errors": [], "nodes": [], "tunnels": [],
+        }
+
     def send_quick(self, events=()):
         """Sends what can be found out without waking up the hardware."""
         import tbtools
 
-        empty = {
-            "name": self.name, "kernel": platform.release(), "time": None, "errors": [],
-            "nodes": [], "tunnels": [],
-        }
         try:
-            host = topology.quick_host(tbtools.find_devices(), self.host or empty)
+            host = topology.quick_host(tbtools.find_devices(),
+                                       self.host or {**self.empty_host(), "time": None})
         except OSError:
             # Something was removed at the same time, there will be an event about it.
             return
@@ -198,6 +203,13 @@ class Reader:
         same time.
         """
         import tbtools
+
+        if not BUS.exists():
+            # Some systems have the host controller only when something is connected, and the driver
+            # is not loaded before that. There will be an event when it is.
+            self.changed = False
+            self.finish_full(self.empty_host())
+            return
 
         read_end, write_end = os.pipe()
         pid = os.fork()
@@ -235,14 +247,17 @@ class Reader:
         if self.changed and self.discarded < 3:
             self.discarded += 1
             return
+        host, _, state = self.contents.partition(b"\n")
+        self.contents = b""
+        self.finish_full(json.loads(host), state)
+        self.handle(self.activated)
+
+    def finish_full(self, host, state=None):
         self.discarded = 0
         if self.asked:
             self.asked = False
             self.host = None
-        host, _, state = self.contents.partition(b"\n")
-        self.contents = b""
-        self.send(json.loads(host), state)
-        self.handle(self.activated)
+        self.send(host, state)
 
     def handle(self, events):
         if self.pipe is not None:
