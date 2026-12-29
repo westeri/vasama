@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Runs the tests of the collector on two hosts that are not real."""
 
+import argparse
 import json
 import pathlib
 import tempfile
@@ -134,6 +135,8 @@ class Runs(unittest.TestCase):
     def start(self, test="link", name="lab1", device="0-0", adapter=1, hosts=None, switch=None, **settings):
         target = {"hosts": hosts} if hosts else {"switch": switch} if switch else {
             "host": name, "device": device, "adapter": adapter}
+        if test in ("reset", "suspend"):
+            settings = {"spec": False, **settings}  # Only some of these need the traces
         return self.collector.start_run({"test": test, **target, "settings": settings}, "me")["id"]
 
     def wait(self, number):
@@ -482,7 +485,7 @@ class Runs(unittest.TestCase):
 
     def test_packets_are_lost(self):
         run = self.reset_traced(self.packets(lost=5), count=1)
-        self.assertEqual((run["outcome"], run["results"]["spec"]), ("passed", {"rules": [], "skipped": 1}))
+        self.assertEqual((run["outcome"], run["results"]["spec"]), ("passed", {"rules": [], "skipped": 1, "untraced": {}}))
         self.assertIn("1 of the traces did not have all the packets", client.report(run))
 
     def test_tracing_is_stopped(self):
@@ -494,12 +497,31 @@ class Runs(unittest.TestCase):
         self.assertEqual(run["results"]["spec"]["rules"][0]["checked"], 1)
 
     def test_tracing_does_not_start(self):
+        """The test is done without it."""
         self.connect()
-        self.answer = lambda name, command: {"done": False, "message": "tracing is on already"}
-        run = self.run_test("reset", count=2, spec=True, keep_going=True)
-        self.assertEqual((run["outcome"], run["reason"]), ("failed", "could not trace lab1: tracing is on already"))
-        # Somebody else has started it.
-        self.assertEqual(self.operations(), ["trace"])
+
+        def answer(name, command):
+            if command["operation"] == "trace":
+                return {"done": False, "message": "tracing is on already"}
+            self.send("a", host(HOST_UUID))
+            threading.Timer(0.05, self.send, "a").start()
+            return {}
+        self.answer = answer
+        with unittest.mock.patch.object(reset_test, "INTERVAL", 0.01):
+            run = self.run_test("reset", count=2, pause=0, spec=True)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        # Somebody else has started it so it must not be stopped either.
+        self.assertEqual(self.operations(), ["trace", "reset-port", "reset-port"])
+        self.assertIn("USB4 spec was not checked on lab1: tracing is on already", client.report(run))
+
+    def test_packets_are_checked_by_default(self):
+        for test in "reset", "suspend":
+            (setting,) = [s for s in tests.TESTS[test].all_settings() if s.name == "spec"]
+            self.assertTrue(setting.default)
+            self.assertEqual(len(setting.describe()["rules"]), 4)
+            parser = argparse.ArgumentParser()
+            setting.add_option(parser)
+            self.assertEqual([parser.parse_args(a).spec for a in ([], ["--no-spec"])], [True, False])
 
     def test_suspend_packets(self):
         self.trace = self.packets()

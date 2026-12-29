@@ -5,7 +5,7 @@ import time
 
 from .. import links
 from ..links import Refused
-from ..runs import SPEC, Failure, Number, Run
+from ..runs import Failure, Number, Run, spec_setting
 from ..spec import packets
 
 INTERVAL = 0.3
@@ -26,7 +26,7 @@ class ResetTest(Run):
                [(n, f"{n} times") for n in (10, 20, 50, 100, 500)]),
         Number("pause", "Pause", 5, ("-p", "--pause"), "seconds between the resets, 5 by default", 0, 3600,
                [(0, "None"), (5, "5 seconds"), (30, "30 seconds"), (60, "1 minute")], metavar="SECONDS"),
-        SPEC,
+        spec_setting("reset"),
     )
 
     @classmethod

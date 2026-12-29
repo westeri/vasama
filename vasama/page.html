@@ -191,6 +191,7 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 .write-fields { max-height: 40vh; overflow: auto; margin: 10px -4px; padding: 4px 6px 4px 4px; }
 .write-fields label { grid-template-columns: minmax(0, 1fr) 120px; align-items: center; }
 .write-fields label + label { margin-top: 4px; }
+#change-form .what { margin: 4px 0 0 24px; padding-left: 14px; color: var(--ink-2); font-size: 13px; }
 #change-form label.check { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 #change-form label[hidden] { display: none; }
 #change-form .warning { margin: 8px 0 0; }
@@ -1693,12 +1694,17 @@ function settingValue(s) {
 // The hidden ones have what they have by default.
 const settingValues = settings => Object.fromEntries(settings.filter(s => !settingInput(s).closest("label").hidden).map(s => [s.name, settingValue(s)]));
 function settingsForm(box, settings, danger) {
-  const warnings = [];
+  const warnings = [], whats = [];
   for (const s of settings) {
     const id = `setting-${s.name}`, row = add(box, "label", s.kind === "flag" ? { class: "check" } : {});
     if (s.kind === "flag") {
-      add(row, "input", { type: "checkbox", id });
+      add(row, "input", { type: "checkbox", id }).checked = s.default;
       row.append(s.label);
+      if (s.rules?.length) {
+        const list = add(box, "ul", { class: "what" });
+        for (const r of s.rules) add(list, "li", {}, `${r.rule} (${r.section})`);
+        whats.push([s, list]);
+      }
     } else {
       row.append(s.label);
       if (s.choices?.length) {
@@ -1712,7 +1718,7 @@ function settingsForm(box, settings, danger) {
   const update = () => {
     const values = Object.fromEntries(settings.map(s => [s.name, settingValue(s)]));
     for (const s of settings) if (s.when) settingInput(s).closest("label").hidden = !values[s.when];
-    for (const [s, text] of warnings) text.hidden = !values[s.name];
+    for (const [s, text] of [...warnings, ...whats]) text.hidden = !values[s.name];
     $("change-ok").classList.toggle("danger", danger || warnings.some(([, text]) => !text.hidden));
   };
   for (const s of settings) settingInput(s).addEventListener("change", update);
@@ -1923,9 +1929,10 @@ function drawValues(values) {
 // What was set to something else than what is there by default.
 function settingsText({ test, settings }) {
   const found = (lab.tests || []).find(t => t.name === test);
-  return (found ? found.settings : []).filter(s => !sameValue(settings[s.name], s.default)).map(s => {
+  // The earlier tests do not have all of them.
+  return (found ? found.settings : []).filter(s => s.name in settings && !sameValue(settings[s.name], s.default)).map(s => {
     const value = settings[s.name], text = (s.choices || []).find(([v]) => sameValue(v, value));
-    return s.kind === "flag" ? `${s.label}. ` : `${s.label}: ${text ? text[1].toLowerCase() : value}. `;
+    return s.kind === "flag" ? `${s.label}${value ? "" : ": no"}. ` : `${s.label}: ${text ? text[1].toLowerCase() : value}. `;
   }).join("");
 }
 // What else happened during the test.
@@ -1940,6 +1947,7 @@ function drawNotes(box) {
   for (const f of kernel) add(box, "p", { class: "lower" }, `⚠ Kernel of ${f.host}: ${f.message}${f.count > 1 ? ` (${count(f.count, "time")})` : ""}`);
   if (!spec) return;
   if (spec.rules.length) ruleTable(box, spec.rules);
+  for (const [host, reason] of Object.entries(spec.untraced || {})) add(box, "p", {}, `The USB4 specification was not checked on ${host}: ${reason}`);
   if (spec.skipped) add(box, "p", {}, `${count(spec.skipped, "trace")} did not have all the packets, so ${spec.skipped > 1 ? "they were" : "it was"} not checked.`);
 }
 async function openRun(id) {

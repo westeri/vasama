@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Tests that consist of many changes. The collector runs these, so the page can be closed."""
 
+import argparse
 import concurrent.futures
 import contextlib
 import json
@@ -84,16 +85,22 @@ class Number(Setting):
 
 
 class Flag(Setting):
+    """If this is set by default the command line has also --no- option. Rules are shown in the page."""
+
     kind = "flag"
 
-    def __init__(self, name, label, option, help, **values):
-        super().__init__(name, label, False, option, help, **values)
+    def __init__(self, name, label, option, help, default=False, rules=(), **values):
+        super().__init__(name, label, default, option, help, **values)
+        self.rules = rules
 
     def is_valid(self, value):
         return isinstance(value, bool)
 
     def add_option(self, parser):
-        super().add_option(parser, action="store_true")
+        super().add_option(parser, action=argparse.BooleanOptionalAction if self.default else "store_true")
+
+    def describe(self):
+        return {**super().describe(), "rules": self.rules}
 
 
 class Choice(Setting):
@@ -139,9 +146,12 @@ class Ports(Setting):
         super().add_option(parser, type=lambda text: text.split(","), metavar="PORT,PORT")
 
 
-# For the tests that use traced().
-SPEC = Flag("spec", "Check against the USB4 specification", ("--spec",),
-            "trace the control packets and check that the routers follow the USB4 specification")
+def spec_setting(kind):
+    """Setting for the tests that use traced(), kind tells which of the rules in spec.packets are used."""
+    return Flag("spec", "Check against the USB4 specification", ("--spec",),
+                "trace the control packets and check that the routers follow the USB4 specification, on by "
+                "default", default=True,
+                rules=[{"section": r.section, "rule": r.title} for r in packets.RULES[kind]])
 
 
 # Tests
@@ -190,8 +200,8 @@ class Run:
         self.lock = threading.Lock()  # For the results and progress
         self.results = {"failures": [], "kernel": [], "drops": 0, "values": [],
                         "kernels": {name: kernels[name] for name in self.hosts}}
-        if settings.get(SPEC.name):
-            self.results["spec"] = {"rules": [], "skipped": 0}
+        if settings.get("spec"):
+            self.results["spec"] = {"rules": [], "skipped": 0, "untraced": {}}
         self.disconnects = 0  # How many times this has disconnected the link
         self.step = {"text": "Starting…", "part": 0, "next": 0, "seconds": 0, "passed": None}
         self.stepped = self.saved = time.monotonic()
@@ -276,21 +286,27 @@ class Run:
 
     @contextlib.contextmanager
     def traced(self, hosts, check):
-        """Checks the control packets of what is done with this, if it was asked in the settings.
+        """Checks the control packets of what is done with this, if it is on in the settings.
 
-        Check gets the trace and the devices of each host, see spec.packets.
+        Check gets the trace and the devices of each host, see spec.packets. The test is done even if
+        it is not possible to trace.
         """
-        if not self.settings[SPEC.name]:
+        if not self.settings["spec"]:
             yield
             return
         nodes = {h["name"]: h["nodes"] for h in self.collector.topology()["hosts"]}
         started = []
         try:
+            untraced = self.results["spec"]["untraced"]
             for name in hosts:
+                if name in untraced:
+                    continue
                 result = self.change(name, {"operation": "trace", "enabled": True})
-                if not result["done"]:
-                    raise Fatal(f"could not trace {name}: {result['message']}")
-                started.append(name)
+                if result["done"]:
+                    started.append(name)
+                    continue
+                with self.lock:
+                    untraced[name] = result["message"]
             yield
         finally:
             # It must not be left on whatever happened.

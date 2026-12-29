@@ -5,7 +5,7 @@ import time
 
 from .. import suspend
 from ..links import Refused
-from ..runs import BACK_TIME, INTERVAL, SETTLE, SPEC, Choice, Failure, HostRun, Number
+from ..runs import BACK_TIME, INTERVAL, SETTLE, Choice, Failure, HostRun, Number, spec_setting
 from ..spec import packets
 
 
@@ -28,7 +28,7 @@ class SuspendTest(HostRun):
                ("-s", "--state"), "s2idle by default", {s: s for s in suspend.STATES}),
         Number("pause", "Pause", 5, ("-p", "--pause"), "seconds between these, 5 by default", 0, 3600,
                [(0, "None"), (5, "5 seconds"), (30, "30 seconds"), (60, "1 minute")], metavar="SECONDS"),
-        SPEC,
+        spec_setting("sleep"),
     )
 
     @classmethod

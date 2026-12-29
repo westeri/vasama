@@ -109,6 +109,7 @@ def report_rules(spec):
         state = "failed" if r["failed"] else "passed" if r["checked"] else "not checked"
         lines.append(f"  USB4 spec {r['section']}: {r['rule']}: {state}")
         lines += [f"    {p}" for p in r["problems"]]
+    lines += [f"  USB4 spec was not checked on {name}: {reason}" for name, reason in spec.get("untraced", {}).items()]
     if spec["skipped"]:
         lines.append(f"  {spec['skipped']} of the traces did not have all the packets so they were not checked")
     return lines
