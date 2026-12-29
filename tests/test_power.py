@@ -14,7 +14,8 @@ from vasama import agent, power
 from . import test_network
 from .test_network import host
 
-ACTIVE = {"id": "0-0", "status": "active", "allowed": True, "delay": 15000, "active": 100, "suspended": 50}
+ACTIVE = {"id": "0-0", "status": "active", "allowed": True, "delay": 15000, "active": 100, "suspended": 50,
+          "controller": None}
 SUSPENDED = {**ACTIVE, "status": "suspended"}
 
 
@@ -45,6 +46,40 @@ class Read(unittest.TestCase):
         found = power.read()
         power.check(found)
         self.assertEqual(found, [ACTIVE, {**SUSPENDED, "id": "0-3", "allowed": False, "delay": None}])
+
+    def test_controller(self):
+        def write(path, contents):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents + "\n")
+
+        port = self.devices / "pci0000:00/0000:00:1c.0"
+        controller = port / "0000:01:00.0"
+        (controller / "domain0/0-0").mkdir(parents=True)
+        router = self.devices / "0-0"
+        router.symlink_to(controller / "domain0/0-0")
+        self.assertIsNone(power.read_controller(router))
+        write(controller / "power_state", "D3cold")
+        write(port / "power_state", "D3hot")
+        found = {"id": "0000:01:00.0", "state": "D3cold", "acpi": None, "source": None}
+        self.assertEqual(power.read_controller(router), found)
+        # The port has the power resources, and then the controller too.
+        for device in (port, controller):
+            write(device / "firmware_node/real_power_state", "D3hot")
+            self.assertEqual(power.read_controller(router), {**found, "acpi": "D3hot", "source": device.name})
+            power.check([{**ACTIVE, "controller": power.read_controller(router)}])
+        before = [{**ACTIVE, "controller": found}]
+        self.assertTrue(power.is_same(before, [{**before[0], "active": 5}]))
+        self.assertFalse(power.is_same(before, [{**before[0], "controller": {**found, "acpi": "D0"}}]))
+
+    def test_platform_controller(self):
+        """It is not always a PCI device, and then there are no such power states."""
+        with tempfile.TemporaryDirectory() as directory:
+            router = pathlib.Path(directory) / "platform/soc/1000.usb4/domain0/0-0"
+            self.add(router, runtime_status="suspended")
+            (self.devices / "0-0").symlink_to(router)
+            found = power.read()
+        power.check(found)
+        self.assertEqual(found, [SUSPENDED])
 
     def test_no_driver(self):
         with unittest.mock.patch.object(power, "DEVICES", self.devices / "missing"):
