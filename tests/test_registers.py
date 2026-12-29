@@ -7,7 +7,7 @@ import unittest
 import unittest.mock
 import warnings
 
-from vasama import changes, registers
+from vasama import changes, lab, registers
 
 from .test_topology import HOST_UUID
 
@@ -54,11 +54,12 @@ class Registers(unittest.TestCase):
     def test_check(self):
         registers.check(COMMAND)
         registers.check({**COMMAND, "adapter": 0})
+        registers.check({**COMMAND, "adapter": 0, "space": "drom"})
         registers.check({**COMMAND, "space": "sideband", "retimer": 1})
         for command in (
             None, [], {}, {**COMMAND, "operation": "reset-port"}, {**COMMAND, "extra": 1},
             {**COMMAND, "adapter": 64}, {**COMMAND, "adapter": -1}, {**COMMAND, "adapter": True},
-            {**COMMAND, "space": "drom"}, {**COMMAND, "space": "path", "adapter": 0},
+            {**COMMAND, "space": "other"}, {**COMMAND, "space": "drom"}, {**COMMAND, "space": "path", "adapter": 0},
             {**COMMAND, "retimer": 1}, {**COMMAND, "space": "sideband", "retimer": 0},
             {**COMMAND, "device": "0-1/.."}, {**COMMAND, "uuid": ""},
         ):
@@ -77,6 +78,51 @@ class Registers(unittest.TestCase):
                          [("Set 0", "Dropped Packets"), ("Set 1", "Received Counter Low")])
         self.assertEqual([(r["offset"], r["values"]) for r in self.run_read(space="sideband", retimer=2)],
                          [(2, [5, 0])])
+
+    def read_drom(self, **values):
+        def entry(offset, kind, /, **fields):
+            return types.SimpleNamespace(offset=offset, kind=kind, bytes=bytes([5, 1]), fields=lambda: fields)
+
+        drom = types.SimpleNamespace(**{
+            "version": 1, "length": 40, "crc32": 0x1234, "is_crc32_valid": True, "is_tb3_compatible": True,
+            "uuid": 0x8086000000000001, "crc8": 3, "is_crc8_valid": False, "header": bytes([1, 2]),
+            "entries": lambda: [
+                entry(22, "LaneAdapter", adapter_num=1, dual_lane_adapter=True, dual_lane_adapter_num=2),
+                entry(30, "AsciiVendorName", value="Vendor"),
+                entry(40, "ProductDescriptor", vendor=0x8087, fw_version="1.2"),
+                entry(55, "Usb3PortMapping", value=[{"usb3_adapter_num": 17}, {"usb3_adapter_num": 18}]),
+                entry(69, "Generic", kind=48, data=[1, 2]), entry(73, "Unknown", value=[1])], **values})
+        self.router.read_drom = lambda: drom
+        module = types.SimpleNamespace(find_device=lambda *a: self.router, vendor_name={0x8087: "Intel"}.get)
+        with unittest.mock.patch.dict(sys.modules, tbtools=module):
+            found = registers.run({**COMMAND, "adapter": 0, "space": "drom"})
+        self.assertTrue(lab.matches(found, [registers.REGISTER]))
+        return [(r["offset"], r["name"], r["values"],
+                 [(f["name"], f["value"], f["text"]) for f in r["fields"]]) for r in found]
+
+    def test_drom(self):
+        self.assertEqual(self.read_drom(), [
+            (0, "Header", [1, 2], [
+                ("Version", 1, None), ("Length", 40, None), ("CRC32", 0x1234, "valid"),
+                ("UUID", None, "8086000000000001"), ("CRC8", 3, "not valid")]),
+            (22, "Lane Adapter 1", [5, 1], [
+                ("Dual Lane Adapter", 1, "yes"), ("Dual Lane Adapter Number", 2, None)]),
+            (30, "ASCII Vendor Name", [5, 1], [("Value", None, "Vendor")]),
+            (40, "Product Descriptor", [5, 1], [("Vendor", 0x8087, "Intel"), ("Firmware Version", None, "1.2")]),
+            (55, "USB3 Port Mapping", [5, 1], [
+                ("1: USB3 Adapter Number", 17, None), ("2: USB3 Adapter Number", 18, None)]),
+            (69, "Generic Entry", [5, 1], [("Kind", 48, None)]), (73, "Unknown Entry", [5, 1], []),
+        ])
+        names = [name for name, *_ in self.read_drom(is_tb3_compatible=False, uuid=None, crc8=None)[0][3]]
+        self.assertEqual(names, ["Version", "Length", "CRC32"])
+
+    def test_no_drom(self):
+        def missing():
+            raise FileNotFoundError
+
+        self.router.read_drom = missing
+        with self.assertRaisesRegex(ValueError, "does not have DROM"):
+            self.run_read(adapter=0, space="drom")
 
     def test_refused(self):
         with self.assertRaises(LookupError):
@@ -117,6 +163,7 @@ class Registers(unittest.TestCase):
             {"offset": -1}, {"offset": 0x2000}, {"space": "counters"}, {"adapter": 64}, {"force": 1},
             {"space": "path", "adapter": 0}, {"device": "../0-1"}, {"name": "x" * 101},
             {"space": "sideband", "values": [1] * 17, "fields": []},
+            {"space": "drom", "adapter": 0},
         ):
             with self.assertRaises(ValueError, msg=values):
                 changes.check({**WRITE, **values})

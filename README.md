@@ -160,7 +160,7 @@ the next time.
 
 Select a router, a retimer or a link, or one of the adapters in the list of a
 router, and open the Registers tab. It has the config spaces, counters and
-sideband registers. Reading them works without allowing changes.
+sideband registers, and the DROM of the routers. Reading them works without allowing changes.
 
 What was read is kept in the database, and is compared to the previous one by
 default. Use "Compare to this" and then select something else to compare two
@@ -172,7 +172,7 @@ writes, and a wrong value can break the connections or hang the host. Click a va
 in the list to change the whole register or some of its fields. The other fields are
 kept as they are in the hardware at that time. Writing something the USB4 spec does
 not allow, such as a read-only field, needs to be selected separately. Counters
-cannot be written. This needs the password for changes, and is in the history like
+and the DROM cannot be written. This needs the password for changes, and is in the history like
 the other changes. The kernel needs `CONFIG_USB4_DEBUGFS_WRITE=y`, and it is tainted
 by the first write.
 

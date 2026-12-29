@@ -800,10 +800,10 @@ let regAsked = 0, reading = 0;
 const placeKey = p => p && [p.host, p.device, p.uuid, p.adapter, p.space, p.retimer].join("/");
 const placeName = p => `${p.host} ${p.device}` + (p.retimer ? ` port ${p.adapter} retimer ${p.retimer}`
   : p.adapter ? ` adapter ${p.adapter}` : "");
-const SPACES = { config: "Config space", path: "Path config space", counters: "Counters", sideband: "Sideband" };
+const SPACES = { config: "Config space", path: "Path config space", counters: "Counters", sideband: "Sideband", drom: "DROM" };
 function spacesOf(p) {
   if (p.retimer) return ["sideband"];
-  if (!p.adapter) return ["config"];
+  if (!p.adapter) return ["config", "drom"];
   return ["config", "path", "counters", ...(p.port ? ["sideband"] : [])];
 }
 function registersOf(host, n, adapter = 0, retimer = null) {
@@ -959,9 +959,9 @@ function drawCompare(results, { registers, added, removed, hidden }, before, aft
     for (const r of list) add(box, "p", {}, `${r.name || "Router"} (${r.device}) ${text}`);
   }
   let place = null, body = null;
-  const value = values => values ? hex32(values) : "not there";
-  const field = f => f ? `0x${hex(f.value)}${f.text ? ` ${f.text}` : ""}` : "not there";
+  const field = f => f ? fieldText(f) : "not there";
   for (const r of registers) {
+    const value = values => values ? valuesText(r.space, values) : "not there";
     const name = `${r.device}${r.adapter ? ` adapter ${r.adapter}` : ""}${r.retimer ? ` retimer ${r.retimer}` : ""}${r.space === "config" ? "" : ` · ${SPACES[r.space]}`}`;
     if (name !== place) {
       place = name;
@@ -3080,7 +3080,7 @@ function options(id, values, value) {
   $(id).value = value;
 }
 // Comparing registers of a router to an adapter does not make sense.
-const regKind = p => p.adapter ? p.space : "router";
+const regKind = p => p.adapter || p.space === "drom" ? p.space : "router";
 const regClock = time => {
   const t = new Date(time * 1000);
   return t.toDateString() === new Date().toDateString() ? t.toLocaleTimeString([], { hour12: false })
@@ -3092,6 +3092,12 @@ function regStatus(text) {
   add($("registers"), "div", { class: "status" }, text);
 }
 
+// Why these are not there. The text is from registers.py.
+function regMissing(p, before, message) {
+  if (p.space !== "drom" || !message.endsWith("does not have DROM of this router")) return `${before}: ${message}`;
+  return p.device.endsWith("-0") ? "This host router does not have a DROM. It is optional for host routers."
+    : "The driver could not read the DROM of this router. The kernel log may tell why.";
+}
 // Shows the last ones that were read, or the ones with the given ID. Reads them if asked, and also
 // when something else was selected.
 let regShown = null;
@@ -3122,7 +3128,7 @@ async function showRegisters({ id = null, read = null } = {}) {
     try {
       const found = await regReadNow(p);
       regCache.set(found.id, found);
-    } catch (err) { error = `Could not read: ${err.message}`; }
+    } catch (err) { error = regMissing(p, "Could not read", err.message); }
     if (mine !== regAsked) { reading--; return; }  // Something else was selected already
     $("reg-read").disabled = !canRead(p);
   }
@@ -3132,7 +3138,7 @@ async function showRegisters({ id = null, read = null } = {}) {
     const at = Math.max(0, times.findIndex(t => id === null ? t.saved : t.id === id));
     if (!times.length) {
       regRead = null;
-      regStatus(error || (!live ? "These are not in the saved state." : canRead(p) ? "Not read yet." : past !== null ? regProblem ? `Not in the state of that time: ${regProblem}.` : "These were not saved."
+      regStatus(error || (!live ? "These are not in the saved state." : canRead(p) ? "Not read yet." : past !== null ? regProblem ? regMissing(p, "Not in the state of that time", regProblem) : "These were not saved."
         : "These have not been read, and the host cannot do it now. It may be offline, or have an older agent."));
       return;
     }
@@ -3162,7 +3168,7 @@ async function showRegisters({ id = null, read = null } = {}) {
 let regCompare = "previous";
 
 // Registers can be written if the agent allows it, and the ones that were read last are shown.
-const canWrite = () => regPlace && regRead && past === null && regPlace.space !== "counters" &&
+const canWrite = () => regPlace && regRead && past === null && !["counters", "drom"].includes(regPlace.space) &&
   $("reg-time").selectedIndex === 0 && lab.hosts.some(h => h.name === regPlace.host && h.writable && h.online);
 function parseNumber(text) {
   const number = /^(0x[0-9a-f]+|[0-9]+)$/i.test(text.trim()) ? Number(text) : NaN;
@@ -3226,6 +3232,9 @@ function regKeys(registers) {
   });
 }
 const hex32 = values => values.map(v => `0x${hex(v, 8)}`).join(" ");
+const valuesText = (space, values) => space === "drom" ? values.map(v => hex(v, 2)).join(" ") : hex32(values);
+// Names in the DROM have only the text.
+const fieldText = f => [f.value === null ? "" : `0x${hex(f.value)}`, f.text].filter(Boolean).join(" ");
 function drawRegisters(error = "") {
   if (!regRead) return;
   const box = $("registers"), top = box.scrollTop;
@@ -3233,11 +3242,12 @@ function drawRegisters(error = "") {
   const old = regBefore && new Map(regKeys(regBefore.registers).map((k, i) => [k, regBefore.registers[i]]));
   const keys = regKeys(regRead.registers);
   const has = s => s.toLowerCase().includes(text);
+  const all = values => valuesText(regPlace.space, values);
   const names = regPlace.space === "path" || regPlace.space === "counters"
     ? r => `${r.place} ${r.name || ""}` : r => r.name || r.place || "";
   const t = document.createElement("table");
   const head = add(add(t, "thead"), "tr");
-  for (const c of ["Offset", "Register", "Value", "Meaning", ...(old ? [$("reg-compare").value === "kept" ? "Other" : "Before"] : [])]) add(head, "th", { scope: "col" }, c);
+  for (const c of ["Offset", regPlace.space === "drom" ? "Entry" : "Register", "Value", "Meaning", ...(old ? [$("reg-compare").value === "kept" ? "Other" : "Before"] : [])]) add(head, "th", { scope: "col" }, c);
   const body = add(t, "tbody");
   let count = 0, different = 0;
   const editable = canWrite();
@@ -3254,28 +3264,28 @@ function drawRegisters(error = "") {
     if (changed && (r.name || show === "all" || show === "changed")) different++;
     if (show === "changed" ? !changed : show !== "all" && !r.name) return;
     if (show === "nonzero" && r.values.every(v => !v)) return;
-    const own = has(names(r)) || has(`0x${hex(r.offset, 4)}`) || has(hex32(r.values));
+    const own = has(names(r)) || has(`0x${hex(r.offset, 4)}`) || has(all(r.values));
     const fields = own ? r.fields : r.fields.filter(f => has(f.name) || (f.text && has(f.text)));
     if (!own && !fields.length) return;
     count++;
     const row = add(body, "tr", { class: `reg${changed ? " changed" : ""}${r.name ? "" : " unknown"}` });
     add(row, "td", {}, `0x${hex(r.offset, 4)}`);
     add(row, "td", {}, names(r));
-    edit(add(row, "td", {}, hex32(r.values)), i);
+    edit(add(row, "td", {}, all(r.values)), i);
     add(row, "td");
-    if (old) add(row, "td", { class: "before" }, !before ? "not there" : changed ? hex32(before.values) : "");
+    if (old) add(row, "td", { class: "before" }, !before ? "not there" : changed ? all(before.values) : "");
     for (const f of fields) {
       const was = before && before.fields.find(o => o.name === f.name);
-      const differs = !!before && (!was || was.value !== f.value);
+      const differs = !!before && (!was || was.value !== f.value || (f.value === null && was.text !== f.text));
       if (show === "changed" && before && !differs && !text) continue;
-      const line = add(body, "tr", { class: `field${differs ? " changed" : ""}${f.value ? "" : " zero"}` });
+      const line = add(body, "tr", { class: `field${differs ? " changed" : ""}${f.value === 0 ? " zero" : ""}` });
       add(line, "td");
       add(line, "td", {}, f.name);
-      const value = add(line, "td", {}, `0x${hex(f.value)}`);
+      const value = add(line, "td", {}, f.value === null ? "" : `0x${hex(f.value)}`);
       edit(value, i, f.name);
       if (f.value > 9) add(value, "span", { class: "decimal" }, ` (${f.value})`);
       add(line, "td", {}, f.text || "");
-      if (old) add(line, "td", { class: "before" }, !differs ? "" : !was ? "not there" : `0x${hex(was.value)}${was.text ? ` ${was.text}` : ""}`);
+      if (old) add(line, "td", { class: "before" }, !differs ? "" : !was ? "not there" : fieldText(was));
     }
   });
   box.replaceChildren();

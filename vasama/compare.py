@@ -29,7 +29,8 @@ def field_changes(before, after, everything):
     found = []
     for name in {**old, **new}:
         a, b = old.get(name), new.get(name)
-        if a and b and a["value"] == b["value"]:
+        # Names in the DROM do not have a value.
+        if a and b and a["value"] == b["value"] and (a["value"] is not None or a["text"] == b["text"]):
             continue
         if not everything and (VARIES.search(name) or name == "Adapter State" and a and b
                                and a["value"] in ACTIVE and b["value"] in ACTIVE):

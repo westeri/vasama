@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Reads and writes registers of a router, an adapter or the sideband.
+"""Reads and writes registers of a router, an adapter or the sideband. Reads the router DROM too.
 
 The collector and the agent both check what is asked. Writing is one of the changes and needs an
 option of its own in the agent.
@@ -14,9 +14,11 @@ COMMAND = {
     "operation": str, "device": str, "uuid": str, "adapter": int, "space": str,
     "retimer": lab.OPTIONAL_INT,
 }
-SPACES = ("config", "path", "counters", "sideband")
-FIELD = {"name": str, "value": int, "text": lab.OPTIONAL_STR}
-# Most have only one value, but registers of the sideband can be longer. Place tells what it
+SPACES = ("config", "path", "counters", "sideband", "drom")
+# Names and such in the DROM have only the text.
+FIELD = {"name": str, "value": lab.OPTIONAL_INT, "text": lab.OPTIONAL_STR}
+# Most have only one value, but registers of the sideband can be longer. Entries of the DROM have the
+# bytes. Place tells what it
 # belongs to, it is the same on other routers even if the offset is not.
 REGISTER = {
     "offset": int, "name": lab.OPTIONAL_STR, "place": lab.OPTIONAL_STR, "values": [int],
@@ -36,6 +38,13 @@ MAX_VALUES = 16
 # From the USB4 spec, tbtools does not have these.
 COUNTERS = ("Received Counter Low", "Received Counter High", "Dropped Packets")
 
+# How words in the names of the DROM entries and their fields are written.
+WORDS = {
+    "Pcie": "PCIe", "Usb3": "USB3", "Usb4": "USB4", "Usb": "USB", "Xhci": "xHCI", "Tmu": "TMU", "Pd": "PD",
+    "Dptx": "DPTX", "Ascii": "ASCII", "Utf16": "UTF-16", "Num": "Number", "Id": "ID", "Lang": "Language",
+    "Fw": "Firmware", "Hw": "Hardware", "Nrr": "Number of Records", "Mh": "MST Hub", "Mu": "MST Upstream",
+}
+
 
 def is_read(command):
     return isinstance(command, dict) and command.get("operation") == "registers"
@@ -52,7 +61,8 @@ def check(command):
     if command["space"] not in SPACES:
         raise ValueError("no such registers")
     # Adapter 0 is the router itself.
-    if not (0 if command["space"] == "config" else 1) <= command["adapter"] < 64:
+    first, last = {"config": (0, 63), "drom": (0, 0)}.get(command["space"], (1, 63))
+    if not first <= command["adapter"] <= last:
         raise ValueError("invalid adapter")
     if command["retimer"] is not None and (
             command["space"] != "sideband" or not 0 < command["retimer"] < 16):
@@ -70,6 +80,8 @@ def check_write(command):
     check({**{k: command[k] for k in COMMAND}, "operation": "registers"})
     if command["space"] == "counters":
         raise ValueError("counters cannot be written")
+    if command["space"] == "drom":
+        raise ValueError("DROM cannot be written")
     if not 0 <= command["offset"] < 0x2000 or len(command["name"] or "") > MAX_NAME:
         raise ValueError("invalid register")
     values, fields = command["values"], command["fields"]
@@ -137,8 +149,71 @@ def config_place(register):
     return f"Capability {register.cap_id}{vendor} + {register.relative_offset}"
 
 
+def drom_name(name):
+    """LaneAdapter and lane_adapter are both Lane Adapter."""
+    words = re.findall(r"DisplayPort|[A-Z][a-z0-9]*|[a-z0-9]+", name)
+    return " ".join(WORDS.get(w, w) for w in (w[0].upper() + w[1:] for w in words))
+
+
+def drom_fields(values, prefix=""):
+    import tbtools
+
+    fields = []
+    for key, value in values.items():
+        name = prefix + drom_name(key)
+        if isinstance(value, dict):
+            fields += drom_fields(value, f"{name} ")
+        elif isinstance(value, (list, tuple, bytes)):
+            # The others are only the raw bytes.
+            for i, v in enumerate(value, 1):
+                if isinstance(v, dict):
+                    fields += drom_fields(v, f"{prefix}{i}: ")
+        elif isinstance(value, bool):
+            fields.append({"name": name, "value": int(value), "text": "yes" if value else "no"})
+        elif isinstance(value, int):
+            text = tbtools.vendor_name(value) if key == "vendor" else None
+            fields.append({"name": name, "value": value, "text": text})
+        elif value is not None:
+            fields.append({"name": name, "value": None, "text": str(value)})
+    return fields
+
+
+def read_drom(router):
+    """Returns the header and the entries. The driver has read these already."""
+    try:
+        drom = router.read_drom()
+    except FileNotFoundError:
+        raise ValueError("the driver does not have DROM of this router") from None
+    valid = {True: "valid", False: "not valid"}
+    header = [
+        {"name": "Version", "value": drom.version, "text": None},
+        {"name": "Length", "value": drom.length, "text": None},
+        {"name": "CRC32", "value": drom.crc32, "text": valid[drom.is_crc32_valid]},
+    ]
+    if drom.is_tb3_compatible:
+        header += [
+            # Too big for a number in the page.
+            {"name": "UUID", "value": None, "text": f"{drom.uuid:016x}"},
+            {"name": "CRC8", "value": drom.crc8, "text": valid[drom.is_crc8_valid]},
+        ]
+    found = [{"offset": 0, "name": "Header", "place": "Header", "values": list(drom.header), "fields": header}]
+    for entry in drom.entries():
+        fields = entry.fields()
+        name = drom_name(entry.kind)
+        if entry.kind in ("Unknown", "Generic"):
+            name += " Entry"
+        # Offsets are not the same in another router.
+        if "adapter_num" in fields:
+            name += f" {fields.pop('adapter_num')}"
+        found.append({"offset": entry.offset, "name": name, "place": "Entry", "values": list(entry.bytes),
+                      "fields": drom_fields(fields)})
+    return found
+
+
 def read(router, adapter, space, retimer=None):
     """Returns the registers as plain data."""
+    if space == "drom":
+        return read_drom(router)
     if space == "config":
         return [convert(r, r.name, config_place(r), [r.value])
                 for r in (router.adapter(adapter) if adapter else router).registers]
@@ -208,6 +283,7 @@ def from_state(name, state):
         if not router.is_router:
             continue
         add(router, 0, "config")
+        add(router, 0, "drom")
         for adapter in router.adapters:
             for space in ("config", "path", "counters"):
                 add(router, adapter.number, space)

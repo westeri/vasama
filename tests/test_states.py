@@ -17,7 +17,7 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, database, registers, states, traces
+from vasama import agent, compare, database, registers, states, traces
 
 from . import test_network
 from .test_network import READ, REGISTER, RESET, host
@@ -205,6 +205,14 @@ class States(test_network.Network):
                          ([{"device": "0-3", "name": "Hub"}], [{"device": "0-1", "name": "Hub"}], 3))
         self.assertEqual({r["name"] for r in everything["registers"]}, {"B", None, "T", "L", "C", "P"})
         self.assertEqual([s["id"] for s in json.loads(self.get("/api/state?host=lab2")[1])], [2, 1])
+
+    def test_compare_text(self):
+        def drom(name, value=None):
+            return {"fields": [{"name": "Value", "value": value, "text": name}]}
+
+        self.assertEqual(compare.field_changes(drom("Hub"), drom("Hub"), False), [])
+        self.assertEqual(compare.field_changes(drom("Hub"), drom("Dock"), False), [
+            {"name": "Value", "before": {"value": None, "text": "Hub"}, "after": {"value": None, "text": "Dock"}}])
 
     def test_limit(self):
         found = self.server.collector.database
