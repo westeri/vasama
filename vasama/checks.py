@@ -30,6 +30,13 @@ ANSWER_TIME = 2.5
 TRAINING_TIME = 0.5
 STATE_TRAINING = 1
 
+# Inter-Domain Discovery Protocol, the others have their own rules.
+DISCOVERY = (0x0ed738b6, 0xbb40ff42, 0xe290c297, 0x07ffb2c0)
+# The other host may not be ready yet so it is normal that some of the requests are not answered.
+MAX_UNANSWERED = 2
+# The answer can still come after the trace if the request was sent this close to the end.
+REQUEST_TIME = 2
+
 # First lines of what the kernel reports. There can be something before these, like the name of the
 # part that found it.
 CRASHES = re.compile(
@@ -404,6 +411,84 @@ def check_drom(data):
                     yield problem(f"{text} of adapter {number} is {other} but that is not a lane adapter", number)
 
 
+class Request:
+    """Inter-domain request that this host has sent."""
+
+    def __init__(self, sequence, sent):
+        self.sequence, self.sent = sequence, sent
+        self.done = False
+        self.dropped = None  # Sequence number of the answer that the driver did not accept
+
+
+def discovery_requests(entries):
+    """Returns the requests by the domain, route and name, and routes with wrong sequence numbers."""
+    requests, wrong = {}, {}
+    for entry in entries:
+        if entry.pdf not in ("Inter-Domain Request", "Inter-Domain Response"):
+            continue
+        fields = entry.fields
+        if tuple(f.value for f in fields[3:7]) != DISCOVERY or len(fields) < 8:
+            continue
+        message = fields[7].value_name("Packet Type") or ""
+        sequence = fields[2].fields().get("SN")
+        # Properties Changed Notification is a request too.
+        name, _, kind = message.rpartition(" ")
+        key = entry.domain, entry.route, name
+        if entry.function == "tb_tx" and entry.pdf == "Inter-Domain Request":
+            requests.setdefault(key, []).append(Request(sequence, entry.timestamp))
+        elif entry.function == "tb_rx" and entry.pdf == "Inter-Domain Response":
+            if name == "Error":
+                # Can be for any of them.
+                pending = [r[-1] for k, r in requests.items() if k[:2] == key[:2] and not r[-1].done]
+                request = max(pending, key=lambda r: r.sent, default=None)
+            else:
+                request = requests.get(key, [None])[-1]
+            if request is None or request.done:
+                continue
+            if sequence != request.sequence:
+                wrong.setdefault(key[:2], []).append(entry.timestamp)
+            if entry.dropped:
+                request.dropped = sequence
+            else:
+                request.done = True
+    return requests, wrong
+
+
+def check_inter_domain(data):
+    """The other host must answer, and the driver must accept the answers."""
+    entries = data.trace()
+    requests, wrong = discovery_requests(entries)
+    end = entries[-1].timestamp
+
+    def port(route):
+        """Returns route of the router that the other host is connected to, and the port."""
+        shift = max(0, (route.bit_length() - 1) // 8 * 8)
+        return route & ~(0xff << shift), route >> shift
+
+    for (domain, route, name), sent in requests.items():
+        failed = []
+        for request in [r for r in sent if r.done or r.dropped is not None or end - r.sent > REQUEST_TIME]:
+            # The last ones tell if it works now.
+            failed = [] if request.done else [*failed, request]
+        if len(failed) <= MAX_UNANSWERED:
+            continue
+        dropped = [r for r in failed if r.dropped is not None]
+        what = f"{name} was sent {len(failed)} times to the other host"
+        if not dropped:
+            message = f"{what} but there was no answer"
+        else:
+            message = f"{what} but the driver dropped {'all' if len(dropped) == len(failed) else len(dropped)} of the answers"
+            if all(r.dropped != r.sequence for r in dropped):
+                message += ", they have a wrong sequence number"
+        yield finding("error", message, domain, *port(route), timestamp=failed[0].sent)
+    for (domain, route), times in wrong.items():
+        # The answer can also be late.
+        if len(times) > MAX_UNANSWERED:
+            yield finding("note", "The other host does not copy sequence numbers of the requests to the answers",
+                          domain, *port(route), timestamp=times[0],
+                          reference="USB4 Inter-Domain Service spec, table 2-1")
+
+
 def check_spec(data):
     """The rules are in their own files, see spec/__init__.py."""
     failures, data.rules = spec.check(data.routers.values())
@@ -417,6 +502,7 @@ CHECKS = {
     "Links that use only one lane": check_width,
     "Operations that do not complete": check_operations,
     "Routers that are lost in sleep": check_sleep,
+    "Requests that the other host does not answer": check_inter_domain,
     "Contents of the DROM": check_drom,
     "Registers that are against the USB4 specification": check_spec,
 }

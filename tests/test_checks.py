@@ -95,6 +95,79 @@ class Drom(unittest.TestCase):
             ("the preferred lane of adapter 5 is 3 but that is not a lane adapter", 5)])
 
 
+class InterDomain(unittest.TestCase):
+    """Another host behind port 7 of router 703."""
+
+    UUID, PROPERTIES, ERROR = (0xc, 2), (3, 4), (None, 1)
+
+    def setUp(self):
+        self.time, self.lines = 1, []
+
+    def packet(self, function, kind, packet_type, sequence, dropped=False, uuid=0x0ed738b6):
+        sent = function == "tb_tx"
+        self.lines.append(
+            f"     kworker/0:1-10      [000] .....    {self.time:.6f}: {function}: type=TB_CFG_PKG_XDOMAIN_{kind},"
+            f"{'' if sent else f' dropped={int(dropped)},'} size=8, domain=0, route=70703, data=[{0 if sent else 1 << 31:#010x},"
+            f" 0x00070703, {sequence << 27 | 5:#010x}, {uuid:#010x}, 0xbb40ff42, 0xe290c297, 0x07ffb2c0, {packet_type:#010x}]")
+        self.time += 0.001
+
+    def request(self, message, answer=True, sequence=0, answered=0, **values):
+        self.packet("tb_tx", "REQ", message[0], sequence)
+        if answer:
+            self.packet("tb_rx", "RESP", message[1], answered, **values)
+        self.time += 2
+
+    def check(self):
+        self.time += 5
+        # Something else that comes later.
+        self.packet("tb_tx", "RESP", 6, 0)
+        found = check([], trace=self.lines)["findings"]
+        self.assertTrue(all((f["node"], f["adapter"]) == ("0-703", 7) for f in found))
+        return [(f["severity"], f["message"]) for f in found]
+
+    def test_good(self):
+        # It was not ready at first.
+        for _ in range(4):
+            self.request(self.UUID, answer=False)
+        self.request(self.UUID)
+        self.request((self.PROPERTIES[0], self.ERROR[1]))
+        self.request(self.PROPERTIES)
+        self.request(self.PROPERTIES, answer=False)
+        self.assertEqual(self.check(), [])
+
+    def test_no_answer(self):
+        self.request(self.UUID)
+        for _ in range(3):
+            self.request(self.PROPERTIES, answer=False)
+        self.assertEqual(self.check(), [
+            ("error", "Properties Read was sent 3 times to the other host but there was no answer")])
+
+    def test_dropped(self):
+        for i in range(3):
+            self.request(self.PROPERTIES, sequence=i, answered=i + 1, dropped=True)
+        self.assertEqual(self.check(), [
+            ("error", "Properties Read was sent 3 times to the other host but the driver dropped all of the"
+                      " answers, they have a wrong sequence number"),
+            ("note", "The other host does not copy sequence numbers of the requests to the answers")])
+
+    def test_some_dropped(self):
+        for i in range(4):
+            self.request(self.UUID, answer=i > 1, dropped=True)
+        self.assertEqual(self.check(), [
+            ("error", "UUID was sent 4 times to the other host but the driver dropped 2 of the answers")])
+
+    def test_other_protocol(self):
+        for _ in range(3):
+            self.packet("tb_tx", "REQ", 3, 0, uuid=0x798f589e)
+        self.assertEqual(self.check(), [])
+
+    def test_still_waiting(self):
+        for _ in range(3):
+            self.request(self.UUID, answer=False)
+        self.time -= 2
+        self.assertEqual(check([], trace=self.lines)["findings"], [])
+
+
 class Links(unittest.TestCase):
     """Link from adapter 7 of 0-1 to adapter 1 of 0-701."""
 
@@ -350,7 +423,7 @@ class Trace(unittest.TestCase):
         report = check([device("0-0", "device", 0)])
         self.assertEqual(report["findings"], [])
         # The rest only need the registers.
-        self.assertEqual([s["reason"] for s in report["skipped"]], ["no trace"] * 2)
+        self.assertEqual([s["reason"] for s in report["skipped"]], ["no trace"] * 3)
 
 
 @unittest.skipUnless(hasattr(tbtools.State, "port_operations"), "tbtools is too old")
@@ -447,7 +520,7 @@ class Live(test_network.Network):
         self.send_state()
         self.assertTrue(self.is_changed())
         found = self.checks()
-        self.assertEqual([s["reason"] for s in found["skipped"]], ["no trace"] * 2)
+        self.assertEqual([s["reason"] for s in found["skipped"]], ["no trace"] * 3)
 
         # The topology did not change so this is not saved.
         self.send_state()
@@ -504,7 +577,7 @@ class Live(test_network.Network):
         self.boot("a", time.time())
         found = self.checks()
         self.assertEqual(found["findings"], [])
-        self.assertEqual([s["reason"] for s in found["skipped"]], ["no trace"] * 2)
+        self.assertEqual([s["reason"] for s in found["skipped"]], ["no trace"] * 3)
 
     def test_invalid_state(self):
         self.send(self.client, test_network.host())
