@@ -3,6 +3,7 @@
 
 import json
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -45,6 +46,53 @@ def check(devices, **values):
         "errors": [], "devices": devices, **values,
     }))
     return checks.from_state("host", state)
+
+
+class Drom(unittest.TestCase):
+    def check(self, *entries, kinds=None, **values):
+        def missing():
+            raise FileNotFoundError
+
+        def entry(kind, **fields):
+            return types.SimpleNamespace(kind=kind, offset=22, is_adapter="Adapter" in kind, fields=lambda: fields)
+
+        drom = types.SimpleNamespace(**{
+            "is_tb3_compatible": True, "is_crc8_valid": True, "is_crc32_valid": True,
+            "entries": lambda: [entry(kind, **fields) for kind, fields in entries], **values})
+        kinds = kinds or {1: "Lane", 2: "Lane", 3: "Inactive", 5: "DisplayPort IN"}
+        adapters = [types.SimpleNamespace(number=n, kind=k) for n, k in kinds.items()]
+        routers = {(0, 0): types.SimpleNamespace(read_drom=missing, adapters=[]),
+                   (0, 1): types.SimpleNamespace(read_drom=lambda: drom, adapters=adapters)}
+        found = list(checks.check_drom(types.SimpleNamespace(routers=routers)))
+        self.assertTrue(all((f["domain"], f["route"]) == (0, 1) for f in found))
+        return [(f["message"].removeprefix("DROM is not right: "), f["adapter"]) for f in found]
+
+    def lane(self, number, other):
+        return "LaneAdapter", {"adapter_num": number, "dual_lane_adapter": True, "dual_lane_adapter_num": other}
+
+    def display(self, lane, valid=True):
+        return "DisplayPortAdapter", {
+            "adapter_num": 5, "preferred_lane_adapter_num": lane, "preference_valid": valid}
+
+    def test_good(self):
+        self.assertEqual(self.check(
+            self.lane(1, 2), self.lane(2, 1), ("UnusedAdapter", {"adapter_num": 3}), self.display(1),
+            self.display(0, valid=False), ("AsciiVendorName", {"value": "Vendor"})), [])
+        self.assertEqual(self.check(is_tb3_compatible=False, is_crc8_valid=False), [])
+
+    def test_checksums(self):
+        self.assertEqual(self.check(is_crc8_valid=False), [("CRC8 of the UUID does not match", None)])
+        # The entries cannot be trusted.
+        self.assertEqual(self.check(self.lane(1, 9), is_crc32_valid=False),
+                         [("CRC32 of the contents does not match", None)])
+
+    def test_entries(self):
+        self.assertEqual(self.check(("Unknown", {"value": [1]})), [("entry at 0x16 is not valid", None)])
+        self.assertEqual(self.check(("Adapter", {"adapter_num": 3}), ("Adapter", {"adapter_num": 9})), [
+            ("it has adapter 3 but the router does not", 3), ("it has adapter 9 but the router does not", None)])
+        self.assertEqual(self.check(self.lane(1, 5), self.display(3)), [
+            ("the other lane of adapter 1 is 5 but that is not a lane adapter", 1),
+            ("the preferred lane of adapter 5 is 3 but that is not a lane adapter", 5)])
 
 
 class Links(unittest.TestCase):

@@ -363,6 +363,47 @@ def check_sleep(data):
     return [f for f in (s.finding(end) for s in sleeps.ended + sleeps.sleeping) if f]
 
 
+def check_drom(data):
+    """The driver uses names, adapters and lanes from the DROM.
+
+    Type of the adapter is not in the entry, tbtools gets it from the registers. This means there is
+    no need to compare those.
+    """
+    for (domain, route), router in data.routers.items():
+        try:
+            drom = router.read_drom()
+            kinds = {a.number: a.kind for a in router.adapters}
+        except OSError:
+            continue  # Not all routers have it
+
+        def problem(message, adapter=None):
+            return finding("warning", f"DROM is not right: {message}", domain, route, adapter)
+
+        if not drom.is_crc32_valid:
+            # Any of the rest can be wrong because of this.
+            yield problem("CRC32 of the contents does not match")
+            continue
+        if drom.is_tb3_compatible and not drom.is_crc8_valid:
+            yield problem("CRC8 of the UUID does not match")
+        for entry in drom.entries():
+            fields = entry.fields()
+            if entry.kind == "Unknown":
+                yield problem(f"entry at {entry.offset:#x} is not valid")
+            if not entry.is_adapter or entry.kind == "UnusedAdapter" or "adapter_num" not in fields:
+                continue
+            number = fields["adapter_num"]
+            if kinds and kinds.get(number, "Inactive") == "Inactive":
+                yield problem(f"it has adapter {number} but the router does not",
+                              number if number in kinds else None)
+            for valid, name, text in (
+                ("dual_lane_adapter", "dual_lane_adapter_num", "the other lane"),
+                ("preference_valid", "preferred_lane_adapter_num", "the preferred lane"),
+            ):
+                other = fields.get(name)
+                if fields.get(valid) and kinds.get(other) != "Lane":
+                    yield problem(f"{text} of adapter {number} is {other} but that is not a lane adapter", number)
+
+
 def check_spec(data):
     """The rules are in their own files, see spec/__init__.py."""
     failures, data.rules = spec.check(data.routers.values())
@@ -376,6 +417,7 @@ CHECKS = {
     "Links that use only one lane": check_width,
     "Operations that do not complete": check_operations,
     "Routers that are lost in sleep": check_sleep,
+    "Contents of the DROM": check_drom,
     "Registers that are against the USB4 specification": check_spec,
 }
 
