@@ -129,6 +129,12 @@ def read_lines(path):
     return lines
 
 
+def like(text):
+    """Returns the pattern that finds the text anywhere, needs ESCAPE."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def compress_state(contents):
     return lzma.compress(contents) if lzma else zlib.compress(contents)
 
@@ -200,13 +206,16 @@ class Database:
                 "INSERT INTO events (time, host, action, what, details) VALUES (?, ?, ?, ?, ?)",
                 [(round(time, 1), host, *change) for change in changes])
 
-    def events(self, count, show="", before=None, newer=None):
+    def events(self, count, show="", before=None, newer=None, text=""):
         """Returns last events, the newest first. They can be added later than they happened.
 
         Show is one of SHOWN. Before and newer are time and ID of an event, and the ones closest to
-        it are returned.
+        it are returned. All the words of the text need to be there.
         """
         where, values = [SHOWN[show]], []
+        for word in text.split():
+            where.append("host || ' ' || action || ' ' || what || ' ' || details LIKE ? ESCAPE '\\'")
+            values.append(like(word))
         if before is not None:
             where.append("(time, id) < (?, ?)")
             values.extend(before)
@@ -220,11 +229,11 @@ class Database:
                 f"ORDER BY time {order}, id {order} LIMIT ?", (*values, count)).fetchall()
         return [dict(zip(EVENT, row)) for row in (rows if newer is None else reversed(rows))]
 
-    def events_around(self, time, count, show=""):
+    def events_around(self, time, count, show="", text=""):
         """Returns events before and after the given time, the newest first."""
         place = time, MAX_ID
-        return (self.events(count // 2, show, newer=place)
-                + self.events(count // 2, show, before=place))
+        return (self.events(count // 2, show, newer=place, text=text)
+                + self.events(count // 2, show, before=place, text=text))
 
     def events_between(self, since, until, limit):
         """Returns what has happened between the times, the newest first."""
@@ -709,8 +718,7 @@ class Database:
         if hosts:
             add(f"boots.host IN ({', '.join('?' * len(hosts))})", *hosts)
         if text:
-            escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            add("log.text LIKE ? ESCAPE '\\'", f"%{escaped}%")
+            add("log.text LIKE ? ESCAPE '\\'", like(text))
         if level is not None:
             add("log.level <= ?", level)
         if before is not None:

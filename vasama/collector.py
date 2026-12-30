@@ -44,6 +44,7 @@ LONG_POLL = 25
 SHOWN_EVENTS = 200
 MAX_EVENTS = 2000
 MAX_RUNS = 200
+MAX_TEXT = 200  # What is searched
 JITTER = 1
 CLOCK_COUNT = 50
 CLOCK_CHANGED = 1  # Seconds, the clock of the host was set
@@ -1428,9 +1429,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def find_events(self, query):
         """Returns more of the history than what is in the page."""
         values = {k: v[0] for k, v in query.items()}
-        show = values.get("show", "")
-        numbers = {"count": str(SHOWN_EVENTS), **{k: v for k, v in values.items() if k != "show"}}
-        if (show not in database.SHOWN
+        show, text = values.get("show", ""), values.get("text", "")
+        numbers = {"count": str(SHOWN_EVENTS), **{k: v for k, v in values.items() if k not in ("show", "text")}}
+        if (show not in database.SHOWN or len(text) > MAX_TEXT
                 or not numbers.keys() <= {"count", "around", "before", "before_id", "newer", "newer_id"}
                 or not all(re.fullmatch(r"[0-9]{1,18}(\.[0-9]{1,6})?", v, flags=re.ASCII)
                            for v in numbers.values())):
@@ -1441,8 +1442,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return (float(numbers[name]), int(float(numbers.get(f"{name}_id", "0")))) if name in numbers else None
 
         events, count = self.server.collector.database, min(int(float(numbers["count"])), MAX_EVENTS)
-        found = (events.events_around(float(numbers["around"]), count, show) if "around" in numbers
-                 else events.events(count, show, place("before"), place("newer")))
+        found = (events.events_around(float(numbers["around"]), count, show, text) if "around" in numbers
+                 else events.events(count, show, place("before"), place("newer"), text))
         self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
 
     def find_log(self, query):

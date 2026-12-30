@@ -156,6 +156,18 @@ class Database(unittest.TestCase):
             self.database.save_topology(50, "a", {"value": 5})
         self.assertEqual(self.database.find_topologies(45), {"b": {"value": 2}})
 
+    def test_events_text(self):
+        for i, what in enumerate(("Dock (0-1)", "Dock_2 (0-3)", "100% (0-5)")):
+            self.database.add_events(i, "alpha", [("added", what, "20 Gb/s x2"), ("removed", what, "")])
+
+        def times(text, **values):
+            return [e["time"] for e in self.database.events(9, text=text, **values)]
+        self.assertEqual(times("dock added"), [1, 0])
+        self.assertEqual(times("ALPHA gb/s"), [2, 1, 0])
+        self.assertEqual((times("k_"), times("0%"), times("\\"), times("nothing")), ([1, 1], [2, 2], [], []))
+        self.assertEqual(times("dock added", before=(1, 0)), [0])
+        self.assertEqual([e["time"] for e in self.database.events_around(0.5, 4, text="dock added")], [1, 0])
+
     def test_events_around(self):
         for i in range(10):
             self.database.add_events(i, "a", [("added" if i % 2 else "removed", "Agent", "")])

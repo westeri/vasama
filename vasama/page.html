@@ -453,6 +453,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
       </div>
       <form class="log-tools" id="history-tools" hidden>
         <select id="history-show" aria-label="Show"><option value="">Everything</option><option value="changes">Without operations</option><option value="problems">Boots and kernel problems</option><option value="notes">Notes</option></select>
+        <input id="history-text" type="search" placeholder="Filter" aria-label="Filter history" title="For example name of a device">
         <button type="button" id="history-note">Add note</button>
         <label for="history-time">Show topology at</label>
         <input id="history-time" type="datetime-local" step="1" required>
@@ -3014,7 +3015,7 @@ function historyRow(e) {
 function drawHistory(events) {
   historyBox.replaceChildren();
   if (!events.length) {
-    add(historyBox, "span", { class: "summary" }, $("history-show").value ? "Nothing found" : "Nothing has changed yet");
+    add(historyBox, "span", { class: "summary" }, $("history-show").value || $("history-text").value ? "Nothing found" : "Nothing has changed yet");
     return;
   }
   const t = add(historyBox, "table"), head = add(add(t, "thead"), "tr");
@@ -3028,7 +3029,7 @@ function showNow() {
   (last || rows.at(-1))?.scrollIntoView({ block: "center" });
 }
 async function findEvents(values) {
-  const response = await fetch(`/api/events?${new URLSearchParams({ show: $("history-show").value, count: HISTORY_COUNT, ...values })}`);
+  const response = await fetch(`/api/events?${new URLSearchParams({ show: $("history-show").value, text: $("history-text").value, count: HISTORY_COUNT, ...values })}`);
   if (response.status !== 200) throw new Error(response.status);
   return response.json();
 }
@@ -3077,9 +3078,12 @@ if (lab.history) {
   $("tab-history").hidden = false;
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem("history")); } catch { }
-  if (live && saved) $("history-show").value = saved.show;
+  if (live && saved) {
+    $("history-show").value = saved.show;
+    $("history-text").value = saved.text || "";
+  }
   // What is in the page is enough if nothing else was asked for.
-  if (live && saved && (saved.show || (past === null && saved.count > HISTORY_COUNT))) {
+  if (live && saved && (saved.show || saved.text || (past === null && saved.count > HISTORY_COUNT))) {
     showHistory(past === null ? Math.max(saved.count, HISTORY_COUNT) : HISTORY_COUNT, saved.top);
   } else {
     drawHistory(lab.history);
@@ -3089,12 +3093,16 @@ if (lab.history) {
   }
   if (!live) moreBefore = moreAfter = false;
   $("history-show").addEventListener("change", () => showHistory());
+  let typing = null;
+  $("history-text").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => showHistory(), 250); });
+  // Otherwise it would show the topology at the given time.
+  $("history-text").addEventListener("keydown", ev => { if (ev.key === "Enter") ev.preventDefault(); });
   historyBox.addEventListener("scroll", extendHistory);
   // The page is loaded again when something changes.
   addEventListener("pagehide", () => {
     try {
       const kept = past === null && !leaving;
-      sessionStorage.setItem("history", JSON.stringify({ show: $("history-show").value,
+      sessionStorage.setItem("history", JSON.stringify({ show: $("history-show").value, text: $("history-text").value,
         count: kept ? historyBox.querySelectorAll("tbody tr").length : 0, top: kept ? historyBox.scrollTop : 0 }));
     } catch { }
   });

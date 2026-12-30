@@ -100,7 +100,8 @@ Then open `https://192.168.1.10:8443` with a browser. The password is in
 
 The history has everything that has been connected, removed or changed, boots of the
 hosts, crashes and warnings of the kernel, and notes that can be added to it. Select a
-line to see how everything was after it, or give any other time. The kernel log and
+line to see how everything was after it, or give any other time. The filter finds for example when a
+device was connected. The kernel log and
 the trace, if there is one, start from the same time then. Log on the line opens the log directly.
 
 Full state of the host, the same as from `tbdump --export`, is saved when the topology
