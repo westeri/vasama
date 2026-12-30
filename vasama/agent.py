@@ -34,7 +34,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (buses, changes, kernellog, lab, power, reboot, registers, states, streams, suspend,
+from . import (buses, changes, counters, kernellog, lab, power, reboot, registers, states, streams, suspend,
                topology, traces)
 
 BUS = pathlib.Path("/sys/bus/thunderbolt")  # Not there if the driver is not loaded
@@ -197,6 +197,7 @@ class Reader:
         self.change = None  # Process that makes a change or reads registers
         self.keeps_topology = False
         self.tracing = False
+        self.counting = []  # What keeps the driver counting packets
         self.suspending = False
         self.name = name
         self.host = None
@@ -217,10 +218,12 @@ class Reader:
 
     def send(self, host, state=None):
         """State is everything that was read at the same time."""
-        host = {k: v for k, v in host.items() if k != "tracing"}
+        host = {k: v for k, v in host.items() if k not in lab.FLAGS}
         host["buses"] = self.buses
         if self.tracing:
             host["tracing"] = True
+        if self.counting:
+            host["counting"] = True
         # Time is different each time.
         if self.host and {**host, "time": None} == {**self.host, "time": None}:
             return
@@ -388,6 +391,12 @@ class Reader:
         if request["command"] == lab.REFRESH:
             self.refresh(request)
             return
+        if counters.is_command(request["command"]):
+            # This must be here because it ends when the process does.
+            send_answer(self.commands, make_change(request, self.allow_changes, run=self.set_counting))
+            if self.host:
+                self.send(self.host)
+            return
         if changes.is_trace(request["command"]) and self.allow_changes:
             # Otherwise these are in the trace.
             while self.pipe is not None:
@@ -426,6 +435,13 @@ class Reader:
                 self.changed = True
                 self.read_at = self.settled_at = 0
         send_answer(self.commands, result)
+
+    def set_counting(self, command):
+        if not command["enabled"]:
+            counters.stop(self.counting)
+        elif not self.counting:
+            self.counting = counters.start()
+        return []
 
     def end_change(self):
         if self.change is None or os.waitpid(self.change, os.WNOHANG)[0] == 0:
@@ -598,7 +614,7 @@ def read_state(request):
     return result
 
 
-def make_change(request, allow_changes=True, allow_writes=False):
+def make_change(request, allow_changes=True, allow_writes=False, run=None):
     result = {"id": request["id"], "done": False, "message": "", "margins": []}
     try:
         if registers.is_write(request["command"]):
@@ -615,7 +631,7 @@ def make_change(request, allow_changes=True, allow_writes=False):
         elif reboot.is_reboot(request["command"]):
             reboot.run()
         else:
-            result["margins"] = changes.run(request["command"])
+            result["margins"] = (run or changes.run)(request["command"])
         result["done"] = True
     except (OSError, LookupError, TypeError, ValueError, RecursionError) as err:
         result["message"] = str(err)[:200] or type(err).__name__
@@ -718,7 +734,9 @@ def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
     allowed = ["registers", "refresh", "state"]
     if allow_changes:
-        allowed += ["changes", "trace", "data", "suspend", "hibernate", "reboot"]
+        allowed += ["changes", "trace", "data", "suspend", "hibernate", "reboot", "clear"]
+        if counters.is_supported():
+            allowed.append("count")
     if allow_writes:
         allowed.append("writes")
     headers = {"X-Allow": ", ".join(allowed)}

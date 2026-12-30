@@ -8,7 +8,7 @@ import contextlib
 import re
 import time
 
-from . import lab, reboot, registers, streams, suspend, traces
+from . import counters, lab, reboot, registers, streams, suspend, traces
 
 COMMANDS = {
     "reset-port": {"operation": str, "device": str, "uuid": str, "adapter": int},
@@ -20,6 +20,8 @@ COMMANDS = {
     },
     "authorize": {"operation": str, "device": str, "uuid": str, "authorized": bool},
     "trace": {"operation": str, "enabled": bool},
+    "count-packets": {"operation": str, "enabled": bool},
+    "clear-counters": {"operation": str},
     "write-register": registers.WRITE,
     "test-data": streams.COMMAND,
     "suspend": suspend.COMMAND,
@@ -58,7 +60,7 @@ def check(command):
         raise ValueError("no such operation")
     if not lab.matches(command, COMMANDS[operation]):
         raise ValueError("unexpected data")
-    if operation in ("trace", "reboot"):
+    if operation in ("trace", "count-packets", "clear-counters", "reboot"):
         return
     if operation == "write-register":
         registers.check_write(command)
@@ -92,6 +94,10 @@ def is_trace(command):
 def describe(command):
     if is_trace(command):
         return f"{'Start' if command['enabled'] else 'Stop'} tracing"
+    if counters.is_command(command):
+        return f"{'Start' if command['enabled'] else 'Stop'} counting packets"
+    if counters.is_clear(command):
+        return "Clear packet counters"
     if registers.is_write(command):
         return registers.describe_write(command)
     if streams.is_test(command):
@@ -413,6 +419,9 @@ def run(command):
     check(command)
     if is_trace(command):
         traces.set_enabled(command["enabled"])
+        return []
+    if counters.is_clear(command):
+        counters.clear()
         return []
     domain, route = command["device"].split("-")
     address = int(route, 16), int(domain)

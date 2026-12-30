@@ -517,6 +517,42 @@ class Page(unittest.TestCase):
         self.assertEqual(self.texts("#details h2"), ["Link"])
         self.assertNotIn("421", self.texts("#details")[0])
 
+    def test_count_packets(self):
+        """It is told if the packets of the tunnels are not counted, and how to turn it on."""
+        def show(tunnels=TUNNELS, **values):
+            data = lab.combine([{**host(tunnels), "online": True, "last_seen": 0, "countable": True, "refreshable": True,
+                                 "counting": False, "tracing": False, **values}])
+            data["sequence"] = "x-1"
+            self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+            self.open("/live")
+            self.click("#tab-counters")
+            buttons = self.browser.run("return [...document.querySelectorAll('#counters-tools button')].filter(b => b.offsetHeight)"
+                                       ".map(b => b.getAttribute('aria-label') || b.textContent)")
+            return self.texts("#counters")[0], buttons
+
+        text, buttons = show()
+        self.assertIn("are not counted", text)
+        self.assertEqual(buttons, ["Start counting packets on alpha", "Update"])
+        self.click("#counters-run")
+        self.assertEqual(self.texts("#change-title"), ["Start counting packets on alpha"])
+        text, buttons = show(counting=True)
+        self.assertIn("alpha counts only the tunnels that are created from now on", text)
+        self.assertEqual(buttons, ["Stop counting packets on alpha", "Update"])
+        self.click("#map .hostbox")
+        self.assertIn("Stop counting", self.texts("#details .actions button"))
+        hops = [{**h, "received": 12345, "dropped": 6} for h in DISPLAY["paths"][0]["hops"]]
+        text, buttons = show([{**DISPLAY, "paths": [{**DISPLAY["paths"][0], "hops": hops}]}], counting=True, clearable=True)
+        self.assertEqual(buttons[1:], ["Clear", "Update"])
+        self.assertIn("Packets since", text)
+        self.assertNotIn("from now on", text)
+        self.assertNotIn("until they are removed", text)
+        text, _ = show([{**DISPLAY, "paths": [{**DISPLAY["paths"][0], "hops": hops}]}])
+        self.assertIn("Counting is stopped, so new tunnels are not counted", text)
+        self.assertIn("until they are removed", text)
+        self.assertEqual(show(countable=False, refreshable=False)[1], [])
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
+
     def test_found(self):
         """Registers that were found from the saved states."""
         self.open()

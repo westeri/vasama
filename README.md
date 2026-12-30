@@ -184,8 +184,10 @@ The Counters tab has how many packets the ports have dropped because of errors. 
 normal when something is disconnected or a tunnel is removed, but they should not grow
 when the link is only used. The tests of the link and data tell if they did, unless the
 link went down. It also has how many packets each path has received and dropped, if the
-driver counts them. For that the kernel needs `CONFIG_USB4_BPF=y`, and `tbtune counters`
-of tbtools must be running on the host when the tunnels are created.
+driver counts them. Use the start button there or Count packets in the details of the
+host to turn this on. Only the tunnels that are created after that are counted. Clear
+starts the counts from zero. The host needs to allow changes, the kernel needs
+`CONFIG_USB4_BPF=y`, and tbtools must be built with BPF support.
 
 DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor
 is connected, and all of them are blue when a tunnel uses them. If a monitor is

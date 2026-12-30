@@ -149,6 +149,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .states { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--ink-2); }
 .states button { margin-left: auto; }
 .states + .adapters { margin-top: 6px; }
+#counters-status { font-size: 13px; color: var(--ink-2); }
 .adapters td { padding: 2px 8px 2px 0; }
 .adapters td:first-child { text-align: right; color: var(--ink-2); }
 .adapters .dot::before { content: "●"; margin-right: 5px; }
@@ -326,13 +327,13 @@ tr:has(+ .paths) td { border-bottom: 0; }
 .menu .last { border-top: 1px solid var(--line); }
 /* The others must not move when these are shown. */
 :is(#log-latest, #trace-latest)[hidden] { display: block; visibility: hidden; }
-#trace-run { margin-right: auto; }
-#trace-run.recording, #trace-run.recording:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); color: var(--surface); }
+.run { margin-right: auto; }
+.run.recording, .run.recording:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); color: var(--surface); }
 /* Usually it does not take this long. */
-#trace-run.busy { animation: busy .8s ease-in-out .7s infinite alternate; }
+.run.busy { animation: busy .8s ease-in-out .7s infinite alternate; }
 @keyframes busy { to { opacity: .4; } }
 #trace-text { flex: 1 1 100px; min-width: 0; max-width: 190px; }
-#trace-run svg { display: block; margin: 3px 0; fill: currentColor; }
+.run svg { display: block; margin: 3px 0; fill: currentColor; }
 .trace table { font: 12px/1.5 ui-monospace, monospace; color: var(--text); }
 .trace th, .trace td { padding: 2px 14px 2px 0; border-bottom: 0; white-space: nowrap; }
 .trace td:last-child, .trace th:last-child { width: 100%; }
@@ -490,8 +491,14 @@ tr:has(+ .paths) td { border-bottom: 0; }
         <button type="button" id="reg-read">Read again</button>
         <button type="button" id="reg-find" title="Find a register from all the saved states" hidden>Find saved</button>
       </div>
+      <div class="log-tools" id="counters-tools" hidden>
+        <button type="button" id="counters-run" class="run" hidden><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path/></svg></button>
+        <span id="counters-status" role="status"></span>
+        <button type="button" id="counters-clear" hidden>Clear</button>
+        <button type="button" id="counters-read" title="Read all the counters again" hidden>Update</button>
+      </div>
       <div class="log-tools" id="trace-tools" hidden>
-        <button type="button" id="trace-run"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path/></svg></button>
+        <button type="button" id="trace-run" class="run"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path/></svg></button>
         <button type="button" id="trace-latest" hidden>Go to the latest</button>
         <select id="trace-time" aria-label="Trace" hidden></select>
         <select id="trace-router" aria-label="Route"></select>
@@ -890,6 +897,7 @@ function openTab(name) {
   $("reg-tools").hidden = name !== "registers";
   $("buses-tools").hidden = name !== "buses";
   if (name === "registers") showRegisters();
+  $("counters-tools").hidden = name !== "counters";
   $("trace-tools").hidden = name !== "trace";
   if (name === "trace") showTrace();
   if (name === "log") showLog(logTime);
@@ -991,18 +999,20 @@ function showReadTime(box, host) {
   button.addEventListener("click", async () => {
     button.disabled = true;
     status.textContent = "Reading…";
-    // The page is loaded again when these have been read.
-    let problem = "The host did not send them";
-    try {
-      const response = await fetch("/api/refresh", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ host: host.name }),
-      });
-      if (response.status === 200) await new Promise(done => setTimeout(done, 40000));
-      else problem = await response.text() || `error ${response.status}`;
-    } catch { problem = "no answer from the collector"; }
-    status.textContent = `${text} · ${problem}`;
+    status.textContent = `${text} · ${await readAgain(host.name)}`;
     button.disabled = false;
   });
+}
+// The page is loaded again when the host has sent everything. Returns the reason if it did not.
+async function readAgain(name) {
+  try {
+    const response = await fetch("/api/refresh", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ host: name }),
+    });
+    if (response.status !== 200) return await response.text() || `error ${response.status}`;
+    await new Promise(done => setTimeout(done, 40000));
+    return "The host did not send them";
+  } catch { return "no answer from the collector"; }
 }
 
 // One row for each port or retimer.
@@ -1166,6 +1176,22 @@ function expectedActions(h) {
   return found;
 }
 const STATE_REASONS = { change: "", failed: " because of the failure", saved: " by user" };
+const RUN_ICON = ["M2 0.5L11.5 6L2 11.5Z", "M1 1H11V11H1Z"];  // Start and stop
+// The driver counts packets of the paths only if this is asked before it creates them.
+function countAction(hosts, enabled) {
+  const names = hosts.map(h => h.name);
+  return {
+    where: enabled ? "Packets of the tunnels are not counted" : "Packets of new tunnels are counted",
+    title: `${enabled ? "Start" : "Stop"} counting packets on ${names.join(" and ")}`, hosts: names,
+    ok: enabled ? "Start" : "Stop", button: enabled ? "Count packets" : "Stop counting",
+    text: enabled ? "Counts packets of the tunnels that are created after this, in each router. To count the ones there are now, connect the " +
+                    "device again or reset the port. Some adapters have only a few counters. This is on until it is stopped or the agent ends."
+                  : "New tunnels are not counted after this. The ones that are counted now are counted as long as they are there.",
+    command: { operation: "count-packets", enabled },
+  };
+}
+const countActions = h => live && past === null && h.online && h.countable ? [countAction([h], !h.counting)] : [];
+
 function stateActions(h) {
   const saved = !h.state ? [] : [compareAction(h), { where: stateRow(h), title: `Download state of ${h.name}`, button: "Download",
                                  go: () => download(`/api/state?id=${h.state.id}`) }];
@@ -2324,7 +2350,7 @@ function selectHost(name, time = null) {
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
       ["Problems", h.errors.join("; ")],
       ["State", live && past !== null && !h.state ? "not saved" : null],
-    ], null, [...hostTests(h), ...expectedActions(h), ...stateActions(h)]);
+    ], null, [...hostTests(h), ...countActions(h), ...expectedActions(h), ...stateActions(h)]);
     opened = `host ${name}`;
   }
   registersOf(null);
@@ -2926,14 +2952,71 @@ table("links", ["Link", "Host", "Speed", "Mode", "Enabled CL states"], edges.map
 // Packets of each path, if the driver counts them.
 {
   const counted = tunnels.flatMap(t => t.paths.flatMap(p => p.hops.filter(h => typeof h.received === "number").map(h => ({ t, p, h }))));
+  const able = live && past === null ? hosts.filter(h => h.online && h.countable) : [];
+  const off = able.filter(h => !h.counting), on = able.filter(h => h.counting);
+  if (counted.length || able.length) $("tab-counters").hidden = false;
   if (counted.length) {
-    $("tab-counters").hidden = false;
     table("counters", ["Path", "Host", "Comes in from", "Packets", "Dropped"], counted.map(({ t, p, h }) => ({
       what: t, kind: t.kind_, run: t.open,
       cells: [p.name, t.host.name, `${h.router} adapter ${h.in_adapter} HopID ${h.in_hop}`, h.received.toLocaleString(), h.dropped.toLocaleString()],
     })), "");
     add($("counters"), "p", { class: "summary" }, "Packets since the tunnel was created or the counters were cleared. They are dropped when there is no room for them in the buffers of the router.");
   }
+  // The routers continue counting by themselves.
+  const left = off.filter(h => counted.some(({ t }) => t.host === h)).map(h => h.name);
+  if (left.length || !counted.length && able.length) {
+    // The table of the errors can be long.
+    const note = document.createElement("p");
+    note.className = "summary";
+    note.textContent = left.length ?
+      `Counting is stopped${on.length ? ` on ${left.join(" and ")}` : ""}, so new tunnels are not counted. The ones that were counted already are counted until they are removed.` : !on.length ? "Packets of the tunnels are not counted." :
+      `No packets of the tunnels are counted yet. ${on.map(h => h.name).join(" and ")} counts only the tunnels that are created from now on, so connect the device again or reset the port.`;
+    $("counters").prepend(note);
+  }
+  // The same way as the tracing.
+  const run = $("counters-run"), status = $("counters-status");
+  const direct = async (button, action) => {
+    let password = null;
+    try { password = sessionStorage.getItem("change-password"); } catch { }
+    if (!password) { change(action); return; }
+    button.disabled = true;
+    button.classList.add("busy");
+    status.textContent = "";
+    // Loading the page again would interrupt this.
+    reading++;
+    const { again, message } = await sendChange(action, password);
+    reading--;
+    button.classList.remove("busy");
+    button.disabled = false;
+    // The page is loaded again if it was done.
+    if (again) change(action);
+    else status.textContent = message;
+  };
+  run.hidden = !able.length;
+  if (able.length) {
+    const action = countAction(on.length ? on : off, !on.length);
+    run.title = action.title;
+    run.setAttribute("aria-label", action.title);
+    run.querySelector("path").setAttribute("d", RUN_ICON[+!!on.length]);
+    run.classList.toggle("recording", on.length > 0);
+    run.addEventListener("click", () => direct(run, action));
+  }
+  const clearable = live && past === null ? hosts.filter(h => h.online && h.clearable && counted.some(({ t }) => t.host === h)).map(h => h.name) : [];
+  $("counters-clear").hidden = !clearable.length;
+  $("counters-clear").title = `Clear packet counters on ${clearable.join(" and ")}`;
+  $("counters-clear").addEventListener("click", () => direct($("counters-clear"), {
+    title: $("counters-clear").title, ok: "Clear", hosts: clearable, command: { operation: "clear-counters" },
+    text: "Counting of the packets continues from zero. This does not change the errors of the adapters.",
+  }));
+  // The numbers are from when the topology was read.
+  const read = live && past === null ? hosts.filter(h => h.online && h.refreshable && !h.tracing) : [];
+  $("counters-read").hidden = !read.length;
+  $("counters-read").addEventListener("click", async () => {
+    $("counters-read").disabled = true;
+    status.textContent = "Reading…";
+    status.textContent = (await Promise.all(read.map(async h => `${h.name}: ${await readAgain(h.name)}`))).join(" · ");
+    $("counters-read").disabled = false;
+  });
 }
 
 // PCI and USB devices of the hosts. The earlier agents do not send these.
@@ -4006,7 +4089,7 @@ function traceControls(times, packets = times) {
   const action = on.length ? `Stop tracing on ${on.map(h => h.name).join(" and ")}` : "Start tracing";
   $("trace-run").title = $("trace-run").disabled ? `${action}: changes are not allowed on this host, or the agent is too old` : action;
   $("trace-run").setAttribute("aria-label", action);
-  $("trace-run").querySelector("path").setAttribute("d", on.length ? "M1 1H11V11H1Z" : "M2 0.5L11.5 6L2 11.5Z");
+  $("trace-run").querySelector("path").setAttribute("d", RUN_ICON[+!!on.length]);
   $("trace-run").classList.toggle("recording", on.length > 0);
   $("trace-time").hidden = !times;
   for (const id of ["trace-router", "trace-type", "trace-text", "trace-pages"]) $(id).hidden = !packets;

@@ -95,7 +95,7 @@ def matches(data, schema):
 
 
 # What the agent consists of. The rest is only for the collector.
-AGENT = ("agent", "buses", "changes", "kernellog", "lab", "power", "reboot", "registers", "states",
+AGENT = ("agent", "buses", "changes", "counters", "kernellog", "lab", "power", "reboot", "registers", "states",
          "streams", "suspend", "topology", "traces")
 
 
@@ -106,6 +106,9 @@ def agent_version():
         found.update(pathlib.Path(__file__).with_name(f"{name}.py").read_bytes())
     return found.hexdigest()[:8]
 
+
+# The agent sends these with the topology if they are true. They are not saved with it.
+FLAGS = ("tracing", "counting")
 
 # Asks the agent to read the topology again. There may not be an event when states change.
 REFRESH = {"operation": "refresh"}

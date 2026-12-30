@@ -24,7 +24,7 @@ import unittest
 import unittest.mock
 
 from vasama import (
-    agent, certificates, changes, collector, database, export, image, lab, registers, traces,
+    agent, certificates, changes, collector, counters, database, export, image, lab, registers, traces,
 )
 
 from .test_topology import HOST_UUID, PEER_UUID
@@ -1011,6 +1011,31 @@ class Network(unittest.TestCase):
             self.send(self.client, {**host(), **({"tracing": True} if tracing else {})})
             (found,) = json.loads(self.get("/api/lab")[1])["hosts"]
             self.assertEqual((found["tracing"], found["traceable"]), (tracing, True))
+
+    def test_count_packets(self):
+        command = {"operation": "count-packets", "enabled": True}
+        with (unittest.mock.patch.object(counters, "is_supported", return_value=True),
+              unittest.mock.patch.object(changes, "run", return_value=[])):
+            self.start_agent()
+            self.assertTrue(json.loads(self.change(command)[1])["done"])
+            (found,) = json.loads(self.get("/api/lab")[1])["hosts"]
+            self.assertEqual((found["counting"], found["countable"]), (True, True))
+            self.assertTrue(json.loads(self.change({"operation": "clear-counters"})[1])["done"])
+        for counting in (True, False):
+            self.send(self.client, {**host(), **({"counting": True} if counting else {})})
+            (found,) = json.loads(self.get("/api/lab")[1])["hosts"]
+            self.assertEqual(found["counting"], counting)
+        self.assertNotIn("counting", self.server.collector.database.last_topology("lab2")[1])
+        events = {e["what"] for e in json.loads(self.get("/api/lab")[1])["history"]}
+        self.assertLessEqual({"Start counting packets", "Clear packet counters"}, events)
+
+    def test_count_packets_not_supported(self):
+        with unittest.mock.patch.object(counters, "is_supported", return_value=False):
+            self.start_agent()
+            status, message = self.change({"operation": "count-packets", "enabled": True})
+        self.assertEqual(status, 409)
+        self.assertIn(b"not able", message)
+        self.assertFalse(json.loads(self.get("/api/lab")[1])["hosts"][0]["countable"])
 
     def test_late_answer(self):
         root, network = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)

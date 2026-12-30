@@ -29,7 +29,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, checks, compare, database, expected, export, history, image,
+from . import (certificates, changes, checks, compare, counters, database, expected, export, history, image,
                kernellog, kernels, lab, links, names, page, power, reboot, registers, report, search, states,
                streams, suspend, switches, tests, traces)
 from .links import Refused
@@ -289,11 +289,11 @@ class Collector:
 
     def update(self, agent, host, age=0, offset=0):
         """Offset is how much the clock of the agent is behind."""
-        # The agent only has this if it is true.
-        tracing = isinstance(host, dict) and host.pop("tracing", False) is True
+        # The agent only has these if they are true.
+        flags = {k: isinstance(host, dict) and host.pop(k, False) is True for k in lab.FLAGS}
         lab.add_missing(host)
         lab.check_host(host)
-        host["tracing"] = tracing
+        host.update(flags)
         if lab.matches(host["time"], (int, float)):
             host["time"] = round(host["time"] + offset, 1)
         with self.changed:
@@ -337,7 +337,7 @@ class Collector:
 
     def save_topology(self, agent, name, host, now, changes):
         """Saves the topology if it changed. Needs the lock."""
-        host = {k: v for k, v in host.items() if k != "tracing"}
+        host = {k: v for k, v in host.items() if k not in lab.FLAGS}
         # The name can be different after the agent is approved again.
         key = agent, name
         last = self.saved.get(key) or self.database.last_topology(name)
@@ -568,6 +568,10 @@ class Collector:
                 raise Refused("changes are not allowed on this host")
             if changes.is_trace(command) and "trace" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
+            if counters.is_command(command) and "count" not in self.allowed[agent]:
+                raise Refused("tbtools, the kernel or the agent of this host is not able to do this")
+            if counters.is_clear(command) and "clear" not in self.allowed[agent]:
+                raise Refused("the agent is too old for this")
             if streams.is_test(command) and "data" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
             # The test can be looked at while it is running.
@@ -594,6 +598,8 @@ class Collector:
             if result["done"] and changes.is_trace(command) and agent in self.hosts:
                 # The host tells this too but it takes a while.
                 self.hosts[agent]["tracing"] = command["enabled"]
+            if result["done"] and counters.is_command(command) and agent in self.hosts:
+                self.hosts[agent]["counting"] = command["enabled"]
             if result["done"] and command == {"operation": "trace", "enabled": False}:
                 # The change was successful even if this is not.
                 try:
@@ -797,7 +803,9 @@ class Collector:
     @staticmethod
     def is_failure(command, result):
         """Is this something that needs to be investigated."""
-        if changes.is_trace(command) or registers.is_write(command) or result["message"] == streams.IN_USE:
+        if changes.is_trace(command) or counters.is_command(command) or registers.is_write(command):
+            return False
+        if result["message"] == streams.IN_USE:
             return False
         if "not supported" in result["message"]:
             return False
@@ -1093,6 +1101,8 @@ class Collector:
                 "changeable": i in self.changeable,
                 "saveable": i in self.readable and "state" in self.allowed[i],
                 "traceable": i in self.changeable and "trace" in self.allowed[i],
+                "countable": i in self.changeable and "count" in self.allowed[i],
+                "clearable": i in self.changeable and "clear" in self.allowed[i],
                 "writable": i in self.writable,
                 "last_seen": int(self.seen.get(i, 0)),
                 "power": self.power.get(i, []) if online else [],
