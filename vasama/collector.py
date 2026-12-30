@@ -29,8 +29,9 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, kernels, lab, links,
-               page, power, registers, report, states, streams, suspend, switches, tests, traces)
+from . import (certificates, changes, checks, compare, database, expected, export, history, image,
+               kernellog, kernels, lab, links, page, power, registers, report, states, streams,
+               suspend, switches, tests, traces)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -88,6 +89,7 @@ class Store:
         self.positions = self.directory / "switch-positions.json"
         self.places = self.directory / "switch-places.json"
         self.identities = self.directory / "switch-identities.json"
+        self.expected = self.directory / "expected.json"
 
     def read(self, path):
         try:
@@ -139,6 +141,7 @@ class Collector:
         self.database = database.Database(store.database)
         # Earlier versions used these.
         self.database.import_files(store.events, store.changes)
+        self.expected = store.read(store.expected)  # What should be connected to each agent
         self.power = {}  # Runtime PM status, not in the topology because it changes often
         self.updated = {}  # Time of the last topology
         self.clocks = {}  # Last differences to the clock of each agent
@@ -887,6 +890,40 @@ class Collector:
             self.changed.notify_all()
         return {}
 
+    def set_expected(self, name, save, who):
+        """Saves what is connected now as the expected one, or removes what was saved."""
+        with self.changed:
+            self.refresh()
+            agent = self.find_agent(name)
+            if agent is None:
+                raise ValueError("no such host")
+            if save:
+                host = self.hosts.get(agent)
+                if not host or not self.online.get(agent):
+                    raise Refused("the host is offline")
+                if not host["complete"] or host["errors"]:
+                    raise Refused("the ports and tunnels of the host are not known")
+                self.expected[agent] = expected.create(host, round(time.time(), 1), who)
+            elif self.expected.pop(agent, None) is None:
+                return {}
+            self.store.write(self.store.expected, self.expected)
+            self.database.add_events(time.time(), name, [
+                ("changed", "Expected topology", f"{'saved' if save else 'removed'} by {who}")])
+            self.version += 1
+            self.changed.notify_all()
+        return {}
+
+    def add_expected(self, found, hosts, when=None):
+        """Returns results of the checks with what is missing from the hosts that are online."""
+        with self.changed:
+            saved = {a["name"]: self.expected.get(i) for i, a in self.agents.items()}
+        problems = {}
+        for h in hosts:
+            data = saved.get(h["name"])
+            if data and h["online"] and (when is None or data["time"] <= when):
+                problems[h["name"]] = expected.problems(h["name"], data, h)
+        return [{**c, "findings": problems.get(c["host"], []) + c["findings"]} for c in found]
+
     def compare_states(self, before, after, everything):
         """Returns None if either is not there any more."""
         found = [self.database.find_state(number) for number in (before, after)]
@@ -1055,7 +1092,9 @@ class Collector:
 
     def lab(self):
         with self.changed:
-            hosts = [{**h, "state": self.database.last_state(h["name"])} for h in self.current_hosts()]
+            saved = {self.agents[i]["name"]: expected.describe(e) for i, e in self.expected.items() if i in self.agents}
+            hosts = [{**h, "state": self.database.last_state(h["name"]), "expected": saved.get(h["name"])}
+                     for h in self.current_hosts()]
             sequence = self.sequence()
             awaited = self.awaited
             pending = [{"id": i[:16], "host": p["host"], "address": p["address"]}
@@ -1065,7 +1104,7 @@ class Collector:
             events = self.database.events(SHOWN_EVENTS)
             combined = lab.combine(hosts)
             combined["switches"] = self.current_switches(combined)
-        return {**combined, "checks": self.current_problems([h["name"] for h in hosts]),
+        return {**combined, "checks": self.add_expected(self.current_problems([h["name"] for h in hosts]), hosts),
                 "sequence": sequence, "history": events, "awaited": awaited,
                 "pending": pending,
                 "running": list(running.values()), "tests": [t.describe() for t in tests.TESTS.values()],
@@ -1087,6 +1126,7 @@ class Collector:
                           "state": self.database.state_at(name, when)})
         with self.checking:
             found = [self.find_problems(h["name"], when) for h in hosts]
+        found = self.add_expected(found, hosts, when)
         return {**lab.combine(hosts), "checks": found, "sequence": self.sequence(), "past": when,
                 "tbtrace": export.find_tbtrace() is not None,
                 "history": self.database.events_around(when, SHOWN_EVENTS),
@@ -1545,6 +1585,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/note":
             self.read_host({"host": str, "text": str},
                            lambda **values: self.server.collector.add_note(who=self.who(), **values))
+            return
+        if self.path == "/api/expected":
+            self.read_host({"host": str, "save": bool},
+                           lambda **values: self.server.collector.set_expected(who=self.who(), **values))
             return
         if self.path == "/api/refresh":
             self.read_host({"host": str}, self.server.collector.read_topology)

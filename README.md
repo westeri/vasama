@@ -121,6 +121,13 @@ kept.
 The states have UUIDs and other details that identify the devices, and the kernel log
 and trace can have even more. Check them before giving them to anyone else.
 
+## Expected topology
+
+When everything that should be connected to a host is there, use Save on the "Expected topology" row in its
+details. After that the Problems tab tells if any of the devices or tunnels is missing, or if a link is slower
+than it was. Devices that were not there are fine, and the DMA tunnels between the hosts are not checked.
+Save it again after changing the setup. This is kept when the database is reset.
+
 ## Reports
 
 To tell others about a problem use "Report for others" in the details of a host, or

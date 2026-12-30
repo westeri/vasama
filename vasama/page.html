@@ -1119,6 +1119,28 @@ function reportOf(h) {
   const peers = [...new Set(lab.connections.filter(ends => ends.some(e => e.host === h.name)).flat().map(e => e.host))].filter(n => n !== h.name);
   return { ...reportAction({ host: h.name, ...(past !== null && { time: past }) }, h.name, peers), where: "Report for others", button: "Create" };
 }
+// What should be connected, everything that is missing is in the problems.
+function expectedActions(h) {
+  if (!live || past !== null) return [];
+  const e = h.expected, where = e ? `Expected ${count(e.devices, "device")} and ${count(e.tunnels, "tunnel")}, saved ${regClock(e.time)}` : "Expected topology";
+  const send = save => async () => {
+    try {
+      const response = await fetch("/api/expected", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ host: h.name, save }),
+      });
+      if (response.status === 200) return { done: true, message: "", margins: [] };
+      return { done: false, message: `Not done: ${await response.text() || response.status}`, margins: [] };
+    } catch { return { done: false, message: "No answer from the collector", margins: [] }; }
+  };
+  const found = [{
+    where, title: `Save expected topology of ${h.name}`, ok: "Save", button: e ? "Save again" : "Save", noLogin: true, run: send(true),
+    text: "What is connected now is what should be there. If any of the devices or tunnels is missing later, or a link is slower, " +
+          "it is shown in the problems. More devices are fine. Tunnels between the hosts are not checked because they depend on what the hosts run.",
+  }];
+  if (e) found.push({ where, title: `Remove expected topology of ${h.name}`, ok: "Remove", button: "Remove", noLogin: true, run: send(false),
+                      text: "After this nothing is told about missing devices." });
+  return found;
+}
 const STATE_REASONS = { change: "", failed: " because of the failure", saved: " by user" };
 function stateActions(h) {
   const saved = !h.state ? [] : [compareAction(h), { where: stateRow(h), title: `Download state of ${h.name}`, button: "Download",
@@ -2278,7 +2300,7 @@ function selectHost(name, time = null) {
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
       ["Problems", h.errors.join("; ")],
       ["State", live && past !== null && !h.state ? "not saved" : null],
-    ], null, [...hostTests(h), ...stateActions(h)]);
+    ], null, [...hostTests(h), ...expectedActions(h), ...stateActions(h)]);
     opened = `host ${name}`;
   }
   registersOf(null);

@@ -18,7 +18,7 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, compare, database, registers, states, traces
+from vasama import agent, collector, compare, database, registers, states, traces
 
 from . import test_network
 from .test_network import READ, REGISTER, RESET, host
@@ -203,6 +203,40 @@ class States(test_network.Network):
         self.assertEqual(found.offline_since("lab2", time.time() + 1), 1)
         for host_name, text in (("lab2", " "), ("lab2", "x" * 501), ("lab2", "a\0"), ("other", "x"), ("lab2", 1)):
             self.assertEqual(self.post("/api/note", {"host": host_name, "text": text})[0], 400)
+
+    def test_expected(self):
+        def lab(when=None):
+            return json.loads(self.get("/api/lab" + (f"?time={when:.1f}" if when else ""))[1])
+
+        def messages(data):
+            return [f["message"] for f in data["checks"][0]["findings"]]
+
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        self.assertEqual(self.post("/api/expected", {"host": "lab2", "save": True})[0], 409)
+        dock = {**host()["nodes"][0], "id": "0-1", "route": 1, "uuid": "1", "name": "Dock", "parent": "0-0",
+                "parent_adapter": 1}
+        together = host(nodes=[*host()["nodes"], dock])
+        self.client.post("/agent/state", json.dumps({**together, "complete": False}).encode())
+        self.assertEqual(self.post("/api/expected", {"host": "lab2", "save": True})[0], 409)
+        self.client.post("/agent/state", json.dumps(together).encode())
+        self.assertIsNone(lab()["hosts"][0]["expected"])
+        self.assertEqual(self.post("/api/expected", {"host": "lab2", "save": True})[0], 200)
+        data = lab()
+        self.assertEqual((messages(data), data["hosts"][0]["expected"]["devices"]), ([], 1))
+        self.assertEqual((data["history"][0]["what"], data["history"][0]["details"].split()[0]),
+                         ("Expected topology", "saved"))
+        self.client.post("/agent/state", json.dumps(host()).encode())
+        self.assertEqual(messages(lab()), ["Dock (0-1) is missing"])
+        self.assertEqual(messages(lab(time.time() + 1)), ["Dock (0-1) is missing"])
+        self.assertEqual(messages(lab(time.time() - 5)) if lab(time.time() - 5)["hosts"] else [], [])
+        # It is kept when the collector is restarted.
+        self.assertEqual(list(collector.Collector(self.store).expected.values()),
+                         list(self.server.collector.expected.values()))
+        self.assertEqual(self.post("/api/expected", {"host": "lab2", "save": False})[0], 200)
+        self.assertEqual(messages(lab()), [])
+        for wrong in {"host": "other", "save": True}, {"host": "lab2", "save": 1}:
+            self.assertEqual(self.post("/api/expected", wrong)[0], 400)
 
     def test_compare(self):
         def register(name, offset, value, field="Field", place=None):
