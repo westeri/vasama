@@ -216,8 +216,8 @@ class Reader:
 
     def empty_host(self):
         return {
-            "name": self.name, "complete": True, "kernel": platform.release(), "time": time.time(),
-            "errors": [], "nodes": [], "tunnels": [],
+            "name": self.name, "complete": True, "kernel": platform.release(), "build": platform.version(),
+            "time": time.time(), "errors": [], "nodes": [], "tunnels": [],
         }
 
     def send_power(self):
@@ -269,7 +269,8 @@ class Reader:
                 signal.alarm(READ_LIMIT)
                 os.close(read_end)
                 state = tbtools.State.capture()
-                contents = json.dumps(topology.host(self.name, state)) + "\n" + states.to_line(state)
+                host = {**topology.host(self.name, state), "build": platform.version()}
+                contents = json.dumps(host) + "\n" + states.to_line(state)
                 with os.fdopen(write_end, "wb") as f:
                     f.write(contents.encode())
             except BaseException as err:  # Must not continue as the parent

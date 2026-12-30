@@ -55,9 +55,10 @@ TUNNEL = {
     "kind": str, "src": str, "dst": str, "route": [str], "details": None,
     "paths": [{"name": str, "hops": [HOP]}],
 }
+# Kernel is the release, it can be the same after the kernel is built again but the build is not.
 HOST = {
-    "name": str, "complete": bool, "kernel": OPTIONAL_STR, "time": None, "errors": [str], "nodes": [NODE],
-    "tunnels": [TUNNEL],
+    "name": str, "complete": bool, "kernel": OPTIONAL_STR, "build": OPTIONAL_STR, "time": None,
+    "errors": [str], "nodes": [NODE], "tunnels": [TUNNEL],
 }
 
 
@@ -105,6 +106,8 @@ MISSING = {
 
 def add_missing(host):
     """Makes data from an earlier agent look like the current one. This does not check anything."""
+    if isinstance(host, dict):
+        host.setdefault("build", None)
     nodes = host.get("nodes") if isinstance(host, dict) else None
     for n in nodes if isinstance(nodes, list) else []:
         if isinstance(n, dict):

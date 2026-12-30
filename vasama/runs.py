@@ -193,7 +193,7 @@ class Run:
         self.test, self.settings = self.name, settings
         self.title = f"{self.title} {target}"
         self.hosts = sorted(hosts)
-        kernels = {h["name"]: h["kernel"] for h in data["hosts"]}
+        hosts = {h["name"]: h for h in data["hosts"]}
         self.number = None
         self.time = time.time()
         self.end = None
@@ -201,7 +201,8 @@ class Run:
         self.stop = threading.Event()
         self.lock = threading.Lock()  # For the results and progress
         self.results = {"failures": [], "kernel": [], "drops": 0, "values": [],
-                        "kernels": {name: kernels[name] for name in self.hosts}}
+                        "kernels": {name: hosts[name]["kernel"] for name in self.hosts},
+                        "builds": {name: hosts[name].get("build") for name in self.hosts}}
         if settings.get("spec"):
             self.results["spec"] = {"rules": [], "skipped": 0, "untraced": {}}
         self.disconnects = 0  # How many times this has disconnected the link

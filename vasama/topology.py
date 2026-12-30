@@ -368,6 +368,7 @@ def host(name, state):
         "name": name,
         "complete": True,
         "kernel": state.kernel,
+        "build": None,  # The state does not have it
         "time": state.time,
         "errors": errors,
         "nodes": nodes,

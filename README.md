@@ -454,6 +454,10 @@ class MySwap(SwitchRun):
         self.wait_connected(second)
 ```
 
+"Compare kernels" in the Tests tab shows what each test has measured with the latest kernels. Two builds of
+the same release are different kernels. A value is marked if it is clearly worse than with the kernel before
+it, but only if both were measured at least three times.
+
 ## Without the collector
 
 Take the state with `tbdump --export` and open it in the browser. This needs the Python

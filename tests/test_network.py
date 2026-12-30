@@ -692,6 +692,7 @@ class Network(unittest.TestCase):
         self.assertEqual(post("/api/switch", {"name": "one", "port": None}, "wrong")[0], 403)
 
         self.assertEqual(self.get("/api/runs"), (200, b"[]"))
+        self.assertEqual(self.get("/api/kernels"), (200, b'{"kernels": [], "tests": []}'))
         self.assertEqual(self.get("/api/runs?id=1")[0], 404)
         self.assertEqual(self.get("/api/runs?id=x")[0], 400)
 

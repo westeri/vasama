@@ -29,8 +29,8 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, lab, links, page,
-               power, registers, report, states, streams, suspend, switches, tests, traces)
+from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, kernels, lab, links,
+               page, power, registers, report, states, streams, suspend, switches, tests, traces)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -778,6 +778,9 @@ class Collector:
             return [{**run.contents(), "progress": run.progress()}]
         return self.database.runs(1, number)
 
+    def compare_kernels(self):
+        return kernels.compare(self.database.runs(MAX_RUNS, results=True))
+
     @staticmethod
     def is_read(command):
         return (registers.is_read(command) or traces.is_read(command) or states.is_read(command)
@@ -1493,6 +1496,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_events(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/runs":
             self.find_runs(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/kernels":
+            self.reply(http.HTTPStatus.OK, json.dumps(collector.compare_kernels()).encode(), "application/json")
         elif url.path == "/api/crashes":
             self.find_crashes(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/registers":

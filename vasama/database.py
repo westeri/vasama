@@ -625,10 +625,10 @@ class Database:
     def run_values(run):
         return [json.dumps(run[k]) if k in RUN_JSON else run[k] for k in RUN[1:]]
 
-    def runs(self, limit, number=None):
-        """Returns the latest tests without the results, the newest first. If ID is given, returns
-        only that one with everything."""
-        columns = [k for k in RUN if number is not None or k != "results"]
+    def runs(self, limit, number=None, results=False):
+        """Returns the latest tests, the newest first. If ID is given, returns only that one with the
+        results too."""
+        columns = [k for k in RUN if number is not None or results or k != "results"]
         where, value = ("id = ?", number) if number is not None else ("?", 1)
         with self.lock:
             rows = self.connection.execute(

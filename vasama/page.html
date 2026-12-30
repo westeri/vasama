@@ -189,7 +189,13 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 .compare table { width: 100%; table-layout: fixed; }
 .compare td { overflow-wrap: anywhere; }
 .tests-pane td.num { white-space: normal; }
-.tests-pane td:first-child, .tests-pane td:last-child { white-space: nowrap; }
+#runs td:first-child, #runs td:last-child { white-space: nowrap; }
+#kernels td { vertical-align: top; }
+#kernels td div { margin-top: 2px; font-size: 12px; color: var(--ink-2); }
+#kernels .lower { color: var(--bad); }
+#kernels th small { display: block; font-weight: 400; }
+#kernels td button { padding: 1px 8px; }
+.tests-pane .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
 .compare .field td:first-child { padding-left: 16px; color: var(--ink-2); }
 .write-fields { max-height: 40vh; overflow: auto; margin: 10px -4px; padding: 4px 6px 4px 4px; }
 .write-fields label { grid-template-columns: minmax(0, 1fr) 120px; align-items: center; }
@@ -476,7 +482,11 @@ tr:has(+ .paths) td { border-bottom: 0; }
       <div class="pane" id="links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" hidden></div>
       <div class="pane" id="counters" role="tabpanel" aria-labelledby="tab-counters" tabindex="0" hidden></div>
       <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
-      <div class="pane tests-pane" id="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden></div>
+      <div class="pane tests-pane" id="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden>
+        <div class="bar" id="tests-bar" hidden><button type="button" id="compare-kernels">Compare kernels</button></div>
+        <div id="runs"></div>
+        <div id="kernels" hidden></div>
+      </div>
       <div class="pane trace" id="trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden></div>
       <div class="pane history" id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
       <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
@@ -2075,7 +2085,7 @@ async function openRun(id) {
   let run;
   try { run = live ? await readJson(`/api/runs?id=${id}`) : lab.runs.find(r => r.id === id); } catch { return; }
   const { settings, results, time, who } = run;
-  const kernels = Object.entries(results.kernels).map(([host, kernel]) => `${host} ${kernel || "unknown"}`).join(", ");
+  const kernels = Object.entries(results.kernels).map(([host, kernel]) => `${host} ${kernelText(kernel, results.builds?.[host])}`).join(", ");
   change({ title: run.title, ok: "Close", margining: true, device: "", where: " Link", command: {}, tests: settings.margins, draw: () => {},
            noLogin: !run.progress, results: [],
            form: box => {
@@ -2259,7 +2269,7 @@ function selectHost(name, time = null) {
   const h = hosts.find(h => h.name === name);
   if (h) {
     select(`host ${name}`, name, [
-      ["Kernel", h.kernel], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
+      ["Kernel", h.kernel], ["Build", h.build], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
       ["Changes", h.changeable === undefined ? null : h.changeable ? "allowed" : "not allowed"],
       ["Tracing", h.tracing ? "on" : null],
       ["Agent", agentText(h)],
@@ -4159,14 +4169,69 @@ const showSavedTrace = restoreTrace();
 // Tests that the collector has run, and the ones that are running now.
 async function showRuns() {
   let runs;
-  try { runs = live ? await readJson("/api/runs") : lab.runs; } catch (err) { $("tests").textContent = `Could not get the tests: ${err.message}`; return; }
+  try { runs = live ? await readJson("/api/runs") : lab.runs; } catch (err) { $("runs").textContent = `Could not get the tests: ${err.message}`; return; }
   if (live && past !== null) runs = runs.filter(r => r.time <= past);
   const marks = { passed: "✓ ", failed: "✗ ", interrupted: "⚠ " };
-  table("tests", ["Started", "Test", "Result", "Measured", "Time"], runs.map(r => ({
+  table("runs", ["Started", "Test", "Result", "Measured", "Time"], runs.map(r => ({
     what: r, run: () => openRun(r.id),
     cells: [marginTime(r.time), r.title, (r.outcome === "passed" && r.reason ? "⚠ " : marks[r.outcome] || "") + outcomeText(r), r.summary || "–",
             r.end ? duration(r.end - r.time) : "–"],
   })), "No tests have been run. Select a link or a host to start one.");
+  if (!live || !runs.length) return;
+  const button = $("compare-kernels");
+  const show = async on => {
+    button.textContent = on ? "Show all tests" : "Compare kernels";
+    $("runs").hidden = on;
+    $("kernels").hidden = !on;
+    // It is the same after the page is loaded again.
+    try { sessionStorage.setItem("kernels", on ? "1" : ""); } catch { }
+    if (!on) return;
+    try { drawKernels(await readJson("/api/kernels")); } catch (err) { $("kernels").textContent = `Could not compare the kernels: ${err.message}`; }
+  };
+  $("tests-bar").hidden = false;
+  button.addEventListener("click", () => show($("kernels").hidden));
+  try { if (sessionStorage.getItem("kernels")) show(true); } catch { }
+}
+// The build looks like "#12 SMP PREEMPT_DYNAMIC Tue Dec 30 10:00:00 EET 2026".
+function buildText(build) {
+  const [, number, date] = /^(#\S+)(?: SMP)?(?: PREEMPT\S*)?(?: (.*))?$/.exec(build || "") || [];
+  return [number || build || "", date || ""];
+}
+const kernelText = (release, build) => `${release || "unknown"} ${buildText(build)[0]}`.trim();
+// What each test measured with each kernel, the newest kernel is the first.
+function drawKernels({ kernels, tests }) {
+  const box = $("kernels");
+  box.replaceChildren();
+  if (!tests.length) { add(box, "span", { class: "summary" }, "No tests have ended yet"); return; }
+  const t = add(box, "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
+  add(head, "th", { scope: "col" }, "Test");
+  for (const k of kernels) {
+    const th = add(head, "th", { scope: "col" });
+    // The hosts can have different kernels.
+    for (const { release, build } of k) {
+      add(th, "span", { title: build }, kernelText(release, build));
+      if (buildText(build)[1]) add(th, "small", {}, buildText(build)[1]);
+    }
+  }
+  const digits = v => `${v < 100 ? +v.toPrecision(3) : Math.round(v)}`;
+  for (const test of tests) {
+    const tr = add(body, "tr"), settings = settingsText(test);
+    const name = add(tr, "td", {}, test.title);
+    if (settings) add(name, "div", {}, settings);
+    for (const cell of test.kernels) {
+      const td = add(tr, "td", {}, cell ? "" : "–");
+      if (!cell) continue;
+      const { runs, passed, failed, measured } = cell;
+      const text = [passed && `✓ ${passed} passed`, failed && `✗ ${failed} failed`, runs.length - passed - failed && `${runs.length - passed - failed} not finished`];
+      add(td, "button", { type: "button", title: "Show the latest one of these" }, text.filter(Boolean).join(", ")).addEventListener("click", () => openRun(runs[0]));
+      for (const m of measured) {
+        const range = m.lowest === m.highest ? "" : ` (${digits(m.lowest)} – ${digits(m.highest)})`;
+        add(td, "div", { class: m.worse ? "lower" : "", title: `Measured ${count(m.count, "time")}` },
+            `${m.worse ? "⚠ " : ""}${m.label}: ${digits(m.usual)} ${m.unit}${range}`);
+      }
+    }
+  }
+  add(box, "p", { class: "summary" }, "The usual value, and the lowest and highest. ⚠ is clearly worse than with the kernel before it, both need at least three measurements.");
 }
 // Switches can be anywhere, so they are not part of any host. Only one port can be connected.
 function drawSwitches() {

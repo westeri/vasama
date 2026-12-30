@@ -224,6 +224,8 @@ class Runs(unittest.TestCase):
         self.assertEqual(self.operations(), [MARGINING] * 4 + ([RETRAIN] + [MARGINING] * 4) * 2)
         self.assertEqual(run["results"]["trainings"], 2)
         self.assertEqual(run["results"]["kernels"], {"lab1": "7.4.0", "lab2": "7.4.0"})
+        self.assertEqual(run["results"]["builds"], {"lab1": None, "lab2": None})
+        self.assertEqual(self.collector.compare_kernels()["tests"][0]["kernels"][0]["runs"], [run["id"]])
         for r in run["results"]["receivers"]:
             self.assertEqual([(m["training"], m["test"]) for m in r["runs"]],
                              [(i, test) for i in range(3) for test in ("voltage", "time")])

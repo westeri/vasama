@@ -186,7 +186,7 @@ def earlier(tunnel):
 
 def host(tunnels):
     return {
-        "name": "alpha", "complete": True, "kernel": "7.4.0", "time": 1, "errors": [], "tunnels": tunnels,
+        "name": "alpha", "complete": True, "kernel": "7.4.0", "build": "#1", "time": 1, "errors": [], "tunnels": tunnels,
         "nodes": [
             node(0, "Desktop", ports=[port(1, route=1), port(3, route=3)],
                  adapters=[(1, "Lane 0"), (5, "DisplayPort IN"), (7, "Host Interface"), (9, "PCIe Down")]),
@@ -421,6 +421,18 @@ class Page(unittest.TestCase):
         self.click("#counters tbody tr")
         self.assertEqual(self.texts("#details h2"), ["Link"])
         self.assertNotIn("421", self.texts("#details")[0])
+
+    def test_kernels(self):
+        """The results of the tests are compared between the kernels."""
+        self.open()
+        value = {"label": "Back", "unit": "s", "count": 3, "lowest": 2, "usual": 2.5, "highest": 3, "worse": True}
+        self.browser.run("drawKernels(arguments[0])", {
+            "kernels": [[{"release": "7.4.0+", "build": "#12 SMP PREEMPT_DYNAMIC Tue Dec 30 10:00:00 EET 2026"}],
+                        [{"release": "7.4.0", "build": ""}]],
+            "tests": [{"test": "reset", "title": EVIL, "settings": {}, "kernels": [
+                {"runs": [2, 1], "passed": 1, "failed": 1, "measured": [value]}, None]}]})
+        self.assertEqual(self.texts("#kernels th"), ["Test", "7.4.0+ #12Tue Dec 30 10:00:00 EET 2026", "7.4.0"])
+        self.assertEqual(self.texts("#kernels td"), [EVIL, "✓ 1 passed, ✗ 1 failed⚠ Back: 2.5 s (2 – 3)", "–"])
 
     def test_select_adapter(self):
         self.open()
