@@ -170,6 +170,15 @@ def is_change(event, host):
     )
 
 
+def present(devices):
+    """Returns the devices that were there when they were read.
+
+    The others can have only some of the attributes, and there will be an event about them. The kernel
+    removes uevent first.
+    """
+    return [d for d in devices if (BUS / "devices" / d.kernel_name / "uevent").exists()]
+
+
 class Reader:
     """Reads the topology each time it changes. This is the part that needs root."""
 
@@ -238,7 +247,7 @@ class Reader:
         import tbtools
 
         try:
-            host = topology.quick_host(tbtools.find_devices(),
+            host = topology.quick_host(present(tbtools.find_devices()),
                                        self.host or {**self.empty_host(), "time": None})
         except OSError:
             # Something was removed at the same time, there will be an event about it.

@@ -7,10 +7,11 @@ import pathlib
 import tempfile
 import types
 import unittest
+import unittest.mock
 
 import tbtools
 
-from vasama import lab, page, topology
+from vasama import agent, lab, page, topology
 
 HOST_UUID = "11111111-0000-0000-0000-000000000000"
 PEER_UUID = "22222222-0000-0000-0000-000000000000"
@@ -115,6 +116,17 @@ class Topology(unittest.TestCase):
         # The last one was replaced with another device.
         self.assertEqual([n["ports"] for n in host["nodes"]], [[port], [port], []])
         self.assertEqual([t["dst"] for t in host["tunnels"]], ["0-1:9"])
+
+    def test_removed_when_read(self):
+        # The attributes of the last one were removed at the same time.
+        devices = state(device("0-0", "device", 0), device("0-1", "device", 1)).find_devices()
+        with tempfile.TemporaryDirectory() as directory:
+            bus = pathlib.Path(directory)
+            for name in ("0-0", "0-1"):
+                (bus / "devices" / name).mkdir(parents=True)
+            (bus / "devices/0-0/uevent").touch()
+            with unittest.mock.patch.object(agent, "BUS", bus):
+                self.assertEqual([d.kernel_name for d in agent.present(devices)], ["0-0"])
 
     def test_errors(self):
         values = {"ADP_CS_6": 1, "ADP_CS_7": 421, "ADP_CS_8": 0}
