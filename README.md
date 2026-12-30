@@ -12,7 +12,7 @@ devices, or to each other.
 
 - Topology of all the hosts with links, retimers, tunnels, adapters and credits,
   updated when something is connected or changed
-- PCIe and USB devices of the hosts, which of them are behind a USB4 tunnel, and which do not have a driver
+- Paths of the tunnels through the routers with the adapters, HopIDs, credits and packets
 - History of everything that has changed. Any earlier moment can be opened again with
   its topology, registers and kernel log, and compared to another one
 - Registers of the routers, adapters and sideband with names from the USB4 spec
@@ -23,9 +23,16 @@ devices, or to each other.
   Tests of the hosts: suspend, hibernation and reboot. Tests of the switches: unplug and
   plug, and other devices during suspend
 - Cables can be changed from the page if there is a switch for them
+- PCIe and USB devices of the hosts, which of them are behind a USB4 tunnel, and which do
+  not have a driver
 - Report of a problem as one page that can be given to others
 - Everything is in one SQLite database, and states of the hosts can be downloaded for
   the tools in [tbtools](https://github.com/intel/tbtools)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/tunnels-dark.png">
+  <img src="docs/tunnels.png" alt="Tunnels with their paths, adapters, HopIDs and credits">
+</picture>
 
 There are two parts. The *agent* runs on each host as root, reads the hardware with
 tbtools and sends what it finds to the *collector*. The collector keeps the database
@@ -125,10 +132,11 @@ and trace can have even more. Check them before giving them to anyone else.
 
 ## Expected topology
 
-When everything that should be connected to a host is there, use Save on the "Expected topology" row in its
-details. After that the Problems tab tells if any of the devices or tunnels is missing, or if a link is slower
-than it was. Devices that were not there are fine, and the DMA tunnels between the hosts are not checked.
-Save it again after changing the setup. This is kept when the database is reset.
+When everything that should be connected to a host is there, use Save on the "Expected
+topology" row in its details. After that the Problems tab tells if any of the devices or
+tunnels is missing, or if a link is slower than it was. Devices that were not there are
+fine, and the DMA tunnels between the hosts are not checked. Save it again after
+changing the setup. This is kept when the database is reset.
 
 ## Reports
 
@@ -137,9 +145,9 @@ To tell others about a problem use "Report for others" in the details of a host,
 kernel log, trace, history and tests, and it can be opened in any browser without the collector. To
 get it from an earlier moment, open that first.
 
-Nothing is hidden, so check it before giving it to anyone else. It has names of the hosts and users, UUIDs,
-network addresses and serial numbers. The kernel log is there from the boot because the command line can
-tell what is wrong, and it can have anything.
+Nothing is hidden, so check it before giving it to anyone else. It has names of the
+hosts and users, UUIDs, network addresses and serial numbers. The kernel log is there
+from the boot because the command line can tell what is wrong, and it can have anything.
 
 ## Kernel log
 
@@ -173,14 +181,27 @@ The Links tab and the details of a link have the low power states (CL states) th
 enabled. The link can use these when it is idle, it is not in them all the time.
 
 The Counters tab has how many packets the ports have dropped because of errors. Some are
-normal when something is disconnected or a tunnel is removed, but they should not grow when the link
-is only used. The tests of the link and data tell if they did, unless the link went down.
-It also has how many packets each path has received and dropped if the driver counts them.
+normal when something is disconnected or a tunnel is removed, but they should not grow
+when the link is only used. The tests of the link and data tell if they did, unless the
+link went down. It also has how many packets each path has received and dropped, if the
+driver counts them. For that the kernel needs `CONFIG_USB4_BPF=y`, and `tbtune counters`
+of tbtools must be running on the host when the tunnels are created.
 
 DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor
 is connected, and all of them are blue when a tunnel uses them. If a monitor is
 connected but there is no DP IN left for it, this is seen when the topology changes
 the next time.
+
+## PCIe and USB devices
+
+The PCIe and USB tab has the devices of each host as a tree. The ones marked with USB4 are
+behind a tunnel. The list can be limited to them, or to the devices that do not have a
+driver. Reading these does not wake up the devices.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/devices-dark.png">
+  <img src="docs/devices.png" alt="PCIe and USB devices of a host, with the ones that are behind a tunnel marked">
+</picture>
 
 ## Registers
 
@@ -192,9 +213,9 @@ What was read is kept in the database, and is compared to the previous one by
 default. Use "Compare to this" and then select something else to compare two
 adapters, routers or hosts.
 
-"Find saved" finds a register or a field by name, such as `Max Counter Sets`, from everything that has been
-connected. The values are from the newest saved state of each router, and a line opens the registers of
-that time.
+"Find saved" finds a register or a field by name, such as `Max Counter Sets`, from
+everything that has been connected. The values are from the newest saved state of each
+router, and a line opens the registers of that time.
 
 Registers can be written too if the agent was started with `--allow-register-writes`.
 This is not part of `--allow-changes` because the driver does not know about the
@@ -389,24 +410,26 @@ def adapter_number(adapter):
         yield f"Adapter Number in ADP_CS_3 is {number} but this is adapter {adapter.number}"
 ```
 
-The target is `Router`, `Adapter`, `Port` (USB4 port), `Link` (USB4 port that has the link up) or
-`Path` (enabled path), and then comes the section of the specification. If it is only for some of
-them, add for example `when=lambda a: a.is_lane`. The rule is not run if the router does not have
-the register, or if it is a TBT3 router and `tbt3=True` is not given. With `lasting=True` it is
-reported only if nothing changes in 30 seconds, for rules that compare the routers. The docstring is what must be
-true, and it is shown in the page. Add also a case to `CASES` in `tests/test_spec.py` that breaks
-the register, the tests fail if there is none.
+The target is `Router`, `Adapter`, `Port` (USB4 port), `Link` (USB4 port that has the
+link up) or `Path` (enabled path), and then comes the section of the specification. If
+it is only for some of them, add for example `when=lambda a: a.is_lane`. The rule is not
+run if the router does not have the register, or if it is a TBT3 router and `tbt3=True`
+is not given. With `lasting=True` it is reported only if nothing changes in 30 seconds,
+for rules that compare the routers. The docstring is what must be true, and it is shown
+in the page. Add also a case to `CASES` in `tests/test_spec.py` that breaks the
+register, the tests fail if there is none.
 
-Some of the registers are changed by the driver right after a port is reset or the host resumes, so
-these can be seen only from the control packets. The reset and suspend tests check them if the host
-can be traced, use `--no-spec` or the setting in the page to leave that out. The result has a list of
-what was checked, and the traces that have something wrong are kept. The rules are in `vasama/spec/packets.py`.
+Some of the registers are changed by the driver right after a port is reset or the host
+resumes, so these can be seen only from the control packets. The reset and suspend tests
+check them if the host can be traced, use `--no-spec` or the setting in the page to
+leave that out. The result has a list of what was checked, and the traces that have
+something wrong are kept. The rules are in `vasama/spec/packets.py`.
 
 ## Tests from the command line
 
-The collector runs the tests of the links, hosts and switches, so the page can be closed in the meantime. All
-of them are in the Tests tab. They can be started from scripts too, on the same system
-with the collector:
+The collector runs the tests of the links, hosts and switches, so the page can be closed
+in the meantime. All of them are in the Tests tab. They can be started from scripts too,
+on the same system with the collector:
 
 ```
 $ python3 -m vasama test link host1 0-0:3 --trainings 20
@@ -474,9 +497,10 @@ class MySwap(SwitchRun):
         self.wait_connected(second)
 ```
 
-"Compare kernels" in the Tests tab shows what each test has measured with the latest kernels. Two builds of
-the same release are different kernels. A value is marked if it is clearly worse than with the kernel before
-it, but only if both were measured at least three times.
+"Compare kernels" in the Tests tab shows what each test has measured with the latest
+kernels. Two builds of the same release are different kernels. A value is marked if it
+is clearly worse than with the kernel before it, but only if both were measured at least
+three times.
 
 ## Without the collector
 
