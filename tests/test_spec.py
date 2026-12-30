@@ -10,6 +10,7 @@ import unittest
 import tbtools
 
 from vasama import checks, spec
+from vasama.spec.base import adapter_kind
 
 from .test_topology import device
 
@@ -207,6 +208,14 @@ class Rules(unittest.TestCase):
         for major in 2, None:
             with self.subTest(major=major):
                 self.assertEqual(findings(routers(), major), [])
+
+    def test_adapter_names(self):
+        for name, kind in (
+            ("USB 3 Down", "USB3 Gen X Down"), ("USB 3 Up", "USB3 Gen X Up"),
+            ("USB 3 Gen T Down", "USB3 Gen T Down"), ("USB3 Gen X Up", "USB3 Gen X Up"),
+            ("USB3 Gen T Up", "USB3 Gen T Up"), ("PCIe Down", "PCIe Down"), ("Lane 0", "Lane 0"),
+        ):
+            self.assertEqual(adapter_kind(name), kind)
 
     def test_broken(self):
         rules = {r.name: r for r in spec.RULES}

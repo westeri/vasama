@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """What the rules are given, and how they are run."""
 
+import re
+
 RULES = []
 
 
@@ -140,6 +142,11 @@ class Router(Registers):
         yield router
 
 
+def adapter_kind(name):
+    """Returns the kind with the names that the rules use, they depend on the version of tbtools."""
+    return re.sub("^USB 3 (Gen T )?", lambda m: f"USB3 {m[1] or 'Gen X '}", name)
+
+
 class Adapter(Registers):
     """Adapter that is in use. In lane adapters the lane is 0 or 1, in others it is None."""
 
@@ -149,7 +156,7 @@ class Adapter(Registers):
         super().__init__(adapter)
         self.router = router
         self.number = adapter.number
-        self.kind = adapter.kind
+        self.kind = adapter_kind(adapter.kind)
         self.is_lane = adapter.is_lane0 or adapter.is_lane1
         self.is_host_interface = adapter.kind == "Host Interface"
         self.is_protocol = not self.is_lane and not self.is_host_interface
