@@ -238,6 +238,45 @@ class States(test_network.Network):
         for wrong in {"host": "other", "save": True}, {"host": "lab2", "save": 1}:
             self.assertEqual(self.post("/api/expected", wrong)[0], 400)
 
+    def test_search(self):
+        """Values are from the newest state that has the registers of the router."""
+        def saved(device, adapter, value, uuid=None):
+            fields = [{"name": "Max Counter Sets", "value": value, "text": None}, {"name": "Other", "value": 1, "text": None}]
+            return {"device": device, "uuid": uuid or device, "adapter": adapter, "space": "config", "retimer": None,
+                    "registers": [{"offset": 1, "name": "ADP_CS_1", "place": None, "values": [value], "fields": fields}]}
+
+        # The last one of these does not have registers of 0-1.
+        states = {b"a": [saved("0-0", 1, 9), saved("0-1", 1, 4), saved("0-1", 3, 4), saved("0-1", 9, 2)],
+                  b"b": [saved("0-0", 1, 16, "after boot")]}
+        parsed = []
+
+        def parse(text):
+            parsed.append(text)
+            adapters = [types.SimpleNamespace(number=n, kind=kind) for n, kind in ((1, "Lane 0"), (3, "Lane 0"), (9, "PCIe Up"))]
+            devices = [types.SimpleNamespace(kernel_name=d, unique_id=d, route=int(d[2:]), device_name="Hub", is_router=True,
+                                             adapters=adapters) for d in ("0-0", "0-1")]
+            return types.SimpleNamespace(contents=text.encode(), find_devices=lambda: devices)
+
+        for time_saved, contents in ((1, b"a"), (2, b"a"), (3, b"b")):
+            self.server.collector.database.add_state(time_saved, "lab2", None, "saved", contents)
+        module = types.SimpleNamespace(State=types.SimpleNamespace(parse=parse))
+        with unittest.mock.patch.dict(sys.modules, tbtools=module), \
+                unittest.mock.patch("vasama.topology.adapter_kind", lambda a: a.kind), \
+                unittest.mock.patch.object(registers, "from_state", lambda name, state: states[state.contents]):
+            result = json.loads(self.get("/api/search?text=adp_cs+counter")[1])
+            self.assertEqual(json.loads(self.get("/api/search?text=nothing")[1]), {"found": [], "count": 0, "routers": 2})
+            with unittest.mock.patch("vasama.search.MAX_FOUND", 1):
+                limited = json.loads(self.get("/api/search?text=counter")[1])
+        self.assertEqual([(f["device"], f["field"], f["value"], [a["adapter"] for a in f["adapters"]], f["time"])
+                          for f in result["found"]],
+                         [("0-0", "Max Counter Sets", 16, [1], 3), ("0-1", "Max Counter Sets", 4, [1, 3], 2),
+                          ("0-1", "Max Counter Sets", 2, [9], 2)])
+        self.assertEqual(result["found"][2]["adapters"][0]["kind"], "PCIe Up")
+        self.assertEqual((len(limited["found"]), limited["count"]), (1, 3))
+        for wrong in "", "+", "x", "x" * 201:
+            self.assertEqual(self.get(f"/api/search?text={wrong}")[0], 400)
+        self.assertEqual(self.get(f"/api/events?text={'x' * 201}")[0], 400)
+
     def test_compare(self):
         def register(name, offset, value, field="Field", place=None):
             return {"offset": offset, "name": name, "place": place, "values": [value],

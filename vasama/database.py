@@ -346,6 +346,20 @@ class Database:
                 (host, count)).fetchall()
         return [dict(zip(("id", "time", "reason"), row)) for row in rows]
 
+    def routers_of_states(self):
+        """Yields ID, host and time of the states, the newest first, and nodes of the routers they have.
+
+        The nodes are None if the topology is not known.
+        """
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT states.id, states.host, states.time, topologies.topology FROM states "
+                "LEFT JOIN topologies ON topologies.id = states.topology "
+                "ORDER BY states.time DESC, states.id DESC").fetchall()
+        for number, host, time, data in rows:
+            nodes = json.loads(zlib.decompress(data))["nodes"] if data else None
+            yield number, host, time, nodes and [n for n in nodes if n["kind"] == "router"]
+
     def find_state(self, number):
         """Returns name of the host, time and the contents. None if it is not there any more."""
         with self.lock:

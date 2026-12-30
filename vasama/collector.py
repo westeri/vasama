@@ -30,7 +30,7 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, database, expected, export, history, image,
-               kernellog, kernels, lab, links, page, power, registers, report, states, streams,
+               kernellog, kernels, lab, links, page, power, registers, report, search, states, streams,
                suspend, switches, tests, traces)
 from .links import Refused
 
@@ -1361,6 +1361,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(http.HTTPStatus.OK, contents.encode(), "text/html; charset=utf-8",
                    [("Content-Disposition", f'attachment; filename="{name}"')])
 
+    def search_registers(self, query):
+        text = query.get("text", [""])[0]
+        try:
+            if len(text) > MAX_TEXT:
+                raise ValueError("the name is too long")
+            found = search.find(self.server.collector.database, text)
+        except ValueError as err:
+            self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
+            return
+        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+
     def compare_states(self, query):
         numbers = [query.get(k, [""])[0] for k in ("before", "after")]
         if not all(re.fullmatch("[0-9]{1,18}", n) for n in numbers):
@@ -1545,6 +1556,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_reads(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/state":
             self.find_state(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/search":
+            self.search_registers(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/compare":
             self.compare_states(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/report":

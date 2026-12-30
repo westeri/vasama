@@ -185,6 +185,10 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 #change-form input[type="text"]:not(#note-text) { font: 13px ui-monospace, monospace; }
 #change-form .hint { color: var(--good); }
 .compare { max-height: 55vh; overflow: auto; }
+.found tbody tr { cursor: pointer; }
+.found th:nth-child(1) { width: 32%; }
+.found th:nth-child(2), .found th:nth-child(4) { width: 17%; }
+.found tbody tr:hover { background: var(--hover); }
 .compare h3 { margin: 14px 0 4px; font-size: 13px; }
 .compare table { width: 100%; table-layout: fixed; }
 .compare td { overflow-wrap: anywhere; }
@@ -468,6 +472,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
         <input id="reg-text" type="search" placeholder="Filter" aria-label="Filter registers">
         <button type="button" id="reg-keep" title="Then select another adapter, router or time to see what is different">Compare to this</button>
         <button type="button" id="reg-read">Read again</button>
+        <button type="button" id="reg-find" title="Find a register from all the saved states" hidden>Find saved</button>
       </div>
       <div class="log-tools" id="trace-tools" hidden>
         <button type="button" id="trace-run"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path/></svg></button>
@@ -3462,7 +3467,7 @@ function regMissing(p, before, message) {
 let regShown = null;
 async function showRegisters({ id = null, read = null } = {}) {
   const mine = ++regAsked, p = regPlace;
-  for (const e of $("reg-tools").children) if (e.id !== "reg-place") e.hidden = !p;
+  for (const e of $("reg-tools").children) if (!["reg-place", "reg-find"].includes(e.id)) e.hidden = !p;
   $("reg-place").textContent = p ? placeName(p) : "";
   if (!p) {
     regShown = regRead = null;
@@ -3688,6 +3693,82 @@ if (hasRegisters) {
     });
   }
 }
+// Finds registers of everything that has been connected, there is no need to know when that was.
+function findAction() {
+  let asked = 0;
+  return {
+    title: "Find a register", ok: "Find", noLogin: true, wide: true, command: {},
+    text: "Name of a register or a field. The values are from the newest saved state of each router. Select a line to see the registers at that time.",
+    form: box => {
+      $("change-ok").hidden = true;
+      $("change-cancel").textContent = "Close";
+      const input = add(add(box, "label", {}, "Name"), "input", { type: "text", id: "find-text", autocomplete: "off", placeholder: "Max Counter Sets" });
+      const results = $("change-margins"), action = current;
+      let typing = null;
+      const show = async () => {
+        clearTimeout(typing);
+        const mine = ++asked, text = input.value.trim();
+        if (text.length < 2) { results.replaceChildren(); return; }
+        let found = null, problem = "no answer from the collector";
+        try {
+          const response = await fetch(`/api/search?${new URLSearchParams({ text })}`);
+          if (response.status === 200) found = await response.json();
+          else problem = await response.text() || `error ${response.status}`;
+        } catch { }
+        if (mine !== asked || current !== action) return;
+        if (found) drawFound(results, found);
+        else results.replaceChildren(`Could not find: ${problem}`);
+      };
+      input.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(show, 400); });
+      input.addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); show(); } });
+      setTimeout(() => input.focus());
+    },
+  };
+}
+// The adapters of the same kind are together, for example "Lane 0: 1, 3".
+function foundPlaces(adapters) {
+  const kinds = new Map();
+  for (const { adapter, kind, retimer } of adapters) {
+    const name = retimer !== null ? "Retimer" : adapter ? (kind || "Adapter").replace(" (upstream)", "") : "Router";
+    kinds.set(name, [...(kinds.get(name) || []), retimer !== null ? `${adapter}.${retimer}` : adapter]);
+  }
+  return [...kinds].map(([name, numbers]) => name === "Router" ? name : `${name}: ${numbers.join(", ")}`).join(" · ");
+}
+function drawFound(results, { found, count: all, routers }) {
+  results.replaceChildren();
+  if (!found.length) { add(results, "p", {}, `Nothing found from ${count(routers, "router")}.`); return; }
+  const box = add(results, "div", { class: "compare found", tabindex: 0 });
+  let name = null, body = null;
+  for (const f of found) {
+    const what = [f.register || "Unknown", f.field].filter(Boolean).join(" · ") + (f.space === "config" ? "" : ` (${SPACES[f.space]})`);
+    if (what !== name) {
+      name = what;
+      add(box, "h3", {}, what);
+      const t = add(box, "table"), head = add(add(t, "thead"), "tr");
+      for (const c of ["Router", "Value", "Where", "Saved"]) add(head, "th", { scope: "col" }, c);
+      body = add(t, "tbody");
+    }
+    const tr = add(body, "tr", { tabindex: 0 });
+    for (const c of [`${f.name || "Router"} (${f.host} ${f.device})`, fieldText({ value: f.value, text: f.text }) + (f.value > 9 ? ` (${f.value})` : ""), foundPlaces(f.adapters), regClock(f.time)]) add(tr, "td", {}, c);
+    const go = () => {
+      const { adapter, retimer } = f.adapters[0];
+      // The page that is loaded shows these.
+      regPlace = { host: f.host, device: f.device, uuid: f.uuid, adapter, retimer, port: f.space === "sideband" || !!(adapter && f.adapters[0].kind?.startsWith("Lane 0")), space: f.space };
+      regRead = null;
+      regCompare = "";
+      $("reg-show").value = "known";
+      $("reg-text").value = f.register;
+      opened = `router ${f.host}/${f.device}`;
+      goTo(f.time, [f.host]);
+    };
+    tr.addEventListener("click", go);
+    tr.addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); go(); } });
+  }
+  if (all > found.length) add(results, "p", {}, `Only the first ${found.length} of ${all} are shown, give more of the name.`);
+}
+$("reg-find").hidden = !live;
+$("reg-find").addEventListener("click", () => change(findAction()));
+
 // Returns what to show first. The page is loaded again when something changes, do not read then.
 function restoreRegisters() {
   try {

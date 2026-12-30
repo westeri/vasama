@@ -189,6 +189,10 @@ What was read is kept in the database, and is compared to the previous one by
 default. Use "Compare to this" and then select something else to compare two
 adapters, routers or hosts.
 
+"Find saved" finds a register or a field by name, such as `Max Counter Sets`, from everything that has been
+connected. The values are from the newest saved state of each router, and a line opens the registers of
+that time.
+
 Registers can be written too if the agent was started with `--allow-register-writes`.
 This is not part of `--allow-changes` because the driver does not know about the
 writes, and a wrong value can break the connections or hang the host. Click a value

@@ -422,6 +422,18 @@ class Page(unittest.TestCase):
         self.assertEqual(self.texts("#details h2"), ["Link"])
         self.assertNotIn("421", self.texts("#details")[0])
 
+    def test_found(self):
+        """Registers that were found from the saved states."""
+        self.open()
+        lanes = [{"adapter": n, "kind": kind, "retimer": None} for n, kind in ((1, "Lane 0 (upstream)"), (3, "Lane 0"), (9, "PCIe Up"))]
+        value = {"host": "alpha", "device": "0-1", "uuid": "1", "name": EVIL, "space": "config", "register": "ADP_CS_1",
+                 "field": "Max Counter Sets", "value": 16, "text": None, "adapters": lanes, "time": 1}
+        self.browser.run("drawFound(document.getElementById('change-margins'), arguments[0])",
+                         {"found": [value], "count": 3, "routers": 1})
+        self.assertEqual(self.texts("#change-margins h3"), ["ADP_CS_1 · Max Counter Sets"])
+        self.assertEqual(self.texts("#change-margins td")[:3], [f"{EVIL} (alpha 0-1)", "0x10 (16)", "Lane 0: 1, 3 · PCIe Up: 9"])
+        self.assertEqual(self.texts("#change-margins > p"), ["Only the first 1 of 3 are shown, give more of the name."])
+
     def test_kernels(self):
         """The results of the tests are compared between the kernels."""
         self.open()
