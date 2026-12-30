@@ -2572,7 +2572,7 @@ if (live) showChanges();
 function detailRows(t) {
   if (typeof t.details === "string") return [["Details", t.details]];
   return Object.entries(t.details || {}).map(([k, v]) =>
-    [k[0].toUpperCase() + k.slice(1).replaceAll("_", " "), k === "group" ? v : `${v} Mb/s`]);
+    [k[0].toUpperCase() + k.slice(1).replaceAll("_", " "), ["group", "lanes"].includes(k) ? v : `${v} Mb/s`]);
 }
 function selectTunnel(t) {
   select(t, `${t.kind} tunnel`, [["Host", t.host.name], ["From", t.src], ["To", t.dst], ...detailRows(t),
