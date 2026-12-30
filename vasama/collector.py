@@ -30,7 +30,7 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, database, expected, export, history, image,
-               kernellog, kernels, lab, links, page, power, reboot, registers, report, search, states,
+               kernellog, kernels, lab, links, names, page, power, reboot, registers, report, search, states,
                streams, suspend, switches, tests, traces)
 from .links import Refused
 
@@ -304,6 +304,7 @@ class Collector:
             if agent in self.hosts:
                 compared = history.keep_registers(self.compared[agent], host)
                 changes += history.device_changes(self.compared[agent], compared)
+                changes += history.bus_changes(self.compared[agent], compared)
             self.compared[agent] = compared
             if host["complete"]:
                 if agent in self.complete:
@@ -1123,7 +1124,7 @@ class Collector:
             combined = lab.combine(hosts)
             combined["switches"] = self.current_switches(combined)
         return {**combined, "checks": self.add_expected(self.current_problems([h["name"] for h in hosts]), hosts),
-                "sequence": sequence, "history": events, "awaited": awaited,
+                "sequence": sequence, "history": events, "awaited": awaited, "names": names.find(hosts),
                 "pending": pending,
                 "running": list(running.values()), "tests": [t.describe() for t in tests.TESTS.values()],
                 "available": tests.available(combined), "tbtrace": export.find_tbtrace() is not None,
@@ -1146,6 +1147,7 @@ class Collector:
             found = [self.find_problems(h["name"], when) for h in hosts]
         found = self.add_expected(found, hosts, when)
         return {**lab.combine(hosts), "checks": found, "sequence": self.sequence(), "past": when,
+                "names": names.find(hosts),
                 "tbtrace": export.find_tbtrace() is not None,
                 "history": self.database.events_around(when, SHOWN_EVENTS),
                 "saved_since": self.database.first_topology()}

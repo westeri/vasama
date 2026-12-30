@@ -105,7 +105,7 @@ def collect(collector, names, when=None, before=600, number=None):
             node.pop("peer", None)
     messages, log_since = read_log(database, [h["name"] for h in hosts], since, when, until)
     return {
-        **lab.combine(hosts), "checks": checks, "past": when,
+        **lab.combine(hosts), "checks": checks, "past": when, "names": data["names"],
         "report": {"title": title or ", ".join(h["name"] for h in hosts), "since": since,
                    "test": number is not None,
                    "log_since": log_since},

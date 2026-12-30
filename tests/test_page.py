@@ -17,7 +17,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from vasama import lab, page
+from vasama import lab, names, page
 
 START_TIME = 60
 # Has to be there before the scripts of the page.
@@ -178,6 +178,35 @@ TUNNELS = [DISPLAY, STREAM, FORWARDED, BROKEN, NEW]
 EVIL = "</script><b id=evil>&amp;\"'"
 
 
+def pci(name, number, parent=None, driver=None, **values):
+    return {"id": name, "parent": parent, "class": number, "vendor_id": 0x8086, "device_id": 1, "driver": driver,
+            "usb4": None, **values}
+
+
+def usb(number, parent, **values):
+    return {"id": number, "parent": parent, "root": False, "vendor_id": 1, "device_id": 2, "vendor": "Maker",
+            "name": "Stick", "drivers": ["usb-storage"], "usb4": None, **values}
+
+
+BUSES = {
+    "boot": "x",
+    "pci": [
+        pci("0000:00:00.0", 0x060000),
+        pci("0000:00:07.0", 0x060400, driver="pcieport", usb4="0000:00:0d.2"),
+        pci("0000:00:0d.2", 0x0c0340, driver="thunderbolt"),
+        pci("0000:00:14.0", 0x0c0330, driver="xhci_hcd"),
+        pci("0000:01:00.0", 0x060400, "0000:00:07.0", "pcieport"),
+        pci("0000:02:00.0", 0x010802, "0000:01:00.0"),
+    ],
+    "usb": [
+        usb("usb1", "0000:00:14.0", root=True, drivers=["hub"]),
+        usb("1-1", "usb1", name="Hub", drivers=["hub"], usb4="0000:00:0d.2"),
+        usb("1-1.2", "1-1", name=EVIL),
+        usb("1-2", "usb1", drivers=[]),
+    ],
+}
+
+
 def earlier(tunnel):
     names = "router", "in_adapter", "in_hop", "out_adapter", "out_hop"
     return {**tunnel, "paths": [{**p, "hops": [{n: h[n] for n in names} for h in p["hops"]]}
@@ -186,7 +215,7 @@ def earlier(tunnel):
 
 def host(tunnels):
     return {
-        "name": "alpha", "complete": True, "kernel": "7.4.0", "build": "#1", "time": 1, "errors": [], "tunnels": tunnels,
+        "name": "alpha", "complete": True, "kernel": "7.4.0", "build": "#1", "time": 1, "errors": [], "tunnels": tunnels, "buses": BUSES,
         "nodes": [
             node(0, "Desktop", ports=[port(1, route=1), port(3, route=3)],
                  adapters=[(1, "Lane 0"), (5, "DisplayPort IN"), (7, "Host Interface"), (9, "PCIe Down")]),
@@ -210,6 +239,7 @@ def create_page(tunnels):
                        "rules": None}]
     data["registers"] = [{"host": "alpha", "device": "0-0", "uuid": host([])["nodes"][0]["uuid"], "adapter": 5,
                           "space": "path", "retimer": None, "time": 1, "registers": []}]
+    data["names"] = {**names.find(data["hosts"]), "pci": {"8086:0001": ["Intel", "Thing"]}}
     return page.render(data).replace("<head>", ERRORS, 1)
 
 
@@ -289,12 +319,48 @@ class Page(unittest.TestCase):
         # Names of the devices are never part of the page.
         self.assertEqual(self.texts("#evil"), [])
 
+    def test_buses(self):
+        self.open()
+        self.click("#tab-buses")
+
+        def rows():
+            return [r.split("|") for r in self.browser.run("""
+                return [...document.querySelectorAll("#buses tbody tr")].map(tr => [tr.className,
+                  tr.cells[0].style.getPropertyValue("--depth"), ...[...tr.cells].map(c => c.textContent)].join("|"))""")]
+
+        def show(what, text=""):
+            self.browser.run("""
+                const [what, text] = [document.getElementById("buses-show"), document.getElementById("buses-text")];
+                what.value = arguments[0]; text.value = arguments[1]; what.dispatchEvent(new Event("change"));""", what, text)
+            return [(r[4], r[0]) for r in rows()]
+
+        found = {r[4]: r for r in rows()}
+        # Each of them is after the one that it is connected to.
+        self.assertEqual(list(found), ["0000:00:00.0", "0000:00:07.0", "0000:01:00.0", "0000:02:00.0", "0000:00:0d.2",
+                                       "0000:00:14.0", "usb1", "1-1", "1-1.2", "1-2"])
+        self.assertEqual(found["0000:02:00.0"], ["", "1", "NVMe controller · Intel Thing", " USB4", "0000:02:00.0",
+                                                 "8086:0001", "–"])
+        self.assertEqual(found["usb1"][2:], ["USB root hub", "", "usb1", "0001:0002", "hub"])
+        self.assertEqual(found["1-2"][2:], ["Maker Stick", "", "1-2", "0001:0002", "–"])
+        self.assertEqual(found["1-1.2"][2:4], [f"Maker {EVIL}", " USB4"])
+        self.assertEqual(show("usb4"), [("0000:00:07.0", ""), ("0000:01:00.0", ""), ("0000:02:00.0", ""),
+                                        ("usb1", "around"), ("1-1", ""), ("1-1.2", "")])
+        self.assertEqual(show("driverless"), [("0000:00:07.0", "around"), ("0000:01:00.0", "around"), ("0000:02:00.0", ""),
+                                              ("usb1", "around"), ("1-2", "")])
+        self.assertEqual(show("", "usb-storage"), [("usb1", "around"), ("1-1", "around"), ("1-1.2", "")])
+        self.assertEqual(show("", "nothing like this"), [])
+        self.assertEqual(self.texts("#buses"), ["No devices"])
+        show("", "nvme")
+        self.click("#buses tbody tr", 2)
+        self.assertEqual(self.texts("#buses .selected td.num")[1], "0000:02:00.0")
+        self.assertIn("controller 0000:00:0d.2", self.texts("#details dd"))
+
     def test_tabs(self):
         self.open()
         self.click("#map .hostbox")  # The log is of what is selected
         tabs = self.browser.run("return [...document.querySelectorAll('#tabs button')].filter(b => !b.hidden)"
                                 ".map(b => [b.id, b.getAttribute('aria-controls')])")
-        self.assertEqual([pane for _, pane in tabs], ["problems", "tunnels", "links", "counters", "registers", "log"])
+        self.assertEqual([pane for _, pane in tabs], ["problems", "tunnels", "links", "counters", "registers", "buses", "log"])
         for tab, pane in tabs:
             with self.subTest(tab=tab):
                 self.click(f"#{tab}")

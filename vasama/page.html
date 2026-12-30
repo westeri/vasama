@@ -125,6 +125,16 @@ dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; m
 dt { color: var(--ink-2); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .adapters { margin-top: 14px; font-size: 13px; }
+.buses h3 { margin: 14px 0 4px; font-size: 14px; }
+.buses h3:first-child { margin-top: 4px; }
+.buses thead th { position: static; }
+.buses td { padding-top: 3px; padding-bottom: 3px; }
+.buses td:first-child { padding-left: calc(var(--depth, 0) * 20px); }
+.buses td:not(:first-child) { white-space: nowrap; }
+.buses td:has(.branch) { padding-left: calc(var(--depth) * 20px + 20px); }
+.buses .branch { display: inline-block; width: 11px; height: 11px; margin: 0 7px 0 -18px; border: solid var(--ink-2); border-width: 0 0 1px 1px; vertical-align: 3px; }
+.buses .around td { opacity: .55; }
+.buses .minor { color: var(--ink-2); }
 .credits { display: grid; grid-template-columns: 1fr auto; gap: 3px 14px; margin-top: 14px; font-size: 13px; }
 .credits .minor { color: var(--ink-2); }
 .credits .bar { grid-column: 1 / -1; display: flex; gap: 2px; height: 6px; margin-bottom: 5px; border-radius: 3px; overflow: hidden; background: var(--line); }
@@ -443,8 +453,9 @@ tr:has(+ .paths) td { border-bottom: 0; }
           <button type="button" role="tab" id="tab-links" aria-controls="links">Links</button>
           <button type="button" role="tab" id="tab-counters" aria-controls="counters" hidden>Counters</button>
           <button type="button" role="tab" id="tab-registers" aria-controls="registers" hidden>Registers</button>
-          <button type="button" role="tab" id="tab-tests" aria-controls="tests" hidden>Tests</button>
           <button type="button" role="tab" id="tab-trace" aria-controls="trace" hidden>Trace</button>
+          <button type="button" role="tab" id="tab-tests" aria-controls="tests" hidden>Tests</button>
+          <button type="button" role="tab" id="tab-buses" aria-controls="buses" hidden>PCIe and USB</button>
           <button type="button" role="tab" id="tab-log" aria-controls="log" hidden>Kernel log</button>
           <button type="button" role="tab" id="tab-history" aria-controls="history" hidden>History</button>
         </div>
@@ -454,6 +465,11 @@ tr:has(+ .paths) td { border-bottom: 0; }
         <button type="button" id="log-latest" hidden>Go to the latest</button>
         <select id="log-level" aria-label="Level"><option value="">All levels</option><option value="4">Warnings</option><option value="3">Errors</option></select>
         <input id="log-text" type="search" placeholder="Filter" aria-label="Filter">
+      </div>
+      <div class="log-tools" id="buses-tools" hidden>
+        <select id="buses-host" aria-label="Host"></select>
+        <select id="buses-show" aria-label="Show"><option value="">All devices</option><option value="usb4">Through USB4</option><option value="driverless">Without a driver</option></select>
+        <input id="buses-text" type="search" placeholder="Filter" aria-label="Filter devices">
       </div>
       <form class="log-tools" id="history-tools" hidden>
         <select id="history-show" aria-label="Show"><option value="">Everything</option><option value="changes">Without operations</option><option value="problems">Boots and kernel problems</option><option value="notes">Notes</option></select>
@@ -488,14 +504,15 @@ tr:has(+ .paths) td { border-bottom: 0; }
       <div class="pane" id="links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" hidden></div>
       <div class="pane" id="counters" role="tabpanel" aria-labelledby="tab-counters" tabindex="0" hidden></div>
       <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
+      <div class="pane trace" id="trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden></div>
       <div class="pane tests-pane" id="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden>
         <div class="bar" id="tests-bar" hidden><button type="button" id="compare-kernels">Compare kernels</button></div>
         <div id="runs"></div>
         <div id="kernels" hidden></div>
       </div>
-      <div class="pane trace" id="trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden></div>
-      <div class="pane history" id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
+      <div class="pane buses" id="buses" role="tabpanel" aria-labelledby="tab-buses" tabindex="0" hidden></div>
       <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
+      <div class="pane history" id="history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
     </div>
   </div>
   <div id="side" role="separator" aria-orientation="vertical" aria-label="Width of the details" tabindex="0" title="Drag to resize, double click to reset"></div>
@@ -871,6 +888,7 @@ function openTab(name) {
   $("log-tools").hidden = name !== "log";
   $("history-tools").hidden = name !== "history" || !hasSaved;
   $("reg-tools").hidden = name !== "registers";
+  $("buses-tools").hidden = name !== "buses";
   if (name === "registers") showRegisters();
   $("trace-tools").hidden = name !== "trace";
   if (name === "trace") showTrace();
@@ -2894,6 +2912,115 @@ table("links", ["Link", "Host", "Speed", "Mode", "Enabled CL states"], edges.map
     })), "Nothing is connected");
     if (rows.length) add($("counters"), "p", { class: "summary" }, "Packets that were dropped because of a damaged header (HEC), or because they do not belong to any " +
       "path, and damaged credit packets (ECC). Some are normal when something is disconnected or a tunnel is removed. They should not grow when the link is only used.");
+  }
+}
+
+// PCI and USB devices of the hosts. The earlier agents do not send these.
+{
+  const known = hosts.filter(h => h.buses);
+  const names = lab.names || { pci: {}, classes: {} };
+  const id = d => `${hex(d.vendor_id, 4)}:${hex(d.device_id, 4)}`;
+  const isPci = d => "class" in d;
+  const className = d => names.classes[d.class] || `Device of class ${hex(d.class, 6)}`;
+  const usbName = d => d.root ? "USB root hub" : !d.name && !d.vendor ? id(d)
+    : (d.name || "").toLowerCase().startsWith((d.vendor || "").toLowerCase()) ? d.name : `${d.vendor} ${d.name || ""}`.trim();
+  const nameOf = d => isPci(d) ? className(d) : usbName(d);
+  const pciName = d => (names.pci[id(d)] || []).filter(Boolean).join(" ");
+  const drivers = d => isPci(d) ? d.driver || "" : d.drivers.join(", ");
+  // Bridges of the host, memory, IOMMU and so on do not have one.
+  const needsDriver = d => !drivers(d) && !(isPci(d) && d.class >> 8 !== 0x0604 && ([0x05, 0x06, 0x13].includes(d.class >> 16) || d.class >> 8 === 0x0806));
+  const routerOf = (h, controller) => {
+    const found = (h.power || []).find(p => p.controller && p.controller.id === controller);
+    return found ? `router ${found.id} (${controller})` : `controller ${controller}`;
+  };
+
+  const showDevice = (h, d, usb4) => {
+    select(d, nameOf(d), [
+      ["Host", h.name], [isPci(d) ? "Address" : "Device", d.id], ["Name", isPci(d) ? pciName(d) : d.root ? null : d.name],
+      ["Vendor", isPci(d) || d.root ? null : d.vendor], ["ID", id(d)], ["Class", isPci(d) ? hex(d.class, 6) : null],
+      ["Driver", drivers(d) || "none"],
+      ["Behind", d.parent], ["Through USB4", usb4 ? routerOf(h, usb4) : null],
+    ]);
+    registersOf(null);
+    logOf([h.name]);
+  };
+
+  function drawTree(box, h, devices, columns) {
+    const all = new Map([...h.buses.pci, ...h.buses.usb].map(d => [d.id, d]));
+    // Everything behind these goes through USB4 too.
+    const usb4 = d => { for (; d; d = all.get(d.parent)) if (d.usb4) return d.usb4; return null; };
+    const show = $("buses-show").value, words = $("buses-text").value.toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = d => {
+      if (show === "usb4" && !usb4(d) || show === "driverless" && !needsDriver(d)) return false;
+      const text = [d.id, id(d), nameOf(d), isPci(d) ? pciName(d) : "", drivers(d)].join(" ").toLowerCase();
+      return words.every(w => text.includes(w));
+    };
+    const found = new Set(devices.filter(matches)), shown = new Set(found), inTree = new Set(devices);
+    if (!found.size) return 0;
+    // What they are connected to is needed to see where they are.
+    for (const d of found) for (let p = all.get(d.parent); p && inTree.has(p); p = all.get(p.parent)) shown.add(p);
+    const t = add(box, "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
+    columns.forEach(c => add(head, "th", { scope: "col" }, c));
+    const draw = (d, depth) => {
+      if (shown.has(d)) {
+        const through = usb4(d), run = openable(`bus ${h.name} ${d.id}`, () => showDevice(h, d, through));
+        const tr = add(body, "tr", { tabindex: 0, class: found.has(d) ? "" : "around" });
+        const first = add(tr, "td", { style: `--depth: ${Math.max(depth - 1, 0)}` });
+        if (depth) add(first, "span", { class: "branch", "aria-hidden": "true" });
+        first.append(nameOf(d));
+        if (isPci(d) && pciName(d)) add(first, "span", { class: "minor" }, ` · ${pciName(d)}`);
+        const marker = add(tr, "td", { class: "num" });
+        if (through) {
+          sample(marker, KINDS.find(k => k.id === (isPci(d) ? "pcie" : "usb3")));
+          marker.append(" USB4");
+        }
+        for (const text of [d.id, id(d), drivers(d) || "–"]) add(tr, "td", { class: "num" }, text);
+        parts.set(d, [tr]);
+        tr.addEventListener("click", run);
+        tr.addEventListener("keydown", ev => { if (ev.key === "Enter") run(); });
+      }
+      for (const c of devices) if (c.parent === d.id) draw(c, depth + 1);
+    };
+    for (const d of devices) if (!inTree.has(all.get(d.parent))) draw(d, 0);
+    return found.size;
+  }
+
+  function drawBuses() {
+    const box = $("buses"), only = $("buses-host").value;
+    box.replaceChildren();
+    let count = 0;
+    for (const h of known.filter(h => !only || h.name === only)) {
+      for (const [name, devices, columns] of [["PCIe", h.buses.pci, ["Device", "Tunnel", "Address", "ID", "Driver"]],
+                                              ["USB", h.buses.usb, ["Device", "Tunnel", "Number", "ID", "Drivers"]]]) {
+        const heading = add(box, "h3", {}, `${name} of ${h.name}`);
+        const drawn = drawTree(box, h, devices, columns);
+        if (!drawn) heading.remove();
+        count += drawn;
+      }
+    }
+    if (!count) add(box, "span", { class: "summary" }, "No devices");
+    try { sessionStorage.setItem("buses", JSON.stringify([only, $("buses-show").value, $("buses-text").value])); } catch { }
+  }
+
+  if (known.length) {
+    $("tab-buses").hidden = false;
+    for (const [value, text] of [["", "All hosts"], ...known.map(h => [h.name, h.name])]) add($("buses-host"), "option", { value }, text);
+    $("buses-host").hidden = known.length < 2;
+    try {
+      const [host, show, text] = JSON.parse(sessionStorage.getItem("buses"));
+      if (known.some(h => h.name === host)) $("buses-host").value = host;
+      $("buses-show").value = show;
+      $("buses-text").value = text;
+    } catch { }
+    for (const [name, event] of [["host", "change"], ["show", "change"], ["text", "input"]]) $(`buses-${name}`).addEventListener(event, drawBuses);
+    drawBuses();
+    // Where it was before the page was loaded again.
+    if (live) {
+      addEventListener("pagehide", () => { try { sessionStorage.setItem("buses-top", $("buses").scrollTop); } catch { } });
+      let top = 0;
+      try { top = +sessionStorage.getItem("buses-top"); } catch { }
+      if (top) setTimeout(() => { $("buses").scrollTop = top; });
+    }
   }
 }
 

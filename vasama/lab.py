@@ -55,10 +55,23 @@ TUNNEL = {
     "kind": str, "src": str, "dst": str, "route": [str], "details": None,
     "paths": [{"name": str, "hops": [HOP]}],
 }
+# PCI and USB devices. Parent of the first USB hub is the controller. USB4 is the host controller that
+# the device needs because it is behind a tunnel.
+PCI_DEVICE = {
+    "id": str, "parent": OPTIONAL_STR, "class": int, "vendor_id": int, "device_id": int,
+    "driver": OPTIONAL_STR, "usb4": OPTIONAL_STR,
+}
+USB_DEVICE = {
+    "id": str, "parent": str, "root": bool, "vendor_id": int, "device_id": int, "vendor": OPTIONAL_STR,
+    "name": OPTIONAL_STR, "drivers": [str], "usb4": OPTIONAL_STR,
+}
+# The numbers are different after each boot.
+BUSES = {"boot": OPTIONAL_STR, "pci": [PCI_DEVICE], "usb": [USB_DEVICE]}
 # Kernel is the release, it can be the same after the kernel is built again but the build is not.
 HOST = {
     "name": str, "complete": bool, "kernel": OPTIONAL_STR, "build": OPTIONAL_STR, "time": None,
     "errors": [str], "nodes": [NODE], "tunnels": [TUNNEL],
+    "buses": (BUSES, type(None)),
 }
 
 
@@ -80,7 +93,7 @@ def matches(data, schema):
 
 
 # What the agent consists of. The rest is only for the collector.
-AGENT = ("agent", "changes", "kernellog", "lab", "power", "reboot", "registers", "states",
+AGENT = ("agent", "buses", "changes", "kernellog", "lab", "power", "reboot", "registers", "states",
          "streams", "suspend", "topology", "traces")
 
 
@@ -108,6 +121,7 @@ def add_missing(host):
     """Makes data from an earlier agent look like the current one. This does not check anything."""
     if isinstance(host, dict):
         host.setdefault("build", None)
+        host.setdefault("buses", None)
     nodes = host.get("nodes") if isinstance(host, dict) else None
     for n in nodes if isinstance(nodes, list) else []:
         if isinstance(n, dict):
@@ -156,6 +170,25 @@ def check_host(host):
         parent = next((p for p in host["nodes"] if p["id"] == n["parent"]), None)
         if parent and parent["route"] >= n["route"]:
             raise ValueError("invalid parent")
+    if host["buses"]:
+        check_buses(host["buses"])
+
+
+def check_buses(buses):
+    """Raises ValueError if the devices are not a tree."""
+    devices = buses["pci"] + buses["usb"]
+    parents = {d["id"]: d["parent"] for d in devices}
+    if len(parents) != len(devices):
+        raise ValueError("the same device is there more than once")
+    good = set()
+    for name in parents:
+        seen = []
+        while name in parents and name not in good:
+            if name in seen:
+                raise ValueError("invalid parent")
+            seen.append(name)
+            name = parents[name]
+        good.update(seen)
 
 
 def connections(hosts):

@@ -34,7 +34,8 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, kernellog, lab, power, reboot, registers, states, streams, suspend, topology, traces
+from . import (buses, changes, kernellog, lab, power, reboot, registers, states, streams, suspend,
+               topology, traces)
 
 BUS = pathlib.Path("/sys/bus/thunderbolt")  # Not there if the driver is not loaded
 
@@ -54,6 +55,9 @@ STATE = b"+"  # Lines that have the full state start with this
 POWER = b"~"  # Same for the runtime PM status
 POWER_INTERVAL = 5
 POWER_REFRESH = 30  # The times change even if nothing else does
+
+BUSES_INTERVAL = 5
+BUSES_SETTLE = 1  # Finding everything that is behind a hub takes a while
 
 MAX_LOG = 50000
 LOG_BATCH = 500
@@ -204,6 +208,8 @@ class Reader:
         self.discarded = 0
         self.power = None
         self.power_read = self.power_sent = -math.inf
+        self.buses = self.new_buses = None
+        self.buses_read_at = 0
         # These are for the full read.
         self.pipe = None
         self.contents = b""
@@ -212,6 +218,7 @@ class Reader:
     def send(self, host, state=None):
         """State is everything that was read at the same time."""
         host = {k: v for k, v in host.items() if k != "tracing"}
+        host["buses"] = self.buses
         if self.tracing:
             host["tracing"] = True
         # Time is different each time.
@@ -227,6 +234,7 @@ class Reader:
         return {
             "name": self.name, "complete": True, "kernel": platform.release(), "build": platform.version(),
             "time": time.time(), "errors": [], "nodes": [], "tunnels": [],
+            "buses": None,
         }
 
     def send_power(self):
@@ -241,6 +249,22 @@ class Reader:
         self.power, self.power_sent = found, now
         self.output.write(POWER + json.dumps(found).encode() + b"\n")
         self.output.flush()
+
+    def update_buses(self):
+        """Sends the PCI and USB devices if they changed, after they are the same twice."""
+        now = time.monotonic()
+        if now < self.buses_read_at:
+            return
+        found = buses.read()
+        if found == self.buses:
+            self.new_buses = None
+        elif found != self.new_buses:
+            self.new_buses = found
+        else:
+            self.buses, self.new_buses = found, None
+            if self.host:
+                self.send(self.host)
+        self.buses_read_at = now + (BUSES_SETTLE if self.new_buses else BUSES_INTERVAL)
 
     def send_quick(self, events=()):
         """Sends what can be found out without waking up the hardware."""
@@ -318,6 +342,7 @@ class Reader:
         if self.asked:
             self.asked = False
             self.host = None
+            self.buses = buses.read()
         self.send(host, state)
 
     def handle(self, events):
@@ -428,6 +453,7 @@ class Reader:
         traces.prepare()
         # This must be before the first read so that nothing is missed.
         monitor = tbtools.Monitor()
+        self.buses = buses.read()
         self.send_quick()
 
         while os.waitpid(network, os.WNOHANG)[0] == 0:
@@ -439,6 +465,11 @@ class Reader:
                 # This can be started by others too.
                 self.update_tracing()
             self.send_power()
+            # Many of the devices come and go when the system is suspended.
+            if not self.suspending:
+                self.update_buses()
+                if self.new_buses:
+                    timeout = BUSES_SETTLE
             # Reading the topology would fill the trace.
             if self.changed and self.pipe is None and not self.tracing and not self.suspending:
                 left = max(self.read_at, self.settled_at) - time.monotonic()

@@ -373,6 +373,7 @@ def host(name, state):
         "errors": errors,
         "nodes": nodes,
         "tunnels": tunnels,
+        "buses": None,  # Not in the state
     }
 
 

@@ -12,6 +12,7 @@ devices, or to each other.
 
 - Topology of all the hosts with links, retimers, tunnels, adapters and credits,
   updated when something is connected or changed
+- PCIe and USB devices of the hosts, which of them are behind a USB4 tunnel, and which do not have a driver
 - History of everything that has changed. Any earlier moment can be opened again with
   its topology, registers and kernel log, and compared to another one
 - Registers of the routers, adapters and sideband with names from the USB4 spec

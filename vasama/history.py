@@ -3,7 +3,7 @@
 
 import collections
 
-from . import lab
+from . import lab, names
 
 
 def is_same(old, new):
@@ -18,7 +18,7 @@ def is_same(old, new):
              "lanes": [(p["adapter"], p["lanes"], p["target_speed"], p["credits"], p["cl_states"]) for p in n["ports"]]}
             for n in host["nodes"]
         ]
-        return nodes, sorted((t["kind"], t["src"], t["dst"]) for t in host["tunnels"])
+        return host["buses"], nodes, sorted((t["kind"], t["src"], t["dst"]) for t in host["tunnels"])
 
     return contents(old) == contents(new)
 
@@ -92,6 +92,33 @@ def device_changes(old, new):
             if a["plugged"] is not None and a["plugged"] != bool(plugged.get(a["adapter"])):
                 yield ("changed", title(n),
                        f"monitor {'connected to' if a['plugged'] else 'removed from'} adapter {a['adapter']}")
+
+
+def bus_changes(old, new):
+    """The ones behind another device that came or went at the same time are only counted."""
+    old, new = old["buses"], new["buses"]
+    # The devices can have other numbers after the host has been booted.
+    if not old or not new or old["boot"] != new["boot"]:
+        return
+
+    def devices(buses):
+        return {(d["id"], d["vendor_id"], d["device_id"]): d for d in buses["pci"] + buses["usb"]}
+
+    old, new = devices(old), devices(new)
+    for action, found, others in (("removed", old, new), ("added", new, old)):
+        found = {d["id"]: d for key, d in found.items() if key not in others}
+        behind = collections.Counter()
+        for d in found.values():
+            top = d
+            while top["parent"] in found:
+                top = found[top["parent"]]
+            behind[top["id"]] += 1
+        for name, count in behind.items():
+            d = found[name]
+            is_pci = "class" in d
+            title = names.class_name(d["class"]) if is_pci else names.usb_name(d)
+            more = f"{count - 1} more behind it" if count > 1 else ""
+            yield action, f"{title} ({name})", ", ".join(filter(None, ("PCIe" if is_pci else "USB", more)))
 
 
 def tunnel_changes(old, new):

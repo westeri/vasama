@@ -357,7 +357,7 @@ class States(test_network.Network):
                 reader.continue_full()
         # Nothing is sent if it is still the same.
         self.assertEqual(output.getvalue().split(b"\n"),
-                         [json.dumps({**host(), "build": platform.version()}).encode(), agent.STATE + CONTENTS.encode(), b""])
+                         [json.dumps({**host(), "build": platform.version(), "buses": None}).encode(), agent.STATE + CONTENTS.encode(), b""])
 
     def test_send_loop(self):
         """The one that reads the hardware must not wait even if the network does."""
