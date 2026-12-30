@@ -247,6 +247,21 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .log-tools input, .log-tools select { font: inherit; font-size: 13px; line-height: 18px; color: var(--ink); background: var(--page);
                                       border: 1px solid var(--link); border-radius: 6px; padding: 4px 8px; }
 .tabs [hidden], .log-tools[hidden], .log-tools [hidden], .pane[hidden] { display: none; }
+#tunnels { padding-right: 16px; }
+.paths td { padding: 0 0 10px; }
+tr:has(+ .paths) td { border-bottom: 0; }
+.paths > td > div { overflow-x: auto; }
+.paths svg { display: block; }
+.paths .way { fill: none; stroke-width: 2; }
+.paths .end { stroke: none; }
+.paths .adapter { cursor: pointer; outline: none; }
+.paths .adapter rect { fill: var(--hover); stroke: var(--link); }
+.paths .adapter:is(:hover, :focus-visible) rect { stroke: var(--focus); stroke-width: 2; }
+.paths .peer { stroke-dasharray: 4 3; }
+.paths text.label { stroke: none; font-variant-numeric: tabular-nums; }
+.paths text.wrong { fill: var(--bad); font-weight: 600; }
+.tunnel-tools { display: flex; justify-content: flex-end; padding: 4px 0; }
+.tunnel-tools label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: var(--ink-2); }
 .pane { height: 440px; overflow: auto; position: relative; padding-bottom: 12px; }
 .pane thead th { position: sticky; top: 0; background: var(--surface); }
 .log { overflow-anchor: none; font: 12px/1.5 ui-monospace, monospace; color: var(--text); }
@@ -2589,13 +2604,19 @@ function table(where, columns, rows, empty) {
   const head = add(add(t, "thead"), "tr");
   columns.forEach(c => add(head, "th", { scope: "col" }, c));
   const body = add(t, "tbody");
-  for (const { what, cells, run, kind } of rows) {
+  for (const { what, cells, run, kind, more } of rows) {
     const tr = add(body, "tr", { ...(run && { tabindex: 0 }), class: kind ? `kind-${kind.id}` : "" });
     cells.forEach((c, i) => {
       const td = add(tr, "td", { class: i ? "num" : "" });
       if (!i && kind) { sample(td, kind); td.append(" "); }
       td.append(c);
     });
+    if (more) {
+      const below = add(body, "tr", { class: "paths" });
+      more(add(add(below, "td", { colspan: columns.length }), "div"));
+      if (run) below.addEventListener("click", run);
+      mark(what, below);
+    }
     if (!run) continue;
     mark(what, tr);
     tr.addEventListener("click", run);
@@ -2607,11 +2628,133 @@ function sample(where, kind) {
   add(s, "path", { d: "M0 4H26", stroke: color(kind), "stroke-width": 3, "stroke-dasharray": kind.dash });
 }
 
+// The routers from left to right and how each path goes through them. HopIDs are between the routers
+// as both ends of the link use the same one.
+function drawPaths(where, t, size) {
+  const NAMES = 52, END = 76, TOP = 40, ROW = 22, SIDE = 24, TEXT = 60;
+  const isInside = (t, id) => t.paths.some(p => p.hops.some(h => h.router === id));
+  // All of them have the same size so that the routers are below each other.
+  const sizes = tunnels.filter(t => t.paths.length).map(t => {
+    const count = t.route.length, ends = [t.route[0], t.route.at(-1)].filter(id => isInside(t, id)).length;
+    const room = size - NAMES - ends * END - 4;
+    const link = Math.max(TEXT + 14, Math.min(130, Math.floor(92 * room / (count * 140 + (count - 1) * 92))));
+    return [link, Math.max(88, Math.min(196, Math.floor((room - (count - 1) * link) / count)))];
+  });
+  const LINK = Math.min(...sizes.map(([link]) => link)), BOX = Math.min(...sizes.map(([, box]) => box));
+  const [first, firstAdapter] = t.src.split(":");
+  const nodes = t.route.map(id => t.host.nodes.find(n => n.id === id));
+  // Other hosts are in the route but the path is known only up to the link that goes there.
+  const inside = t.route.map(id => isInside(t, id));
+  const left = i => NAMES + (inside[0] ? END : 0) + i * (BOX + LINK);
+  const height = TOP + t.paths.length * ROW + 4, right = left(nodes.length - 1) + BOX;
+  const width = right + (inside.at(-1) ? END : 2);
+  const s = add(where, "svg", { width, height: height + 2, viewBox: `0 0 ${width} ${height + 2}`, role: "group", "aria-label": `Paths of the ${t.kind} tunnel` });
+
+  const ways = t.paths.map(p => {
+    const start = p.hops[0], down = start && start.router === first && start.in_adapter === +firstAdapter;
+    const at = t.route.map(id => {
+      const h = p.hops.find(h => h.router === id);
+      if (!h) return null;
+      const ends = [{ adapter: h.in_adapter, hop: h.in_hop }, { adapter: h.out_adapter, hop: h.out_hop }];
+      return down ? ends : ends.reverse();
+    });
+    return { name: p.name, down, at };
+  });
+  ways.forEach(({ name, down, at }, row) => {
+    const y = TOP + row * ROW + ROW / 2 - 2;
+    const known = at.flatMap((a, i) => a ? [i] : []);
+    if (!known.length) return;
+    // Goes to the other host too if there is one next to it.
+    const from = known[0] - (known[0] > 0 && !inside[known[0] - 1]), to = known.at(-1) + (known.at(-1) + 1 < nodes.length && !inside[known.at(-1) + 1]);
+    const x1 = inside[from] ? left(from) - 14 : left(from) + BOX, x2 = inside[to] ? left(to) + BOX + 14 : left(to);
+    // The type is above.
+    add(s, "text", { x: 0, y: y + 4 }, name.startsWith(`${t.kind} `) ? name.slice(t.kind.length + 1) : name.replace(/^PCIe /, ""));
+    // There is a gap for the HopID on each link.
+    const gaps = nodes.slice(1).map((_, i) => left(i + 1) - LINK / 2).filter(x => x > x1 && x < x2);
+    add(s, "path", { class: "way", d: `M${x1} ${y}${gaps.map(x => `H${x - TEXT / 2}M${x + TEXT / 2} ${y}`).join("")}H${x2}`, stroke: color(t.kind_) });
+    const tip = down ? x2 : x1, back = down ? -8 : 8;
+    add(s, "path", { class: "end", d: `M${tip} ${y}l${back} -5v10z`, fill: color(t.kind_) });
+  });
+
+  nodes.forEach((n, i) => {
+    const x = left(i), g = add(s, "g");
+    add(g, "rect", { class: inside[i] ? "box" : "box peer", x, y: 1, width: BOX, height, rx: 6, ...(inside[i] && { "fill-opacity": .8 }) });
+    add(g, "text", { class: "name", x: x + 8, y: 17 }, clip(n ? title(n) : t.route[i], Math.floor((BOX - 14) / 7.8)));
+    if (n) add(g, "title", {}, title(n));
+    add(g, "text", { class: "minor", x: x + 8, y: 32 }, t.route[i]);
+    if (!inside[i]) return;
+    for (const side of [0, 1]) {
+      // It is the same adapter for all the paths, unless something is wrong.
+      for (let row = 0, next; row < ways.length; row = next) {
+        const a = ways[row].at[i] && ways[row].at[i][side].adapter;
+        for (next = row + 1; next < ways.length && a === (ways[next].at[i] && ways[next].at[i][side].adapter);) next++;
+        if (a === null) continue;
+        const kind = n && n.adapters.find(b => b.adapter === a)?.kind;
+        const what = `Adapter ${a} of ${t.route[i]}`;
+        const ax = side ? x + BOX - SIDE : x, ay = TOP + row * ROW, ah = (next - row) * ROW - 4;
+        const button = add(s, "g", { class: "adapter" });
+        interactive(button, what, () => [what, kind, hasRegisters && "Click to see the path registers"].filter(Boolean), () => {
+          t.open();
+          registersOf(t.host, n, a);
+          if (!regPlace) return;
+          regPlace.space = "path";
+          openTab("registers");
+        });
+        // The row selects the tunnel.
+        for (const type of ["click", "keydown"]) button.addEventListener(type, ev => ev.stopPropagation());
+        add(button, "rect", { x: ax, y: ay, width: SIDE, height: ah, rx: 3 });
+        add(button, "text", { x: ax + SIDE / 2, y: ay + ah / 2 + 4, "text-anchor": "middle" }, a);
+      }
+    }
+  });
+
+  ways.forEach(({ at }, row) => {
+    const y = TOP + row * ROW + ROW / 2 + 2;
+    const label = (x, text, anchor = "middle", wrong = false) =>
+      add(s, "text", { class: wrong ? "label wrong" : "label", x, y, "text-anchor": anchor }, text);
+    for (let i = 0; i <= nodes.length; i++) {
+      const a = at[i - 1]?.[1].hop, b = at[i]?.[0].hop;
+      if (a === undefined && b === undefined) continue;
+      if (i === 0) label(left(0) - 20, `HopID ${b}`, "end");
+      else if (i === nodes.length) label(right + 20, `HopID ${a}`, "start");
+      else if (a !== undefined && b !== undefined && a !== b) label(left(i) - LINK / 2, `${a} ≠ ${b}`, "middle", true);
+      else label(left(i) - LINK / 2, `HopID ${a ?? b}`);
+    }
+  });
+}
+const drawings = new Map();
+let drawnSize = 0;
+new ResizeObserver(() => {
+  const size = $("tunnels").clientWidth - 16;  // Without the padding
+  if (size <= 0 || size === drawnSize) return;  // Not there if some other tab is open
+  drawnSize = size;
+  for (const [t, where] of drawings) {
+    where.replaceChildren();
+    drawPaths(where, t, size);
+  }
+}).observe($("tunnels"));
+// The paths are there until this is unchecked.
+if (tunnels.some(t => t.paths.length)) {
+  const show = add(add(add($("tunnels"), "div", { class: "tunnel-tools" }), "label"), "input", { type: "checkbox", id: "show-paths" });
+  show.parentNode.append("Show paths");
+  try { show.checked = localStorage.getItem("paths") !== "0"; } catch { show.checked = true; }
+  const update = () => $("tunnels").querySelectorAll(".paths").forEach(e => { e.hidden = !show.checked; });
+  show.addEventListener("change", () => {
+    try { localStorage.setItem("paths", show.checked ? "1" : "0"); } catch { }
+    update();
+  });
+  queueMicrotask(update);  // The table is not there yet
+}
+
 table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
   const d = t.details && typeof t.details === "object" ? t.details : {};
   const mbps = d.allocated !== undefined ? `${d.allocated} Mb/s`
     : d.allocated_up !== undefined ? `↑ ${d.allocated_up} ↓ ${d.allocated_down} Mb/s` : "–";
-  return { what: t, kind: t.kind_, cells: [t.kind, t.host.name, t.src, t.dst, mbps], run: openable(`tunnel ${t.host.name} ${t.kind} ${t.src} ${t.dst}`, () => selectTunnel(t)) };
+  // There can be many between two hosts with the same ends.
+  const hop = t.kind_.id === "dma" && t.paths.length ? ` ${t.paths[0].hops[0].in_hop}` : "";
+  t.open = openable(`tunnel ${t.host.name} ${t.kind} ${t.src} ${t.dst}${hop}`, () => selectTunnel(t));
+  return { what: t, kind: t.kind_, cells: [t.kind, t.host.name, t.src, t.dst, mbps], run: t.open,
+           more: t.paths.length ? where => { drawings.set(t, where); drawPaths(where, t, 1000); } : null };
 }), starting ? "Waiting for the hosts" : "No tunnels");
 table("links", ["Link", "Host", "Speed", "Mode", "Enabled CL states"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link), statesCell(enabledStates(e))], run: e.open,
