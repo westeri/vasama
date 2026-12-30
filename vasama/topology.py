@@ -256,6 +256,26 @@ def retimer(device):
     }
 
 
+def buffers(hop):
+    """Returns how the packets of the path are handled when they come to the router."""
+    unknown = {"credits": None, "flow_control": None, "priority": None, "weight": None}
+    fields = {}
+    try:
+        for register in hop.in_adapter.path_registers:
+            if register.name and register.offset // 2 == hop.in_hop:
+                fields.update(register.fields())
+    except OSError:
+        return unknown
+    if "Path Credits Allocated" not in fields or "Weight" not in fields:
+        return unknown
+    found = {**unknown, "priority": fields["Priority"], "weight": fields["Weight"]}
+    if hop.in_adapter.is_lane0 or hop.in_adapter.is_lane1:
+        found["credits"] = fields["Path Credits Allocated"]
+        found["flow_control"] = ("shared" if fields["Ingress Shared Buffering Enable Flag"]
+                                 else "dedicated" if fields["Ingress Flow Control Flag"] else "none")
+    return found
+
+
 def tunnel(tun, nodes):
     # All the paths go through the same routers.
     hops = tun.paths[0].hops if tun.paths else []
@@ -288,6 +308,7 @@ def tunnel(tun, nodes):
                         "in_hop": hop.in_hop,
                         "out_adapter": hop.out_adapter.number,
                         "out_hop": hop.out_hop,
+                        **buffers(hop),
                     }
                     for hop in path.hops
                 ],

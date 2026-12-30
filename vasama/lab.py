@@ -42,7 +42,12 @@ NODE = {
     "parent_adapter": OPTIONAL_INT, "retimers": [RETIMER], "firmware_cm": (bool, type(None)),
     "tmu": OPTIONAL_STR,
 }
-HOP = {"router": str, "in_adapter": int, "in_hop": int, "out_adapter": int, "out_hop": int}
+# Flow control is of the buffers where the packets come in: none, dedicated or shared. It and the
+# credits are only known for the lane adapters.
+HOP = {
+    "router": str, "in_adapter": int, "in_hop": int, "out_adapter": int, "out_hop": int,
+    "credits": OPTIONAL_INT, "flow_control": OPTIONAL_STR, "priority": OPTIONAL_INT, "weight": OPTIONAL_INT,
+}
 TUNNEL = {
     "kind": str, "src": str, "dst": str, "route": [str], "details": None,
     "paths": [{"name": str, "hops": [HOP]}],
@@ -107,6 +112,21 @@ def add_missing(host):
             for data in found if isinstance(found, list) else []:
                 if isinstance(data, dict):
                     data.update({k: v for k, v in values.items() if k not in data})
+    tunnels = host.get("tunnels") if isinstance(host, dict) else None
+    for hop in find_hops(tunnels):
+        for name in "credits", "flow_control", "priority", "weight":
+            hop.setdefault(name, None)
+
+
+def find_hops(tunnels):
+    """Yields all the hops. The data can be anything."""
+    def items(data, key):
+        found = data.get(key) if isinstance(data, dict) else None
+        return found if isinstance(found, list) else []
+
+    for tunnel in tunnels if isinstance(tunnels, list) else []:
+        for path in items(tunnel, "paths"):
+            yield from (h for h in items(path, "hops") if isinstance(h, dict))
 
 
 def used_credits(credits):

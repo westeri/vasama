@@ -137,9 +137,15 @@ def node(route, name, parent=None, parent_adapter=None, ports=(), adapters=(), k
     }
 
 
-def path(name, *hops):
+def path(name, *hops, control="dedicated"):
+    """In the lane adapters the number of credits is the same as the HopID."""
+    def buffers(adapter, hop):
+        is_lane = adapter in (1, 3, 7) and hop > 8
+        return {"credits": hop if is_lane else None, "flow_control": control if is_lane else None,
+                "priority": 5, "weight": 1}
+
     keys = "router", "in_adapter", "in_hop", "out_adapter", "out_hop"
-    return {"name": name, "hops": [dict(zip(keys, h)) for h in hops]}
+    return {"name": name, "hops": [{**dict(zip(keys, h)), **buffers(*h[1:3])} for h in hops]}
 
 
 def tunnel(kind, src, dst, route, *paths, details=None):
@@ -148,14 +154,14 @@ def tunnel(kind, src, dst, route, *paths, details=None):
 
 DISPLAY = tunnel(
     "DisplayPort", "0-0:5", "0-1:11", ["0-0", "0-1"],
-    path("Video", ("0-0", 5, 9, 1, 9), ("0-1", 1, 9, 11, 9)),
+    path("Video", ("0-0", 5, 9, 1, 9), ("0-1", 1, 9, 11, 9), control="none"),
     path("AUX TX", ("0-0", 5, 8, 1, 10), ("0-1", 1, 10, 11, 8)),
     path("AUX RX", ("0-1", 11, 8, 1, 12), ("0-0", 1, 12, 5, 8)),
     details={"link_rate": 8100, "lanes": 4})
 # Through all the routers to the other host.
 STREAM = tunnel(
     "DMA", "0-0:7", "0-701:7", ["0-0", "0-1", "0-701", "0-70701"],
-    path("DMA TX", ("0-0", 7, 1, 1, 13), ("0-1", 1, 13, 7, 14), ("0-701", 1, 14, 7, 15)),
+    path("DMA TX", ("0-0", 7, 1, 1, 13), ("0-1", 1, 13, 7, 14), ("0-701", 1, 14, 7, 15), control="shared"),
     path("DMA RX", ("0-701", 7, 16, 1, 17), ("0-1", 7, 17, 1, 18), ("0-0", 1, 18, 7, 2)))
 # Between two other hosts, and only in one direction.
 FORWARDED = tunnel("DMA", "0-0:3", "0-0:1", ["0-3", "0-0", "0-1"], path("DMA TX", ("0-0", 3, 19, 1, 20)))
@@ -167,6 +173,12 @@ BROKEN = tunnel(
 NEW = tunnel("USB3 Gen X", "0-0:12", "0-1:20", ["0-0", "0-1"])
 TUNNELS = [DISPLAY, STREAM, FORWARDED, BROKEN, NEW]
 EVIL = "</script><b id=evil>&amp;\"'"
+
+
+def earlier(tunnel):
+    names = "router", "in_adapter", "in_hop", "out_adapter", "out_hop"
+    return {**tunnel, "paths": [{**p, "hops": [{n: h[n] for n in names} for h in p["hops"]]}
+                                for p in tunnel["paths"]]}
 
 
 def host(tunnels):
@@ -204,7 +216,8 @@ class Page(unittest.TestCase):
     def setUpClass(cls):
         lab.check_host(host(TUNNELS))  # This is what the agents send
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        cls.server.pages = {"/": create_page(TUNNELS), "/empty": create_page([])}
+        cls.server.pages = {"/": create_page(TUNNELS), "/empty": create_page([]),
+                            "/earlier": create_page([earlier(t) for t in TUNNELS])}
         cls.addClassCleanup(cls.server.server_close)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.addClassCleanup(cls.server.shutdown)
@@ -239,7 +252,7 @@ class Page(unittest.TestCase):
                 const y = t.getAttribute("y");
                 rows.set(y, [...(rows.get(y) || []), t.textContent.replace("HopID ", "")]);
               }
-              return {routers: texts(s, "text.minor"), adapters: texts(s, ".adapter text"),
+              return {routers: texts(s, "g:not(.adapter) > text.minor"), adapters: texts(s, ".adapter text"),
                       hops: [...rows.values()], wrong: texts(s, "text.wrong"),
                       ends: s.querySelectorAll(".end").length, peers: s.querySelectorAll(".peer").length};
             });""")
@@ -285,6 +298,29 @@ class Page(unittest.TestCase):
             "ends": 1, "peers": 2})
         self.assertEqual((broken["hops"], broken["wrong"]),
                          ([["8", "21 ≠ 22", "8"], ["8", "23", "8"]], ["21 ≠ 22"]))
+
+    def credits(self):
+        return self.browser.run("""
+            return [...document.querySelectorAll("#tunnels .paths svg")].slice(0, 2).map(s =>
+              [...s.querySelectorAll(":scope > text.minor")].map(t => t.textContent));""")
+
+    def test_credits(self):
+        self.open(width=1920)
+        self.assertEqual(self.credits(), [
+            ["no flow control", "10 credits", "12 credits"],
+            ["13 shared", "14 shared", "18 credits", "17 credits", "16 credits"]])
+        self.open(width=1280)
+        self.assertEqual(self.credits(), [["no FC", "10", "12"], ["13", "14", "18", "17", "16"]])
+        self.browser.run("document.querySelectorAll('#tunnels .paths')[1].querySelectorAll('.adapter')[2].focus()")
+        self.assertEqual(self.texts("#tip > *"), [
+            "Adapter 1 of 0-1", "TX in: HopID 13, 13 credits, shared flow control, priority 5, weight 1",
+            "RX out: HopID 18", "Click to see the path registers"])
+
+    def test_earlier_agent(self):
+        """It does not tell about the credits."""
+        self.open("/earlier")
+        self.assertEqual(self.credits(), [[], []])
+        self.assertEqual(self.drawings()[0]["hops"][0], ["9", "9", "9"])
 
     def test_hide_paths(self):
         self.open()

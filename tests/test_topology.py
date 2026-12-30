@@ -276,6 +276,44 @@ class Topology(unittest.TestCase):
         found = topology.credits(adapter(types.SimpleNamespace(pools=[], shared=None)))
         self.assertEqual(found["shared"], 0)
 
+    def test_buffers(self):
+        def found(credits, flags, kind="lane0", hop=9):
+            first = {"Path Credits Allocated": credits, "Valid": 1}
+            second = {"Weight": 1, "Priority": 5, "Ingress Flow Control Flag": flags & 1,
+                      "Ingress Shared Buffering Enable Flag": flags >> 1}
+            registers = [types.SimpleNamespace(name=name, offset=offset, fields=lambda fields=fields: fields)
+                         for name, offset, fields in (
+                             ("PATH_CS_0", 16, {"Path Credits Allocated": 99}), (None, 17, {}),
+                             ("PATH_CS_0", 18, first), ("PATH_CS_1", 19, second))]
+            adapter = types.SimpleNamespace(path_registers=registers, is_lane0=kind == "lane0",
+                                            is_lane1=kind == "lane1")
+            values = topology.buffers(types.SimpleNamespace(in_adapter=adapter, in_hop=hop))
+            return tuple(values[n] for n in ("credits", "flow_control", "priority", "weight"))
+
+        self.assertEqual(found(20, 1), (20, "dedicated", 5, 1))
+        self.assertEqual(found(14, 3), (14, "shared", 5, 1))
+        self.assertEqual(found(0, 0, "lane1"), (0, "none", 5, 1))
+        self.assertEqual(found(2, 1, "protocol"), (None, None, 5, 1))
+        # One of the registers is not known, or there is nothing.
+        self.assertEqual(found(20, 1, hop=8), (None,) * 4)
+        self.assertEqual(found(20, 1, hop=30), (None,) * 4)
+
+    def test_earlier_agent(self):
+        """It does not tell about the credits of the paths."""
+        def data(**values):
+            hop = {"router": "0-0", "in_adapter": 7, "in_hop": 1, "out_adapter": 1, "out_hop": 9, **values}
+            return {"name": "", "complete": True, "kernel": None, "time": 1, "errors": [], "nodes": [], "tunnels": [{
+                "kind": "DMA", "src": "0-0:7", "dst": "0-0:1", "route": ["0-0"], "details": None,
+                "paths": [{"name": "DMA TX", "hops": [hop]}]}]}
+
+        known = {"credits": 14, "flow_control": "shared", "priority": 5, "weight": 1}
+        for found, expected in (data(), dict.fromkeys(known)), (data(**known), known):
+            lab.add_missing(found)
+            self.assertTrue(lab.matches(found, lab.HOST))
+            self.assertEqual({k: found["tunnels"][0]["paths"][0]["hops"][0][k] for k in known}, expected)
+        for wrong in (None, [], {"tunnels": 1}, {"tunnels": [1, {}, {"paths": 1}, {"paths": [1, {"hops": [1]}]}]}):
+            lab.add_missing(wrong)
+
     def test_compressed(self):
         contents = state(device("0-0", "device", 0)).to_json().encode()
         with tempfile.TemporaryDirectory() as directory:

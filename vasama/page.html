@@ -2628,10 +2628,16 @@ function sample(where, kind) {
   add(s, "path", { d: "M0 4H26", stroke: color(kind), "stroke-width": 3, "stroke-dasharray": kind.dash });
 }
 
+// How the packets are handled when they come in.
+function describe({ credits, flow_control: control, priority, weight }) {
+  return [control === "none" ? "no flow control" : control && `${count(credits, "credit")}, ${control} flow control`,
+          priority && `priority ${priority}`, weight && `weight ${weight}`].filter(Boolean);
+}
 // The routers from left to right and how each path goes through them. HopIDs are between the routers
 // as both ends of the link use the same one.
 function drawPaths(where, t, size) {
-  const NAMES = 52, END = 76, TOP = 40, ROW = 22, SIDE = 24, TEXT = 60;
+  const NAMES = 52, END = 76, TOP = 42, ROW = 25, SIDE = 24, TEXT = 60;
+  const shortName = name => name.startsWith(`${t.kind} `) ? name.slice(t.kind.length + 1) : name.replace(/^PCIe /, "");
   const isInside = (t, id) => t.paths.some(p => p.hops.some(h => h.router === id));
   // All of them have the same size so that the routers are below each other.
   const sizes = tunnels.filter(t => t.paths.length).map(t => {
@@ -2655,7 +2661,7 @@ function drawPaths(where, t, size) {
     const at = t.route.map(id => {
       const h = p.hops.find(h => h.router === id);
       if (!h) return null;
-      const ends = [{ adapter: h.in_adapter, hop: h.in_hop }, { adapter: h.out_adapter, hop: h.out_hop }];
+      const ends = [{ adapter: h.in_adapter, hop: h.in_hop, buffers: h }, { adapter: h.out_adapter, hop: h.out_hop }];
       return down ? ends : ends.reverse();
     });
     return { name: p.name, down, at };
@@ -2668,7 +2674,7 @@ function drawPaths(where, t, size) {
     const from = known[0] - (known[0] > 0 && !inside[known[0] - 1]), to = known.at(-1) + (known.at(-1) + 1 < nodes.length && !inside[known.at(-1) + 1]);
     const x1 = inside[from] ? left(from) - 14 : left(from) + BOX, x2 = inside[to] ? left(to) + BOX + 14 : left(to);
     // The type is above.
-    add(s, "text", { x: 0, y: y + 4 }, name.startsWith(`${t.kind} `) ? name.slice(t.kind.length + 1) : name.replace(/^PCIe /, ""));
+    add(s, "text", { x: 0, y: y + 4 }, shortName(name));
     // There is a gap for the HopID on each link.
     const gaps = nodes.slice(1).map((_, i) => left(i + 1) - LINK / 2).filter(x => x > x1 && x < x2);
     add(s, "path", { class: "way", d: `M${x1} ${y}${gaps.map(x => `H${x - TEXT / 2}M${x + TEXT / 2} ${y}`).join("")}H${x2}`, stroke: color(t.kind_) });
@@ -2690,10 +2696,13 @@ function drawPaths(where, t, size) {
         for (next = row + 1; next < ways.length && a === (ways[next].at[i] && ways[next].at[i][side].adapter);) next++;
         if (a === null) continue;
         const kind = n && n.adapters.find(b => b.adapter === a)?.kind;
-        const what = `Adapter ${a} of ${t.route[i]}`;
+        const what = `Adapter ${a} of ${t.route[i]}`, rows = ways.slice(row, next);
         const ax = side ? x + BOX - SIDE : x, ay = TOP + row * ROW, ah = (next - row) * ROW - 4;
         const button = add(s, "g", { class: "adapter" });
-        interactive(button, what, () => [what, kind, hasRegisters && "Click to see the path registers"].filter(Boolean), () => {
+        interactive(button, what, () => [what, kind, ...rows.map(w => {
+          const { hop, buffers } = w.at[i][side];
+          return `${shortName(w.name)} ${buffers ? "in" : "out"}: ${[`HopID ${hop}`, ...(buffers ? describe(buffers) : [])].join(", ")}`;
+        }), hasRegisters && "Click to see the path registers"].filter(Boolean), () => {
           t.open();
           registersOf(t.host, n, a);
           if (!regPlace) return;
@@ -2712,6 +2721,15 @@ function drawPaths(where, t, size) {
     const y = TOP + row * ROW + ROW / 2 + 2;
     const label = (x, text, anchor = "middle", wrong = false) =>
       add(s, "text", { class: wrong ? "label wrong" : "label", x, y, "text-anchor": anchor }, text);
+    // The buffers are where the packets come in.
+    at.forEach((ends, i) => (ends || []).forEach(({ buffers }, side) => {
+      if (!buffers || !buffers.flow_control) return;
+      const { credits, flow_control: control } = buffers, room = BOX - 2 * SIDE;
+      const text = control === "none" ? (room >= 90 ? "no flow control" : "no FC")
+        : room < 64 ? credits : control === "shared" ? `${credits} shared` : count(credits, "credit");
+      add(s, "text", { class: "minor", x: side ? left(i) + BOX - SIDE - 4 : left(i) + SIDE + 4, y: y - 8,
+                       "text-anchor": side ? "end" : "start" }, text);
+    }));
     for (let i = 0; i <= nodes.length; i++) {
       const a = at[i - 1]?.[1].hop, b = at[i]?.[0].hop;
       if (a === undefined && b === undefined) continue;
