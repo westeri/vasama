@@ -2744,9 +2744,10 @@ function sample(where, kind) {
 }
 
 // How the packets are handled when they come in.
-function describe({ credits, flow_control: control, priority, weight }) {
+function describe({ credits, flow_control: control, priority, weight, received, dropped }) {
   return [control === "none" ? "no flow control" : control && `${count(credits, "credit")}, ${control} flow control`,
-          priority && `priority ${priority}`, weight && `weight ${weight}`].filter(Boolean);
+          priority && `priority ${priority}`, weight && `weight ${weight}`,
+          typeof received === "number" && `${count(received, "packet")}, ${dropped} dropped`].filter(Boolean);
 }
 // The routers from left to right and how each path goes through them. HopIDs are between the routers
 // as both ends of the link use the same one.
@@ -2912,6 +2913,19 @@ table("links", ["Link", "Host", "Speed", "Mode", "Enabled CL states"], edges.map
     })), "Nothing is connected");
     if (rows.length) add($("counters"), "p", { class: "summary" }, "Packets that were dropped because of a damaged header (HEC), or because they do not belong to any " +
       "path, and damaged credit packets (ECC). Some are normal when something is disconnected or a tunnel is removed. They should not grow when the link is only used.");
+  }
+}
+
+// Packets of each path, if the driver counts them.
+{
+  const counted = tunnels.flatMap(t => t.paths.flatMap(p => p.hops.filter(h => typeof h.received === "number").map(h => ({ t, p, h }))));
+  if (counted.length) {
+    $("tab-counters").hidden = false;
+    table("counters", ["Path", "Host", "Comes in from", "Packets", "Dropped"], counted.map(({ t, p, h }) => ({
+      what: t, kind: t.kind_, run: t.open,
+      cells: [p.name, t.host.name, `${h.router} adapter ${h.in_adapter} HopID ${h.in_hop}`, h.received.toLocaleString(), h.dropped.toLocaleString()],
+    })), "");
+    add($("counters"), "p", { class: "summary" }, "Packets since the tunnel was created or the counters were cleared. They are dropped when there is no room for them in the buffers of the router.");
   }
 }
 

@@ -276,9 +276,19 @@ def retimer(device):
     }
 
 
+def packets(adapter, number):
+    """Returns how many packets have come in, and how many of them did not fit to the buffers."""
+    try:
+        low, high, dropped = [r.value for r in adapter.counter_registers][3 * number:][:3]
+    except (OSError, ValueError):
+        return {}
+    return {"received": high << 32 | low, "dropped": dropped}
+
+
 def buffers(hop):
     """Returns how the packets of the path are handled when they come to the router."""
-    unknown = {"credits": None, "flow_control": None, "priority": None, "weight": None}
+    unknown = {"credits": None, "flow_control": None, "priority": None, "weight": None, "received": None,
+               "dropped": None}
     fields = {}
     try:
         for register in hop.in_adapter.path_registers:
@@ -289,6 +299,8 @@ def buffers(hop):
     if "Path Credits Allocated" not in fields or "Weight" not in fields:
         return unknown
     found = {**unknown, "priority": fields["Priority"], "weight": fields["Weight"]}
+    if fields.get("Counter Enable"):
+        found.update(packets(hop.in_adapter, fields["Counter ID"]))
     if hop.in_adapter.is_lane0 or hop.in_adapter.is_lane1:
         found["credits"] = fields["Path Credits Allocated"]
         found["flow_control"] = ("shared" if fields["Ingress Shared Buffering Enable Flag"]

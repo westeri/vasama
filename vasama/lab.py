@@ -50,6 +50,8 @@ NODE = {
 HOP = {
     "router": str, "in_adapter": int, "in_hop": int, "out_adapter": int, "out_hop": int,
     "credits": OPTIONAL_INT, "flow_control": OPTIONAL_STR, "priority": OPTIONAL_INT, "weight": OPTIONAL_INT,
+    # Packets that have come in and the ones that did not fit to the buffers, None if they are not counted.
+    "received": OPTIONAL_INT, "dropped": OPTIONAL_INT,
 }
 TUNNEL = {
     "kind": str, "src": str, "dst": str, "route": [str], "details": None,
@@ -134,7 +136,7 @@ def add_missing(host):
                     data.update({k: v for k, v in values.items() if k not in data})
     tunnels = host.get("tunnels") if isinstance(host, dict) else None
     for hop in find_hops(tunnels):
-        for name in "credits", "flow_control", "priority", "weight":
+        for name in "credits", "flow_control", "priority", "weight", "received", "dropped":
             hop.setdefault(name, None)
 
 

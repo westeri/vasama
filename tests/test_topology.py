@@ -302,6 +302,12 @@ class Topology(unittest.TestCase):
         found = topology.credits(adapter(types.SimpleNamespace(pools=[], shared=None)))
         self.assertEqual(found["shared"], 0)
 
+    def test_packets(self):
+        registers = [types.SimpleNamespace(value=v) for v in (1, 0, 0, 5, 2, 7)]
+        adapter = types.SimpleNamespace(counter_registers=registers)
+        self.assertEqual(topology.packets(adapter, 1), {"received": 2 << 32 | 5, "dropped": 7})
+        self.assertEqual(topology.packets(adapter, 2), {})
+
     def test_buffers(self):
         def found(credits, flags, kind="lane0", hop=9):
             first = {"Path Credits Allocated": credits, "Valid": 1}

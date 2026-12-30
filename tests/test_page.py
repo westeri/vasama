@@ -145,7 +145,7 @@ def path(name, *hops, control="dedicated"):
     def buffers(adapter, hop):
         is_lane = adapter in (1, 3, 7) and hop > 8
         return {"credits": hop if is_lane else None, "flow_control": control if is_lane else None,
-                "priority": 5, "weight": 1}
+                "priority": 5, "weight": 1, "received": None, "dropped": None}
 
     keys = "router", "in_adapter", "in_hop", "out_adapter", "out_hop"
     return {"name": name, "hops": [{**dict(zip(keys, h)), **buffers(*h[1:3])} for h in hops]}

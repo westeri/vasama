@@ -175,6 +175,7 @@ enabled. The link can use these when it is idle, it is not in them all the time.
 The Counters tab has how many packets the ports have dropped because of errors. Some are
 normal when something is disconnected or a tunnel is removed, but they should not grow when the link
 is only used. The tests of the link and data tell if they did, unless the link went down.
+It also has how many packets each path has received and dropped if the driver counts them.
 
 DisplayPort adapters are at the bottom of each router. DP OUT is filled if a monitor
 is connected, and all of them are blue when a tunnel uses them. If a monitor is
