@@ -12,7 +12,7 @@ import unittest.mock
 
 from vasama import client, collector, lab, links, runs, streams, switches, tests, traces
 from vasama.tests import link as link_test, plug as plug_test, reset as reset_test
-from vasama.tests import suspend as suspend_test, swap as swap_test
+from vasama.tests import reboot as reboot_test, suspend as suspend_test, swap as swap_test
 
 from . import test_packets
 from .test_topology import HOST_UUID, PEER_UUID
@@ -106,7 +106,8 @@ class Runs(unittest.TestCase):
     def serve(self, agent):
         name = {"a": "lab1", "b": "lab2"}[agent]
         while not self.ended:
-            request = self.collector.take_request(agent, ["registers", "changes", "data", "suspend", "refresh", "trace"])
+            request = self.collector.take_request(agent, ["registers", "changes", "data", "suspend", "hibernate", "reboot",
+                                                         "refresh", "trace"])
             if not request:
                 return
             command = request["command"]
@@ -552,7 +553,7 @@ class Runs(unittest.TestCase):
         self.sleep = {"seconds": 21.5, "resume": 1.5, "hardware": 90, "woken": None}
         self.answer = lambda name, command: {"sleep": self.sleep}
         with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
-              unittest.mock.patch.multiple(suspend_test, INTERVAL=0.01, SETTLE=0, BACK_TIME=0.3)):
+              unittest.mock.patch.object(suspend_test, "SETTLE", 0)):
             return self.run_test("suspend", hosts=list(hosts or ["lab1"]), pause=0, **values)
 
     def test_suspend(self):
@@ -650,6 +651,94 @@ class Runs(unittest.TestCase):
         command = {"operation": "suspend", "state": "s2idle", "seconds": 5}
         with unittest.mock.patch.object(collector, "RESULT_TIMEOUT", 0.05):
             self.assertTrue(self.collector.change("lab1", command, "me")["done"])
+
+    def test_suspend_boots(self):
+        # There is no need to wait for the result after this.
+        self.connect()
+        self.log("a", "hello")
+
+        def boot(name, command):
+            self.boot("a")
+            time.sleep(1)
+            return {}
+        self.answer = boot
+        command = {"operation": "suspend", "state": "s2idle", "seconds": 5}
+        result = self.collector.change("lab1", command, "me")
+        self.assertEqual((result["done"], result["message"]), (False, "the host started again instead of resuming"))
+
+    # Hibernation test
+
+    def test_hibernate(self):
+        self.connect()
+        # The host has a new UUID after the firmware has started.
+        self.now = {"a": host("new", peer("0-1", PEER_UUID, 1)), "b": host(PEER_UUID, peer("0-3", "new", 3), adapter=3)}
+        self.sleep = {"seconds": 200, "resume": 20, "hardware": None, "woken": None}
+        self.answer = lambda name, command: {"sleep": self.sleep}
+        with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
+              unittest.mock.patch.object(suspend_test, "SETTLE", 0)):
+            run = self.run_test("hibernate", hosts=["lab1"], count=2, pause=0)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(run["summary"], "2 of 2 hibernations, resumed in 20.0 – 20.0 s")
+        self.assertEqual(self.commands, [("lab1", {"operation": "suspend", "state": "disk", "seconds": 180})] * 2)
+        self.collector.allowed["a"].remove("hibernate")
+        with self.assertRaisesRegex(links.Refused, "not allowed on lab1"):
+            self.start("hibernate", hosts=["lab1"])
+        with self.assertRaisesRegex(links.Refused, "too old"):
+            self.collector.change("lab1", self.commands[0][1], "me")
+
+    # Reboot test
+
+    def boot(self, agent):
+        """The first message of the kernel after the boot."""
+        self.boots = getattr(self, "boots", 1) + 1
+        now = time.time()
+        self.collector.add_log(agent, {"boot": f"boot{self.boots}", "now": now, "messages": [
+            {"seq": 0, "time": now, "timestamp": 0.0, "level": 6, "text": "Linux version"}]})
+
+    def reboot(self, answer=None, **values):
+        def reboot(name, command):
+            threading.Timer(0.05, self.boot, ({"lab1": "a", "lab2": "b"}[name],)).start()
+            return {}
+        self.answer = answer or reboot
+        with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
+              unittest.mock.patch.object(reboot_test, "INTERVAL", 0.01)):
+            return self.run_test("reboot", **{"hosts": ["lab1"], "pause": 0, "count": 2, **values})
+
+    def test_reboot(self):
+        self.connect()
+        self.log("a", "hello")
+        self.now = {"a": host("new", peer("0-1", PEER_UUID, 1)), "b": host(PEER_UUID, peer("0-3", "new", 3), adapter=3)}
+        run = self.reboot()
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(run["summary"], "2 of 2 reboots, started in 0 – 0 s")
+        self.assertEqual(self.commands, [("lab1", {"operation": "reboot"})] * 2)
+        self.assertEqual([v["label"] for v in run["results"]["values"]],
+                         ["Reboot of lab1", "Time until everything is back"] * 2)
+        self.commands.clear()
+        self.assertEqual(self.reboot(hosts=["lab1", "lab2"], count=1)["outcome"], "passed")
+        self.assertEqual(sorted(n for n, _ in self.commands), ["lab1", "lab2"])
+
+    def test_reboot_device_is_lost(self):
+        self.connect(host(HOST_UUID, device("0-1", "x")), host(PEER_UUID))
+        self.now["a"] = host("new", device("0-1", "y"))
+        self.assertEqual(self.reboot()["reason"], "lab1 0-1 did not come back (reboot 1 of 2)")
+
+    def test_reboot_does_not_start(self):
+        self.connect()
+        self.log("a", "hello")
+        with unittest.mock.patch.object(reboot_test.RebootTest.settings[1], "low", 0):
+            run = self.reboot(lambda name, command: {}, limit=0)
+        self.assertEqual(run["reason"], "lab1 did not start again in 0 seconds (reboot 1 of 2)")
+        run = self.reboot(lambda name, command: {"done": False, "message": "no reboot"})
+        self.assertEqual(run["reason"], "lab1: no reboot (reboot 1 of 2)")
+
+    def test_reboot_refused(self):
+        self.connect()
+        self.collector.allowed["b"].remove("reboot")
+        with self.assertRaisesRegex(links.Refused, "not allowed on lab2"):
+            self.start("reboot", hosts=["lab2"])
+        with self.assertRaisesRegex(links.Refused, "too old"):
+            self.collector.change("lab2", {"operation": "reboot"}, "me")
 
     # Plug test
 
@@ -1014,10 +1103,10 @@ class Runs(unittest.TestCase):
         fake = unittest.mock.Mock(get=lambda path: self.collector.lab())
         found = client.list_links(fake)
         self.assertEqual(client.show_links(found).splitlines(), [
-            "HOST  PORT   TESTS              LINK",
-            "lab1  -      suspend            -",
-            "lab2  -      suspend            -",
-            "lab1  0-0:1  link, data, reset  lab1 0-0 port 1 – lab2 0-0 port 3"])
+            "HOST  PORT   TESTS                       LINK",
+            "lab1  -      suspend, hibernate, reboot  -",
+            "lab2  -      suspend, hibernate, reboot  -",
+            "lab1  0-0:1  link, data, reset           lab1 0-0 port 1 – lab2 0-0 port 3"])
         self.run_test(margins=["voltage"])
         header, row = client.show_results(self.collector.runs()).splitlines()
         self.assertRegex(row, r"^1   \d{4}-\d\d-\d\d \d\d:\d\d  passed  Test link lab1 .*  lowest 50 mV$")
@@ -1040,7 +1129,7 @@ class Runs(unittest.TestCase):
         self.connect()
         found = self.collector.lab()["available"]
         self.assertEqual(found, {
-            "lab1": ["suspend"], "lab2": ["suspend"],
+            **{name: ["suspend", "hibernate", "reboot"] for name in ("lab1", "lab2")},
             **{port: ["link", "data", "reset"] for port in ("lab1 0-0 1", "lab2 0-0 3")}})
         for test in tests.TESTS.values():
             for setting in test.all_settings():

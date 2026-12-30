@@ -19,7 +19,7 @@ devices, or to each other.
 - Common problems are found from the registers and the trace, for example a link that is
   slower than it could be. Crashes and warnings of the kernel are there too
 - Tests of the links: receiver margining, retraining, port reset and sending data between hosts.
-  Tests of the hosts: suspend and resume. Tests of the switches: unplug and
+  Tests of the hosts: suspend, hibernation and reboot. Tests of the switches: unplug and
   plug, and other devices during suspend
 - Cables can be changed from the page if there is a switch for them
 - Report of a problem as one page that can be given to others
@@ -279,6 +279,11 @@ By default nothing can be changed from the page. Start the agent with
   hosts, so compare it to the earlier ones
 - Suspend of the host. The real time clock wakes it up, so that needs to work. If it
   does not, somebody has to go there
+- Hibernation of the host (S4). This is woken up by the clock too. The host needs a swap
+  partition and `resume=` in the kernel command line, nothing is done if these are missing.
+  Everything must be on the disk before the clock wakes it up, so use a longer time if
+  the disk is slow
+- Reboot of the host. It must start the same system and the agent without anybody there
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/link-test-dark.png">

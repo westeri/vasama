@@ -30,8 +30,8 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, database, expected, export, history, image,
-               kernellog, kernels, lab, links, page, power, registers, report, search, states, streams,
-               suspend, switches, tests, traces)
+               kernellog, kernels, lab, links, page, power, reboot, registers, report, search, states,
+               streams, suspend, switches, tests, traces)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -572,7 +572,11 @@ class Collector:
             # The test can be looked at while it is running.
             if not changes.is_trace(command):
                 self.check_running([name], run)
-            if suspend.is_suspend(command) and "suspend" not in self.allowed[agent]:
+            if suspend.is_suspend(command):
+                needed = "hibernate" if command["state"] == suspend.HIBERNATE else "suspend"
+                if needed not in self.allowed[agent]:
+                    raise Refused("the agent is too old for this")
+            if reboot.is_reboot(command) and "reboot" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
             self.wait_previous(agent, only_reads=run is None)
             if not changes.is_trace(command):
@@ -580,8 +584,7 @@ class Collector:
             request = self.add_request(agent, command)
             self.log_change(name, "requested", command, who, run=run)
             requested = time.time()
-            self.wait_result(agent, request, command["seconds"] + suspend.RETRY_TIME
-                             if suspend.is_suspend(command) else 0)
+            self.wait_result(agent, request, suspend.time_limit(command) if suspend.is_suspend(command) else 0)
             result = request["result"]
             if not result:
                 result = {"done": False, "margins": [], "message": "no result, it may have been done"
@@ -814,7 +817,7 @@ class Collector:
             self.changed.wait(left)
 
     def add_request(self, agent, command):
-        request = {"id": secrets.token_hex(8), "command": command, "started": False,
+        request = {"id": secrets.token_hex(8), "command": command, "time": time.time(), "started": False,
                    "result": None}
         self.requests[agent] = request
         self.changed.notify_all()
@@ -1006,13 +1009,25 @@ class Collector:
         before = self.database.next_message(name, data["boot"])
         changes = []
         if messages and before is None and self.database.has_log(name):
-            changes.append((messages[0]["time"] - messages[0]["timestamp"], ("booted", "Host", "")))
+            booted = messages[0]["time"] - messages[0]["timestamp"]
+            changes.append((booted, ("booted", "Host", "")))
+            self.end_suspend(agent, booted)
         needed = self.database.add_log(name, data["boot"], messages)
         if any(checks.is_crash(m["text"]) for m in messages):
             changes += self.new_problems(name, [m for m in messages if m["seq"] >= (before or 0)])
             self.update_problems(name)
         self.add_kernel_events(name, changes)
         return needed
+
+    def end_suspend(self, agent, booted):
+        """There will not be a result if the host was started again after it was suspended."""
+        with self.changed:
+            request = self.requests.get(agent)
+            if (request and request["started"] and not request["result"] and booted > request["time"]
+                    and suspend.is_suspend(request["command"])):
+                request["result"] = {"id": request["id"], "done": False, "margins": [],
+                                     "message": "the host started again instead of resuming"}
+                self.changed.notify_all()
 
     def add_crash(self, agent, data):
         """Adds what the kernel saved when it crashed. The agent sends these each time it starts."""
@@ -1071,6 +1086,8 @@ class Collector:
                 "readable": i in self.readable,
                 "testable": i in self.changeable and "data" in self.allowed[i],
                 "suspendable": i in self.changeable and "suspend" in self.allowed[i],
+                "hibernatable": i in self.changeable and "hibernate" in self.allowed[i],
+                "rebootable": i in self.changeable and "reboot" in self.allowed[i],
                 "refreshable": i in self.readable and "refresh" in self.allowed[i],
                 "changeable": i in self.changeable,
                 "saveable": i in self.readable and "state" in self.allowed[i],

@@ -11,6 +11,7 @@ import unittest.mock
 from vasama import agent, changes, suspend
 
 COMMAND = {"operation": "suspend", "state": "s2idle", "seconds": 20}
+HIBERNATE = {**COMMAND, "state": "disk", "seconds": 120}
 
 
 class Suspend(unittest.TestCase):
@@ -19,7 +20,9 @@ class Suspend(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         root = pathlib.Path(directory.name)
         self.power, self.clock = root / "power", root / "rtc/rtc0"
-        for path, text in ((self.power / "state", ""), (self.power / "mem_sleep", "[s2idle] deep\n"),
+        for path, text in ((self.power / "state", "freeze mem disk\n"), (self.power / "mem_sleep", "[s2idle] deep\n"),
+                           (self.power / "resume", "8:3\n"), (self.power / "image_size", "1000\n"),
+                           (root / "swaps", "Filename Type\n/dev/sda3 partition\n"),
                            (self.power / "suspend_stats/total_hw_sleep", "1000000\n"),
                            (self.power / "suspend_stats/max_hw_sleep", "500000000\n"),
                            (self.power / "suspend_stats/last_failed_dev", "\n0000:00:01.0\n"),
@@ -42,7 +45,8 @@ class Suspend(unittest.TestCase):
                 write(self.power / "suspend_stats/total_hw_sleep", "18000000\n")
                 return None
             return write(path, text, **values)
-        for patch in (unittest.mock.patch.multiple(suspend, POWER=self.power, RTC=root / "rtc", IRQ=root / "irq"),
+        for patch in (unittest.mock.patch.multiple(suspend, POWER=self.power, RTC=root / "rtc", IRQ=root / "irq",
+                                                        SWAPS=root / "swaps"),
                       unittest.mock.patch.object(time, "clock_gettime", lambda clock: self.now),
                       unittest.mock.patch.object(pathlib.Path, "write_text", write_text)):
             patch.start()
@@ -67,6 +71,27 @@ class Suspend(unittest.TestCase):
             suspend.run({**COMMAND, "state": "deep"})
         self.assertNotIn("state", dict(self.written))
 
+    def test_hibernate(self):
+        self.slept = 160
+        result = suspend.run(HIBERNATE)
+        self.assertEqual((result["resume"], result["hardware"], result["woken"]), (40, None, None))
+        self.assertEqual(self.written[2:6], [("wakealarm", "+120"), ("image_size", "0"), ("state", "disk"),
+                                             ("image_size", "1000")])
+        self.error = errno.ENOSPC
+        with self.assertRaisesRegex(ValueError, "could not hibernate: No space left"):
+            suspend.run(HIBERNATE)
+        self.assertEqual(self.written[-2:], [("image_size", "1000"), ("wakealarm", "0")])
+
+    def test_cannot_hibernate(self):
+        for path, text, reason in ((self.power / "resume", "0:0\n", "resume="),
+                                   (self.power.parent / "swaps", "Filename Type\n", "swap"),
+                                   (self.power / "state", "freeze mem\n", "does not support")):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                suspend.run(HIBERNATE)
+        self.assertEqual(self.written, [])
+
     def test_wakes_up_early(self):
         self.slept = 3
         self.assertEqual(suspend.run(COMMAND)["woken"], "something")
@@ -88,7 +113,8 @@ class Suspend(unittest.TestCase):
 
     def test_check(self):
         changes.check(COMMAND)
-        for values in ({"seconds": 4}, {"seconds": 3601}, {"state": "disk"}, {"state": None}, {"x": 1}):
+        changes.check(HIBERNATE)
+        for values in ({"seconds": 4}, {"seconds": 3601}, {"state": "disk"}, {"state": "standby", "seconds": 200}, {"state": None}, {"x": 1}):
             with self.subTest(values), self.assertRaises(ValueError):
                 changes.check({**COMMAND, **values})
 

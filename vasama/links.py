@@ -171,15 +171,19 @@ def behind(data, link):
     return found
 
 
-def around(data, names):
+def around(data, names, same_boot=True):
     """Returns everything that is connected to the hosts the same way as behind().
 
-    The other hosts see these too, so what they have of them is included.
+    The other hosts see these too, so what they have of them is included. UUIDs of the hosts are
+    left out if these are not from the same boot, some of them have a new one after each.
     """
+    def uuid(n):
+        return n["uuid"] if same_boot or n["route"] and n["kind"] != "xdomain" else None
+
     hosts = {h["name"]: h for h in data["hosts"] if h["online"]}
     seen = {(e["host"], e["node"]) for ends in data["connections"] if any(e["host"] in names for e in ends)
             for e in ends}
-    return {(name, n["id"], n["uuid"]): {"name": f"{name} {n['id']}", "title": n["name"], "link": n["link"]}
+    return {(name, n["id"], uuid(n)): {"name": f"{name} {n['id']}", "title": n["name"], "link": n["link"]}
             for name, h in hosts.items() for n in h["nodes"] if name in names or (name, n["id"]) in seen}
 
 

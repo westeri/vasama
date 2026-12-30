@@ -8,7 +8,7 @@ import contextlib
 import re
 import time
 
-from . import lab, registers, streams, suspend, traces
+from . import lab, reboot, registers, streams, suspend, traces
 
 COMMANDS = {
     "reset-port": {"operation": str, "device": str, "uuid": str, "adapter": int},
@@ -23,6 +23,7 @@ COMMANDS = {
     "write-register": registers.WRITE,
     "test-data": streams.COMMAND,
     "suspend": suspend.COMMAND,
+    "reboot": reboot.COMMAND,
 }
 # Limit is the largest one the receiver can measure, speed is generation of the link and ber is the
 # bit error ratio the hardware used.
@@ -57,7 +58,7 @@ def check(command):
         raise ValueError("no such operation")
     if not lab.matches(command, COMMANDS[operation]):
         raise ValueError("unexpected data")
-    if operation == "trace":
+    if operation in ("trace", "reboot"):
         return
     if operation == "write-register":
         registers.check_write(command)
@@ -97,6 +98,8 @@ def describe(command):
         return streams.describe(command)
     if suspend.is_suspend(command):
         return suspend.describe(command)
+    if reboot.is_reboot(command):
+        return "Reboot"
     if command["operation"] == "reset-port":
         return f"Reset {command['device']} port {command['adapter']}"
     if command["operation"] == "retrain":

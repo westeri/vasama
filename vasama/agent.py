@@ -34,7 +34,7 @@ import threading
 import time
 import urllib.parse
 
-from . import changes, kernellog, lab, power, registers, states, streams, suspend, topology, traces
+from . import changes, kernellog, lab, power, reboot, registers, states, streams, suspend, topology, traces
 
 BUS = pathlib.Path("/sys/bus/thunderbolt")  # Not there if the driver is not loaded
 
@@ -572,6 +572,8 @@ def make_change(request, allow_changes=True, allow_writes=False):
             result["data"] = streams.run(request["command"])
         elif suspend.is_suspend(request["command"]):
             result["sleep"] = suspend.run(request["command"])
+        elif reboot.is_reboot(request["command"]):
+            reboot.run()
         else:
             result["margins"] = changes.run(request["command"])
         result["done"] = True
@@ -674,7 +676,11 @@ def forward_change(commands, data):
 
 def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
-    allowed = ["registers", "refresh", "state"] + ["changes", "trace", "data", "suspend"] * allow_changes + ["writes"] * allow_writes
+    allowed = ["registers", "refresh", "state"]
+    if allow_changes:
+        allowed += ["changes", "trace", "data", "suspend", "hibernate", "reboot"]
+    if allow_writes:
+        allowed.append("writes")
     headers = {"X-Allow": ", ".join(allowed)}
     retry = 1
     while True:

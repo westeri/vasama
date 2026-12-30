@@ -296,7 +296,7 @@ class Run:
         Check gets the trace and the devices of each host, see spec.packets. The test is done even if
         it is not possible to trace.
         """
-        if not self.settings["spec"]:
+        if not self.settings.get("spec"):
             yield
             return
         nodes = {h["name"]: h["nodes"] for h in self.collector.topology()["hosts"]}
@@ -519,6 +519,7 @@ class HostRun(Run):
     target = "hosts"
     link = None
     down = "a host stayed offline"
+    same_boot = True  # See links.around()
 
     def __init__(self, collector, data, names, settings, who):
         self.names = names
@@ -533,7 +534,7 @@ class HostRun(Run):
         """Raises Refused if this cannot be run on the host."""
 
     def connected(self, data):
-        return links.around(data, self.names)
+        return links.around(data, self.names, self.same_boot)
 
     def is_up(self, data):
         return True
@@ -599,6 +600,14 @@ class HostRun(Run):
                 raise Failure(f"{' and '.join(old)} did not tell what is connected after the resume")
             self.wait(INTERVAL)
 
+    def wait_back(self, expected):
+        """Waits until all of these are connected again, and at least as fast as before."""
+        end = time.monotonic() + BACK_TIME
+        while problems := self.missing(expected):
+            if time.monotonic() > end:
+                raise Failure(", ".join(problems))
+            self.wait(INTERVAL)
+
     def wait_settled(self, seconds):
         """Waits until nothing has changed for this long, returns what is connected."""
         found, since = self.connected(self.collector.topology()), time.monotonic()
@@ -616,6 +625,7 @@ class HostRun(Run):
             if time.monotonic() > end:
                 raise Failure(", ".join(problems))
             self.wait(INTERVAL)
+
 
 class SwitchRun(HostRun):
     """Test of a switch. The host where it is, and what is connected to that, are part of it."""

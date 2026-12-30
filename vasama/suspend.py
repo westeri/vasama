@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Suspends the host, and wakes it up with the clock."""
+"""Suspends or hibernates the host, and wakes it up with the clock."""
 
 import contextlib
 import os
@@ -10,7 +10,10 @@ from . import lab
 
 COMMAND = {"operation": str, "state": str, "seconds": int}
 STATES = ("s2idle", "deep")
+HIBERNATE = "disk"
 MIN_SECONDS, MAX_SECONDS = 5, 3600
+# The host would not wake up if the time passes before everything is on the disk.
+MIN_HIBERNATE = 120
 # Resume tells how long it took after the alarm, None if the host woke up before it. Hardware is how
 # many percent of the time was in the lowest power state, None if it is not known. Woken tells what
 # woke it up too early.
@@ -19,10 +22,12 @@ RESULT = {
     "woken": lab.OPTIONAL_STR,
 }
 RETRY_TIME = 60  # It can take a while until the network works again
+BOOT_TIME = 240  # For the firmware, and to read everything from the disk
 
 POWER = pathlib.Path("/sys/power")
 RTC = pathlib.Path("/sys/class/rtc")
 IRQ = pathlib.Path("/sys/kernel/irq")
+SWAPS = pathlib.Path("/proc/swaps")
 
 
 def is_suspend(command):
@@ -31,13 +36,20 @@ def is_suspend(command):
 
 def check(command):
     """Raises ValueError if the command is not valid. The types have been checked already."""
-    if command["state"] not in STATES:
+    if command["state"] not in (*STATES, HIBERNATE):
         raise ValueError("no such state")
-    if not MIN_SECONDS <= command["seconds"] <= MAX_SECONDS:
+    if not (MIN_HIBERNATE if command["state"] == HIBERNATE else MIN_SECONDS) <= command["seconds"] <= MAX_SECONDS:
         raise ValueError("invalid time")
 
 
+def time_limit(command):
+    """Returns how many seconds it can take until the host has resumed and the network works."""
+    return command["seconds"] + RETRY_TIME + (BOOT_TIME if command["state"] == HIBERNATE else 0)
+
+
 def describe(command):
+    if command["state"] == HIBERNATE:
+        return f"Hibernate for {command['seconds']} seconds"
     return f"Suspend to {command['state']} for {command['seconds']} seconds"
 
 
@@ -72,8 +84,31 @@ def wake_source():
     return f"interrupt {number}" + (f" ({name})" if name else "")
 
 
+def check_hibernate():
+    """Raises ValueError if everything in the memory would be lost."""
+    if HIBERNATE not in read(POWER / "state").split():
+        raise ValueError("the kernel of this host does not support hibernation")
+    if len(read(SWAPS).splitlines()) < 2:
+        raise ValueError("this host does not have swap for hibernation")
+    if read(POWER / "resume") in ("", "0:0"):
+        raise ValueError("the kernel does not know where to resume from, resume= is missing from the command line")
+
+
+def hibernate():
+    size = read(POWER / "image_size")
+    # It is faster to write and read when there is less of it.
+    (POWER / "image_size").write_text("0")
+    try:
+        (POWER / "state").write_text(HIBERNATE)
+    finally:
+        (POWER / "image_size").write_text(size)
+
+
 def enter(state):
     """Returns after the host has resumed."""
+    if state == HIBERNATE:
+        hibernate()
+        return
     if state == "s2idle":
         (POWER / "state").write_text("freeze")
         return
@@ -91,6 +126,8 @@ def enter(state):
 def run(command):
     """Suspends this host. Needs root."""
     check(command)
+    if command["state"] == HIBERNATE:
+        check_hibernate()
     seconds, clock = command["seconds"], find_clock()
     alarm = clock / "wakealarm"
     with contextlib.suppress(OSError):
@@ -105,7 +142,8 @@ def run(command):
         enter(command["state"])
     except OSError as err:
         device = read(POWER / "suspend_stats/last_failed_dev").split("\n")[-1]
-        raise ValueError(f"could not suspend: {os.strerror(err.errno)}" + (f", {device}" if device else "")) from None
+        what = "hibernate" if command["state"] == HIBERNATE else "suspend"
+        raise ValueError(f"could not {what}: {os.strerror(err.errno)}" + (f", {device}" if device else "")) from None
     finally:
         with contextlib.suppress(OSError):
             alarm.write_text("0")

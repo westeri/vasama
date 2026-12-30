@@ -5,7 +5,7 @@ import time
 
 from .. import suspend
 from ..links import Refused
-from ..runs import BACK_TIME, INTERVAL, SETTLE, Choice, Failure, HostRun, Number, spec_setting
+from ..runs import SETTLE, Choice, HostRun, Number, spec_setting
 from ..spec import packets
 
 
@@ -17,6 +17,7 @@ class SuspendTest(HostRun):
     text = ("Suspends the host many times, and checks after each resume that all the devices and the links to other "
             "hosts are there, and as fast as before. The clock of the host wakes it up. If it does not, somebody "
             "has to go there.")
+    what, needed = "suspend", "suspendable"
     danger = True
     settings = (
         Number("count", "Times", 5, ("-n", "--count"), "how many times, 5 by default", 1, 10000,
@@ -33,7 +34,7 @@ class SuspendTest(HostRun):
 
     @classmethod
     def check(cls, data, host):
-        if not host["suspendable"] or not host["refreshable"]:
+        if not host[cls.needed] or not host["refreshable"]:
             raise Refused(f"changes are not allowed on {host['name']}, or the agent is too old")
 
     def __init__(self, collector, data, names, settings, who):
@@ -41,37 +42,37 @@ class SuspendTest(HostRun):
         self.expected = self.connected(data)
         self.results["done"] = 0
 
+    @property
+    def state(self):
+        return self.settings["state"]
+
     def execute(self):
         count, seconds = self.settings["count"], self.settings["seconds"]
         for number in self.repeat(count):
             if number > 1:
                 self.wait(self.settings["pause"])
-            text = f"Suspend {number} of {count}, "
+            text = f"{self.what.capitalize()} {number} of {count}, "
             self.show(f"{text}{' and '.join(self.names)} sleeping for {seconds} seconds…",
                       (number - 1) / count, (number - .5) / count, seconds)
-            with (self.attempt(f"suspend {number} of {count}"),
+            with (self.attempt(f"{self.what} {number} of {count}"),
                   self.traced(self.names, packets.check_sleep)):
-                self.suspend(self.settings["state"], seconds)
+                self.suspend(self.state, seconds)
                 resumed = time.time()
                 self.show(f"{text}checking the devices…", (number - .5) / count)
                 self.wait(SETTLE)
                 self.read_again(resumed)
-                self.wait_back(resumed)
+                self.wait_back(self.expected)
+                self.measure_back(resumed)
                 with self.lock:
                     self.results["done"] += 1
 
-    def wait_back(self, resumed):
-        end = time.monotonic() + BACK_TIME
-        while problems := self.missing(self.expected):
-            if time.monotonic() > end:
-                raise Failure(", ".join(problems))
-            self.wait(INTERVAL)
+    def measure_back(self, resumed):
         # The devices that stayed connected do not have this.
         returned = [self.collector.database.added_at(host, device, resumed) for host, device, _ in self.expected]
         if any(returned):
             self.add_value("Time until everything is back", round(max(filter(None, returned)) - resumed, 1), "s")
 
     def summarize(self):
-        text = f"{self.results['done']} of {self.settings['count']} suspends"
+        text = f"{self.results['done']} of {self.settings['count']} {self.what}s"
         values = [v["value"] for v in self.results["values"] if v["label"].startswith("Resume of ")]
         return f"{text}, resumed in {min(values):.1f} – {max(values):.1f} s" if values else text

@@ -4,13 +4,16 @@
 from .. import lab, links
 from ..links import Refused
 from .data import DataTest
+from .hibernate import HibernateTest
 from .link import LinkTest
 from .plug import PlugTest
+from .reboot import RebootTest
 from .reset import ResetTest
 from .suspend import SuspendTest
 from .swap import SwapTest
 
-TESTS = {t.name: t for t in (LinkTest, DataTest, ResetTest, SuspendTest, PlugTest, SwapTest)}
+TESTS = {t.name: t for t in (
+    LinkTest, DataTest, ResetTest, SuspendTest, HibernateTest, RebootTest, PlugTest, SwapTest)}
 LINK_SPEC = {"test": str, "host": str, "device": str, "adapter": lab.OPTIONAL_INT, "settings": None}
 HOST_SPEC = {"test": str, "hosts": [str], "settings": None}
 SWITCH_SPEC = {"test": str, "switch": str, "settings": None}
