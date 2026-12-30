@@ -468,6 +468,8 @@ Use `--json` to get the same data for scripts.
 $ python3 -m unittest discover -s tests -t .
 ```
 
+The page is tested with Firefox if it and `geckodriver` are installed.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

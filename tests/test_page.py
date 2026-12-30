@@ -1,0 +1,341 @@
+# SPDX-License-Identifier: MIT
+"""Tests that open the page in Firefox.
+
+These need Firefox and geckodriver, and are skipped if they are not there. The hosts are made up and
+nothing is read from this one.
+"""
+
+import http.server
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+from vasama import lab, page
+
+START_TIME = 60
+# Has to be there before the scripts of the page.
+ERRORS = """<head><script>
+window.failures = [];
+addEventListener("error", e => window.failures.push(e.message));
+addEventListener("unhandledrejection", e => window.failures.push(String(e.reason)));
+</script>"""
+
+
+class Browser:
+    """Firefox that is controlled with the WebDriver protocol."""
+
+    def __init__(self):
+        # The port is selected by geckodriver, so many of these can run at the same time.
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.log = tempfile.TemporaryFile("w+")
+        self.driver = subprocess.Popen(["geckodriver", "--port", "0"], stdout=subprocess.PIPE,
+                                       stderr=self.log, text=True)
+        self.session = None
+        watchdog = threading.Timer(START_TIME, self.driver.kill)
+        watchdog.start()
+        try:
+            for line in self.driver.stdout:
+                match = re.search(r"Listening on \S+:(\d+)", line)
+                if match:
+                    break
+            else:
+                raise OSError("geckodriver did not start")
+            self.url = f"http://127.0.0.1:{match[1]}"
+            # Nobody reads the rest, do not let it block.
+            threading.Thread(target=self.driver.stdout.read, daemon=True).start()
+            options = {"args": ["-headless"], "prefs": {"network.proxy.type": 0}}
+            created = self.call("POST", "/session", {
+                "capabilities": {"alwaysMatch": {"moz:firefoxOptions": options}}})
+            self.session = f"/session/{created['sessionId']}"
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            watchdog.cancel()
+
+    def call(self, method, path, data=None):
+        request = urllib.request.Request(
+            self.url + path, None if data is None else json.dumps(data).encode(),
+            {"Content-Type": "application/json"}, method=method)
+        try:
+            with self.opener.open(request, timeout=START_TIME) as response:
+                return json.load(response)["value"]
+        except urllib.error.HTTPError as err:
+            with err:
+                raise OSError(json.load(err)["value"]["message"]) from None
+
+    def open(self, url, width=1500, height=1000):
+        self.call("POST", f"{self.session}/window/rect", {"width": width, "height": height})
+        self.call("POST", f"{self.session}/url", {"url": url})
+
+    def reload(self):
+        self.call("POST", f"{self.session}/refresh", {})
+
+    def run(self, script, *args):
+        return self.call("POST", f"{self.session}/execute/sync", {"script": script, "args": args})
+
+    def drawn(self):
+        """Waits until everything has the right size."""
+        self.call("POST", f"{self.session}/execute/async", {"args": [], "script": """
+            const done = arguments[0];
+            let frames = 4;  // The size is known after the first, and then it is drawn again
+            const wait = () => frames-- ? requestAnimationFrame(wait) : done(null);
+            wait();"""})
+
+    def close(self):
+        try:
+            if self.session:
+                self.call("DELETE", self.session)
+        except OSError:
+            pass
+        finally:
+            self.driver.terminate()
+            try:
+                self.driver.wait(10)
+            except subprocess.TimeoutExpired:
+                self.driver.kill()
+                self.driver.wait()
+            self.driver.stdout.close()
+            self.log.close()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        contents = self.server.pages.get(self.path)
+        self.send_response(404 if contents is None else 200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write((contents or "").encode())
+
+    def log_message(self, *args):
+        pass
+
+
+def port(adapter, upstream=False, route=None):
+    return {"adapter": adapter, "state": "CL0", "upstream": upstream, "route": route, "speeds": [2, 3],
+            "target_speed": 3, "lanes": 2, "credits": None, "cl_states": None, "margining": None}
+
+
+def node(route, name, parent=None, parent_adapter=None, ports=(), adapters=(), kind="router"):
+    link = {"mode": "usb4", "rx_speed": 20, "rx_lanes": 2, "tx_speed": 20, "tx_lanes": 2}
+    router = kind == "router"
+    return {
+        "id": f"0-{route:x}", "kind": kind, "domain": 0, "route": route,
+        "uuid": f"{route:08x}-0000-0000-0000-000000000000", "vendor_id": 0x1209, "device_id": 1,
+        "vendor": "Example", "name": name, "generation": 4 if router else None,
+        "usb4_version": "1.0" if router else None, "nvm_version": None, "authorized": None,
+        "link": link if parent else None, "ports": list(ports),
+        "adapters": [{"adapter": a, "kind": k, "state": "Enabled", "plugged": None} for a, k in adapters],
+        "parent": parent, "parent_adapter": parent_adapter, "retimers": [], "firmware_cm": None, "tmu": None,
+    }
+
+
+def path(name, *hops):
+    keys = "router", "in_adapter", "in_hop", "out_adapter", "out_hop"
+    return {"name": name, "hops": [dict(zip(keys, h)) for h in hops]}
+
+
+def tunnel(kind, src, dst, route, *paths, details=None):
+    return {"kind": kind, "src": src, "dst": dst, "route": route, "details": details, "paths": list(paths)}
+
+
+DISPLAY = tunnel(
+    "DisplayPort", "0-0:5", "0-1:11", ["0-0", "0-1"],
+    path("Video", ("0-0", 5, 9, 1, 9), ("0-1", 1, 9, 11, 9)),
+    path("AUX TX", ("0-0", 5, 8, 1, 10), ("0-1", 1, 10, 11, 8)),
+    path("AUX RX", ("0-1", 11, 8, 1, 12), ("0-0", 1, 12, 5, 8)),
+    details={"link_rate": 8100, "lanes": 4})
+# Through all the routers to the other host.
+STREAM = tunnel(
+    "DMA", "0-0:7", "0-701:7", ["0-0", "0-1", "0-701", "0-70701"],
+    path("DMA TX", ("0-0", 7, 1, 1, 13), ("0-1", 1, 13, 7, 14), ("0-701", 1, 14, 7, 15)),
+    path("DMA RX", ("0-701", 7, 16, 1, 17), ("0-1", 7, 17, 1, 18), ("0-0", 1, 18, 7, 2)))
+# Between two other hosts, and only in one direction.
+FORWARDED = tunnel("DMA", "0-0:3", "0-0:1", ["0-3", "0-0", "0-1"], path("DMA TX", ("0-0", 3, 19, 1, 20)))
+BROKEN = tunnel(
+    "PCIe", "0-0:9", "0-1:10", ["0-0", "0-1"],
+    path("PCIe Down", ("0-0", 9, 8, 1, 21), ("0-1", 1, 22, 10, 8)),
+    path("PCIe Up", ("0-1", 10, 8, 1, 23), ("0-0", 1, 23, 9, 8)))
+# Only the event has been seen.
+NEW = tunnel("USB3 Gen X", "0-0:12", "0-1:20", ["0-0", "0-1"])
+TUNNELS = [DISPLAY, STREAM, FORWARDED, BROKEN, NEW]
+EVIL = "</script><b id=evil>&amp;\"'"
+
+
+def host(tunnels):
+    return {
+        "name": "alpha", "complete": True, "kernel": "7.4.0", "time": 1, "errors": [], "tunnels": tunnels,
+        "nodes": [
+            node(0, "Desktop", ports=[port(1, route=1), port(3, route=3)],
+                 adapters=[(1, "Lane 0"), (5, "DisplayPort IN"), (7, "Host Interface"), (9, "PCIe Down")]),
+            node(1, "Dock", "0-0", 1, [port(1, True), port(7, route=0x701)], [(11, "DisplayPort OUT")]),
+            node(0x701, EVIL, "0-1", 7, [port(1, True), port(7, route=0x70701)]),
+            node(0x70701, "beta", "0-701", 7, kind="xdomain"),
+            node(3, "gamma", "0-0", 3, kind="xdomain"),
+        ],
+    }
+
+
+def problem(message):
+    return {"severity": "warning", "message": message, "domain": 0, "route": 0, "adapter": None, "retimer": None,
+            "timestamp": None, "reference": None, "host": "alpha", "node": "0-0", "time": None}
+
+
+def create_page(tunnels):
+    data = lab.combine([host(tunnels)])
+    data["log"] = [{"host": "alpha", "time": 1, "timestamp": 1, "level": 6, "text": "hello from the kernel"}]
+    data["checks"] = [{"host": "alpha", "findings": [problem("something is wrong")], "skipped": [], "trace": None,
+                       "rules": None}]
+    data["registers"] = [{"host": "alpha", "device": "0-0", "uuid": host([])["nodes"][0]["uuid"], "adapter": 5,
+                          "space": "path", "retimer": None, "time": 1, "registers": []}]
+    return page.render(data).replace("<head>", ERRORS, 1)
+
+
+@unittest.skipUnless(shutil.which("geckodriver") and shutil.which("firefox"), "needs Firefox and geckodriver")
+class Page(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        lab.check_host(host(TUNNELS))  # This is what the agents send
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server.pages = {"/": create_page(TUNNELS), "/empty": create_page([])}
+        cls.addClassCleanup(cls.server.server_close)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.server.shutdown)
+        cls.browser = Browser()
+        cls.addClassCleanup(cls.browser.close)
+
+    def open(self, name="/", **size):
+        address = f"http://127.0.0.1:{self.server.server_address[1]}"
+        # Nothing is remembered from the previous test.
+        self.browser.open(f"{address}/nothing", **size)
+        self.browser.run("sessionStorage.clear(); localStorage.clear()")
+        self.browser.open(address + name, **size)
+        self.click("#tab-tunnels")
+        self.addCleanup(lambda: self.assertEqual(self.browser.run("return window.failures"), []))
+
+    def click(self, selector, at=0):
+        self.browser.run("""document.querySelectorAll(arguments[0])[arguments[1]]
+            .dispatchEvent(new MouseEvent("click", {bubbles: true}))""", selector, at)
+        self.browser.drawn()
+
+    def texts(self, selector):
+        return self.browser.run(
+            "return [...document.querySelectorAll(arguments[0])].map(e => e.textContent)", selector)
+
+    def drawings(self):
+        """Returns what is in each drawing: the routers, the adapters, and HopIDs of each path."""
+        return self.browser.run("""
+            const texts = (e, what) => [...e.querySelectorAll(what)].map(t => t.textContent);
+            return [...document.querySelectorAll("#tunnels .paths svg")].map(s => {
+              const rows = new Map();
+              for (const t of s.querySelectorAll("text.label")) {
+                const y = t.getAttribute("y");
+                rows.set(y, [...(rows.get(y) || []), t.textContent.replace("HopID ", "")]);
+              }
+              return {routers: texts(s, "text.minor"), adapters: texts(s, ".adapter text"),
+                      hops: [...rows.values()], wrong: texts(s, "text.wrong"),
+                      ends: s.querySelectorAll(".end").length, peers: s.querySelectorAll(".peer").length};
+            });""")
+
+    def test_topology(self):
+        self.open()
+        names = self.texts("#map .node text.name")
+        self.assertEqual(sorted(n for n in names if "script" not in n), ["Desktop", "Dock", "beta", "gamma"])
+        self.assertEqual(len(names), 5)
+        self.assertEqual(len(self.texts("#map .edge")), 4)
+        # Names of the devices are never part of the page.
+        self.assertEqual(self.texts("#evil"), [])
+
+    def test_tabs(self):
+        self.open()
+        self.click("#map .hostbox")  # The log is of what is selected
+        tabs = self.browser.run("return [...document.querySelectorAll('#tabs button')].filter(b => !b.hidden)"
+                                ".map(b => [b.id, b.getAttribute('aria-controls')])")
+        self.assertEqual([pane for _, pane in tabs], ["problems", "tunnels", "links", "registers", "log"])
+        for tab, pane in tabs:
+            with self.subTest(tab=tab):
+                self.click(f"#{tab}")
+                self.assertEqual(self.browser.run("return [...document.querySelectorAll('.pane')]"
+                                                  ".filter(p => p.offsetHeight).map(p => p.id)"), [pane])
+        self.assertIn("something is wrong", self.texts("#problems")[0])
+        self.assertIn("hello from the kernel", self.texts("#log")[0])
+
+    def test_no_tunnels(self):
+        self.open("/empty")
+        self.assertEqual(self.texts("#tunnels"), ["No tunnels"])
+
+    def test_paths(self):
+        self.open()
+        display, stream, forwarded, broken = self.drawings()
+        self.assertEqual(display, {
+            "routers": ["0-0", "0-1"], "adapters": ["5", "1", "1", "11"],
+            "hops": [["9", "9", "9"], ["8", "10", "8"], ["8", "12", "8"]], "wrong": [], "ends": 3, "peers": 0})
+        self.assertEqual(stream, {
+            "routers": ["0-0", "0-1", "0-701", "0-70701"], "adapters": ["7", "1", "1", "7", "1", "7"],
+            "hops": [["1", "13", "14", "15"], ["2", "18", "17", "16"]], "wrong": [], "ends": 2, "peers": 1})
+        self.assertEqual(forwarded, {
+            "routers": ["0-3", "0-0", "0-1"], "adapters": ["3", "1"], "hops": [["19", "20"]], "wrong": [],
+            "ends": 1, "peers": 2})
+        self.assertEqual((broken["hops"], broken["wrong"]),
+                         ([["8", "21 ≠ 22", "8"], ["8", "23", "8"]], ["21 ≠ 22"]))
+
+    def test_hide_paths(self):
+        self.open()
+        heights = "return [...document.querySelectorAll('.paths')].map(e => e.offsetHeight > 0)"
+        self.assertEqual(self.browser.run(heights), [True] * 4)
+        self.click("#show-paths")
+        self.assertEqual(self.browser.run(heights), [False] * 4)
+        self.browser.reload()
+        self.assertEqual(self.browser.run(heights), [False] * 4)
+
+    def test_paths_fit(self):
+        for width in 1280, 1500, 1920:
+            with self.subTest(width=width):
+                self.open(width=width)
+                self.browser.drawn()
+                size, needed = self.browser.run(
+                    "const p = document.getElementById('tunnels'); return [p.clientWidth, p.scrollWidth]")
+                self.assertGreater(size, 500)
+                self.assertEqual(needed, size)
+                # The names stay inside the boxes, and the HopIDs between them.
+                self.assertEqual(self.browser.run("""
+                    const bad = [];
+                    for (const s of document.querySelectorAll("#tunnels .paths svg")) {
+                      const boxes = [...s.querySelectorAll("rect.box")].map(b => b.getBoundingClientRect());
+                      s.querySelectorAll("text.name").forEach((t, i) => {
+                        if (t.getBoundingClientRect().right > boxes[i].right) bad.push(t.textContent);
+                      });
+                      for (const t of s.querySelectorAll("text.label")) {
+                        const r = t.getBoundingClientRect();
+                        if (boxes.some(b => r.right > b.left && r.left < b.right)) bad.push(t.textContent);
+                      }
+                    }
+                    return bad;"""), [])
+
+    def test_select_tunnel(self):
+        self.open()
+        self.click("#tunnels tbody tr")
+        details = self.texts("#details dt"), self.texts("#details dd")
+        found = dict(zip(*details))
+        self.assertEqual((found["Link rate"], found["Lanes"]), ("8100 Mb/s", "4"))
+        self.assertEqual(self.browser.run("return document.querySelectorAll('#map .tunnel.traced').length"), 1)
+
+    def test_select_adapter(self):
+        self.open()
+        self.click("#tunnels .adapter")
+        self.assertEqual(self.browser.run("return document.querySelector('[aria-selected=true]').id"),
+                         "tab-registers")
+        self.assertEqual(self.texts("#reg-place"), ["alpha 0-0 adapter 5"])
+        self.assertEqual(self.browser.run("return document.getElementById('reg-space').value"), "path")
+        self.assertEqual(self.texts("#details h2"), ["DisplayPort tunnel"])
+
+
+if __name__ == "__main__":
+    unittest.main()
