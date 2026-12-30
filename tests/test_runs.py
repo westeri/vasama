@@ -1193,7 +1193,7 @@ class Runs(unittest.TestCase):
         self.answer = lambda name, c: {"data": [self.data(c["ends"][0], c, latency=None, problem="nothing came")]} if (
             c["step"] == "latency") else {}
         run = self.run_test("data")
-        self.assertIn("latency could not be measured: nothing came", run["reason"])
+        self.assertEqual(run["reason"], "latency could not be measured: nothing came")
 
     def lose(self, *numbers):
         def answer(name, command):

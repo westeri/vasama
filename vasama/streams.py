@@ -362,7 +362,7 @@ def run_test(streams, ends, run, seconds, step="run"):
             os.waitpid(pid, 0)
             found = json.loads(data) if data else {"problem": "it got stuck"}
             result = results[device]
-            problem = "; ".join(filter(None, (result["problem"], found.pop("problem"))))
+            problem = "; ".join(dict.fromkeys(filter(None, (result["problem"], found.pop("problem")))))
             result.update(found, problem=problem)
             if function is not send and result["problem"]:
                 # Nobody reads what the others send.

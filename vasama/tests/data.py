@@ -83,7 +83,8 @@ class DataTest(Run):
         found, problem = self.make_step("latency", [0], [last], LATENCY_TIME, int(time.time() * 1000))
         latency = found[0] and found[0]["latency"]
         if problem or not latency:
-            problems = ", ".join(d["problem"] for d in found if d and d["problem"])
+            # Both ends get stuck if one of them does.
+            problems = ", ".join(dict.fromkeys(d["problem"] for d in found if d and d["problem"]))
             raise Fatal(f"latency could not be measured: {problems or problem or 'no result'}")
         with self.lock:
             self.results["latency"] = latency
