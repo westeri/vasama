@@ -817,7 +817,8 @@ function interactive(e, name, tip, select) {
 const hasLog = live || (lab.log && lab.log.length > 0);
 const hasTrace = live || (lab.traces && lab.traces.length > 0);
 let traceHosts = [], traceId = null;
-let traceTime = past;  // Shows what was traced then if none of them is selected, null is the newest
+const traceStart = live ? past : null;  // There are not that many in a report
+let traceTime = traceStart;  // Shows what was traced then if none of them is selected, null is the newest
 let logHosts = [], logTime = null;  // Where to open the log
 const hasSaved = live && typeof lab.saved_since === "number";
 let leaving = false;
@@ -862,7 +863,7 @@ function logOf(names, time = null) {
   if (hasTrace && names.join() !== traceHosts.join()) {
     traceHosts = names;
     traceId = null;
-    traceTime = past;
+    traceTime = traceStart;
     if (tab === "trace") showTrace();
   }
   if (!hasLog) return;
@@ -1066,10 +1067,51 @@ function drawCompare(results, { registers, added, removed, hidden }, before, aft
   if (!registers.length && !added.length && !removed.length) add(box, "p", {}, "Nothing is different.");
   if (hidden) add(results, "p", {}, `${count(hidden, "register")} that can change all the time or ${hidden === 1 ? "is" : "are"} not known ${hidden === 1 ? "is" : "are"} not shown.`);
 }
+// The report is about a test, or how a host was at the time that is shown.
+function reportAction(query, name, peers = []) {
+  const time = query.run ? [] : [[600, "10 minutes"], [3600, "1 hour"], [24 * 3600, "1 day"], [7 * 24 * 3600, "1 week"]];
+  return {
+    title: `Create report of ${name}`, ok: "Download", noLogin: true, command: {},
+    text: "One page with the topology, problems, registers, kernel log, trace, history and tests. It can be opened in a browser " +
+          "without the collector.",
+    form: box => {
+      if (time.length) {
+        const list = add(add(box, "label", {}, "Kernel log and history before this"), "select", { id: "report-before" });
+        for (const [value, text] of time) add(list, "option", { value }, text);
+      }
+      if (peers.length) {
+        const label = add(box, "label", { class: "check" });
+        add(label, "input", { type: "checkbox", id: "report-peers" }).checked = true;
+        label.append(`Also ${peers.join(" and ")}`);
+      }
+      add(box, "p", { class: "what" }, "Nothing is hidden. This has names of the hosts and users, UUIDs, network addresses and serial numbers, and the kernel log can have anything. Check it before giving it to anyone else.");
+    },
+    run: async () => {
+      const values = new URLSearchParams(query);
+      if (time.length) values.set("before", $("report-before").value);
+      if (peers.length && $("report-peers").checked) for (const p of peers) values.append("host", p);
+      try {
+        const response = await fetch(`/api/report?${values}`);
+        if (response.status !== 200) throw new Error(await response.text() || `error ${response.status}`);
+        const url = URL.createObjectURL(await response.blob());
+        const link = add(document.body, "a", { href: url, download: response.headers.get("Content-Disposition").match(/"(.*)"/)[1] });
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (err) { return { again: true, done: false, message: `Not created: ${err.message}`, margins: [] }; }
+      return { done: true, message: "", margins: [] };
+    },
+  };
+}
+function reportOf(h) {
+  const peers = [...new Set(lab.connections.filter(ends => ends.some(e => e.host === h.name)).flat().map(e => e.host))].filter(n => n !== h.name);
+  return { ...reportAction({ host: h.name, ...(past !== null && { time: past }) }, h.name, peers), where: "Report for others", button: "Create" };
+}
 const STATE_REASONS = { change: "", failed: " because of the failure", saved: " by user" };
 function stateActions(h) {
   const saved = !h.state ? [] : [compareAction(h), { where: stateRow(h), title: `Download state of ${h.name}`, button: "Download",
                                  go: () => download(`/api/state?id=${h.state.id}`) }];
+  if (live) saved.push(reportOf(h));
   if (past !== null || !h.saveable) return saved;
   return [{
     where: "Save a new state", title: `Save a new state of ${h.name}`, ok: "Save", button: "Save", noLogin: true,
@@ -1879,6 +1921,7 @@ async function askRun(path, data, password) {
   return await response.json();
 }
 async function readJson(url) {
+  if (!live) throw new Error("not in the report");
   const response = await fetch(url);
   if (response.status !== 200) throw new Error(`error ${response.status}`);
   return await response.json();
@@ -2021,11 +2064,18 @@ function drawNotes(box) {
 }
 async function openRun(id) {
   let run;
-  try { run = await readJson(`/api/runs?id=${id}`); } catch { return; }
+  try { run = live ? await readJson(`/api/runs?id=${id}`) : lab.runs.find(r => r.id === id); } catch { return; }
   const { settings, results, time, who } = run;
   const kernels = Object.entries(results.kernels).map(([host, kernel]) => `${host} ${kernel || "unknown"}`).join(", ");
   change({ title: run.title, ok: "Close", margining: true, device: "", where: " Link", command: {}, tests: settings.margins, draw: () => {},
            noLogin: !run.progress, results: [],
+           form: box => {
+             if (!live || run.progress) return;
+             add(box, "button", { type: "button", title: "One file that can be given to others" }, "Create report").addEventListener("click", () => {
+               $("change").addEventListener("close", () => change(reportAction({ run: id }, run.title)), { once: true });
+               $("change").close();
+             });
+           },
            text: `Started ${marginTime(time)} by ${who}. ${settingsText(run)}Kernels: ${kernels}.` });
   const status = $("change-status"), action = current;
   let result;
@@ -2208,7 +2258,7 @@ function selectHost(name, time = null) {
       ["Domains", h.nodes.filter(n => n.kind === "router" && n.route === 0).length],
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
       ["Problems", h.errors.join("; ")],
-      ["State", past !== null && !h.state ? "not saved" : null],
+      ["State", live && past !== null && !h.state ? "not saved" : null],
     ], null, [...hostTests(h), ...stateActions(h)]);
     opened = `host ${name}`;
   }
@@ -2965,9 +3015,9 @@ if (lab.history) {
   $("tab-history").hidden = false;
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem("history")); } catch { }
-  if (saved) $("history-show").value = saved.show;
+  if (live && saved) $("history-show").value = saved.show;
   // What is in the page is enough if nothing else was asked for.
-  if (saved && (saved.show || (past === null && saved.count > HISTORY_COUNT))) {
+  if (live && saved && (saved.show || (past === null && saved.count > HISTORY_COUNT))) {
     showHistory(past === null ? Math.max(saved.count, HISTORY_COUNT) : HISTORY_COUNT, saved.top);
   } else {
     drawHistory(lab.history);
@@ -2975,6 +3025,7 @@ if (lab.history) {
     moreBefore = past === null ? lab.history.length >= HISTORY_COUNT : lab.history.length - later >= HISTORY_COUNT / 2;
     moreAfter = past !== null && later >= HISTORY_COUNT / 2;
   }
+  if (!live) moreBefore = moreAfter = false;
   $("history-show").addEventListener("change", () => showHistory());
   historyBox.addEventListener("scroll", extendHistory);
   // The page is loaded again when something changes.
@@ -3021,10 +3072,18 @@ if (past !== null) {
   $("past").hidden = false;
   $("past-text").textContent = hosts.length ? `This is how it was on ${new Date(past * 1000).toLocaleString()}`
     : `Nothing was saved before ${new Date(past * 1000).toLocaleString()}`;
+  if (lab.report) {
+    const { title, since, log_since, test } = lab.report, clock = time => new Date(time * 1000).toLocaleString();
+    document.title = `${title} · ${document.title}`;
+    $("past-text").textContent = `Report of ${title.replace(/^T/, test ? "t" : "T")}, ${clock(past)}`;
+    add($("past-text"), "span", { class: "what" }, (log_since ? `History starts from ${clock(since)}, and the kernel log from ${clock(log_since)} because it is long`
+      : `Kernel log and history start from ${clock(since)}`));
+    for (const button of $("past").querySelectorAll("button")) button.hidden = true;
+  }
   // What happened then. The devices are more interesting than the tunnels through them.
   const then = lab.history.filter(e => e.time <= past && past - e.time < 1);
   const main = then.find(e => e.action === "note") || then.filter(e => !e.what.endsWith(" tunnel")).pop() || then[0];
-  if (main) {
+  if (main && live) {
     const what = main.action === "note" ? main.what : `${main.host}: ${main.what} ${main.action}`;
     add($("past-text"), "span", { class: "what" }, `${what}${then.length > 1 ? ` and ${then.length - 1} more` : ""}`);
   }
@@ -3142,7 +3201,7 @@ async function findLog(extra = {}) {
     return response.json();
   }
   const { before, before_id, newer, newer_id } = extra;
-  const messages = lab.log.map((m, id) => ({ ...m, id })).filter(m =>
+  const messages = lab.log.map((m, i) => ({ ...m, id: i + 1 })).filter(m =>
     (before === undefined || m.time < before || (m.time === before && m.id < before_id)) &&
     (newer === undefined || m.time > newer || (m.time === newer && m.id > newer_id)) &&
     logHosts.includes(m.host) && m.text.toLowerCase().includes(text.toLowerCase()) &&
@@ -4070,8 +4129,8 @@ const showSavedTrace = restoreTrace();
 // Tests that the collector has run, and the ones that are running now.
 async function showRuns() {
   let runs;
-  try { runs = await readJson("/api/runs"); } catch (err) { $("tests").textContent = `Could not get the tests: ${err.message}`; return; }
-  if (past !== null) runs = runs.filter(r => r.time <= past);
+  try { runs = live ? await readJson("/api/runs") : lab.runs; } catch (err) { $("tests").textContent = `Could not get the tests: ${err.message}`; return; }
+  if (live && past !== null) runs = runs.filter(r => r.time <= past);
   const marks = { passed: "✓ ", failed: "✗ ", interrupted: "⚠ " };
   table("tests", ["Started", "Test", "Result", "Measured", "Time"], runs.map(r => ({
     what: r, run: () => openRun(r.id),
@@ -4152,6 +4211,9 @@ drawSwitches();
 if (live) {
   $("tab-tests").hidden = false;
   if ((lab.running || []).length) $("tab-tests").textContent = `Tests (${lab.running.length} running)`;
+  showRuns();
+} else if (lab.runs && lab.runs.length) {
+  $("tab-tests").hidden = false;
   showRuns();
 }
 

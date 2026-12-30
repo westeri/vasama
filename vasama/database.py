@@ -226,6 +226,14 @@ class Database:
         return (self.events(count // 2, show, newer=place)
                 + self.events(count // 2, show, before=place))
 
+    def events_between(self, since, until, limit):
+        """Returns what has happened between the times, the newest first."""
+        with self.lock:
+            rows = self.connection.execute(
+                f"SELECT {', '.join(EVENT)} FROM events WHERE time BETWEEN ? AND ? "
+                "ORDER BY time DESC, id DESC LIMIT ?", (since, until, limit)).fetchall()
+        return [dict(zip(EVENT, row)) for row in rows]
+
     def offline_since(self, host, time):
         """Returns when the host went offline, None if it was online at the given time.
 
@@ -589,6 +597,17 @@ class Database:
                 (host, since, until)).fetchall()
         return [dict(zip(("time", "timestamp", "level", "text"), row[1:])) for row in rows
                 if row[0] == rows[-1][0]]
+
+    def log_between(self, hosts, since, until, limit):
+        """Returns the kernel log of the hosts between the times, the oldest first. If there are more
+        messages than the limit only the newest ones are returned."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT host, log.time, timestamp, level, text FROM log JOIN boots ON boots.id = log.boot "
+                f"WHERE host IN ({', '.join('?' * len(hosts))}) AND log.time BETWEEN ? AND ? "
+                "ORDER BY log.time DESC, log.boot DESC, seq DESC LIMIT ?",
+                (*hosts, since, until, limit)).fetchall()
+        return [dict(zip(("host", "time", "timestamp", "level", "text"), row)) for row in reversed(rows)]
 
     def add_run(self, run):
         """Returns ID of the test."""

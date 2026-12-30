@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: MIT
+"""Creates a report of a problem. It is one page that can be opened without the collector."""
+
+import json
+import re
+import time
+
+from . import lab, page, registers, tests, traces
+
+AFTER = 60  # Seconds after the moment, the kernel log can tell more then
+BEFORE_TEST = 60
+MAX_BEFORE = 7 * 24 * 3600
+MAX_MESSAGES = 20000
+MAX_EVENTS = 1000
+MAX_RUNS = 50
+
+
+def read_state(database, host):
+    """Returns the saved state of the host with tbtools, None if there is none."""
+    if not host["state"]:
+        return None
+    try:
+        import tbtools
+    except ImportError:
+        return None
+    found = database.find_state(host["state"]["id"])
+    try:
+        return found and tbtools.State.parse(found[2].decode())
+    except ValueError:
+        return None  # The problems tell about this
+
+
+def find_trace(database, name, check, state, since, until):
+    """Returns the trace that was checked, or the last one that there is."""
+    number = check.get("trace") or (database.trace_at(name, since, until) or (None,))[0]
+    trace = number and database.find_trace(number)
+    if trace and trace["entries"]:
+        return {k: trace[k] for k in ("host", "time", "entries", "registers", "lost")}
+    return state and traces.from_state(name, state)
+
+
+def find_runs(database, names, since, until, number):
+    """Returns the test, or all of them that were run between the times if it is None."""
+    if number is not None:
+        return database.runs(1, number)
+    found = [r["id"] for r in database.runs(MAX_RUNS)
+             if r["time"] <= until and (r["end"] or until) >= since and not names.isdisjoint(r["hosts"])]
+    return [r for i in found for r in database.runs(1, i)]
+
+
+def collect(collector, names, when=None, before=600, number=None):
+    """Returns everything that is in the report. Raises ValueError if it cannot be created.
+
+    If number is given this is about that test, otherwise how the hosts were at the given time.
+    """
+    database = collector.database
+    title = None
+    if number is not None:
+        run = next(iter(database.runs(1, number)), None)
+        if run is None:
+            raise ValueError("there is no such test")
+        names, when, title = run["hosts"], run["end"] or time.time(), run["title"]
+        before = when - run["time"] + BEFORE_TEST
+    elif when is None:
+        when = round(time.time() + 0.1, 1)  # The last topology can be rounded to be after this
+    names = set(names)
+    since, until = when - before, when + AFTER
+    # The results of the checks are kept in the collector, so this must not change them.
+    data = json.loads(json.dumps(collector.past_lab(when)))
+    hosts = [h for h in data["hosts"] if h["name"] in names]
+    if not hosts:
+        raise ValueError("nothing was saved of the host before that")
+    checks = [c for c in data["checks"] if c["host"] in names]
+    found, traced = [], []
+    for host in hosts:
+        state = read_state(database, host)
+        if state:
+            found += registers.from_state(host["name"], state)
+        check = next(c for c in checks if c["host"] == host["name"])
+        trace = find_trace(database, host["name"], check, state, since, until)
+        if trace:
+            traced.append(trace)
+        # These are only in the collector.
+        del host["state"]
+        for node in host["nodes"]:
+            node.pop("peer", None)
+    messages = database.log_between([h["name"] for h in hosts], since, until, MAX_MESSAGES)
+    return {
+        **lab.combine(hosts), "checks": checks, "past": when,
+        "report": {"title": title or ", ".join(h["name"] for h in hosts), "since": since,
+                   "test": number is not None,
+                   "log_since": messages[0]["time"] if len(messages) == MAX_MESSAGES else None},
+        "log": messages, "registers": found, "traces": traced,
+        "history": [e for e in database.events_between(since, until, MAX_EVENTS)
+                    if not e["host"] or e["host"] in names],
+        "runs": find_runs(database, names, since, until, number),
+        "tests": [t.describe() for t in tests.TESTS.values()],
+    }
+
+
+def create(collector, names, when=None, before=600, number=None):
+    """Returns name of the file and the page."""
+    data = collect(collector, names, when, before, number)
+    name = "-".join(h["name"] for h in data["hosts"])
+    clock = time.strftime("%Y%m%d-%H%M%S", time.localtime(data["past"]))
+    return f"vasama-{re.sub(r'[^a-zA-Z0-9_.-]', '_', name)[:80]}-{clock}.html", page.render(data, is_readable=True)

@@ -22,6 +22,7 @@ devices, or to each other.
   Tests of the hosts: suspend and resume. Tests of the switches: unplug and
   plug, and other devices during suspend
 - Cables can be changed from the page if there is a switch for them
+- Report of a problem as one page that can be given to others
 - Everything is in one SQLite database, and states of the hosts can be downloaded for
   the tools in [tbtools](https://github.com/intel/tbtools)
 
@@ -119,6 +120,16 @@ kept.
 
 The states have UUIDs and other details that identify the devices, and the kernel log
 and trace can have even more. Check them before giving them to anyone else.
+
+## Reports
+
+To tell others about a problem use "Report for others" in the details of a host, or
+"Create report" in the results of a test. It is one page that has the topology, problems, registers,
+kernel log, trace, history and tests, and it can be opened in any browser without the collector. To
+get it from an earlier moment, open that first.
+
+Nothing is hidden, so check it before giving it to anyone else. It has names of the hosts and users, UUIDs,
+network addresses and serial numbers. The kernel log can have anything.
 
 ## Kernel log
 

@@ -109,6 +109,8 @@ class Browser:
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         contents = self.server.pages.get(self.path)
+        if self.path.startswith("/api/"):
+            self.server.asked.append(self.path)
         self.send_response(404 if contents is None else 200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
@@ -210,13 +212,33 @@ def create_page(tunnels):
     return page.render(data).replace("<head>", ERRORS, 1)
 
 
+def create_report():
+    data = lab.combine([{**host(TUNNELS), "online": True, "last_seen": 0}])
+    run = {"id": 3, "time": 5, "end": 8, "test": "reset", "who": "user", "title": "Test reset of alpha", "link": {},
+           "hosts": ["alpha"], "settings": {}, "outcome": "failed", "reason": "it is gone", "summary": "1 of 2",
+           "results": {"kernels": {"alpha": "7.4.0"}, "failures": [], "kernel": [], "values": [
+               {"label": "Time", "unit": "s", "time": 6, "value": 2.5}]}}
+    packet = {"time": 7, "sent": True, "type": "Read Request", "dropped": False, "domain": 0, "route": "0",
+              "adapter": None, "space": "Router", "offset": 4, "name": "ROUTER_CS_4", "task": "x", "registers": []}
+    data.update({
+        "past": 8, "report": {"title": run["title"], "since": 1, "log_since": None, "test": True},
+        "log": [{"host": "alpha", "time": 7, "timestamp": 7, "level": 4, "text": "it went away"}],
+        "checks": [{"host": "alpha", "findings": [problem("something is wrong")], "skipped": [], "trace": 1, "rules": None}],
+        "registers": [], "runs": [run], "tests": [],
+        "traces": [{"host": "alpha", "time": 7, "entries": [packet], "registers": [], "lost": 0}],
+        "history": [{"id": 1, "time": 7, "host": "alpha", "action": "removed", "what": "Dock", "details": ""}],
+    })
+    return page.render(data).replace("<head>", ERRORS, 1)
+
+
 @unittest.skipUnless(shutil.which("geckodriver") and shutil.which("firefox"), "needs Firefox and geckodriver")
 class Page(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         lab.check_host(host(TUNNELS))  # This is what the agents send
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        cls.server.pages = {"/": create_page(TUNNELS), "/empty": create_page([]),
+        cls.server.asked = []
+        cls.server.pages = {"/": create_page(TUNNELS), "/report": create_report(), "/empty": create_page([]),
                             "/earlier": create_page([earlier(t) for t in TUNNELS])}
         cls.addClassCleanup(cls.server.server_close)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -279,6 +301,33 @@ class Page(unittest.TestCase):
                                                   ".filter(p => p.offsetHeight).map(p => p.id)"), [pane])
         self.assertIn("something is wrong", self.texts("#problems")[0])
         self.assertIn("hello from the kernel", self.texts("#log")[0])
+
+    def test_report(self):
+        """Everything works without the collector."""
+        self.open("/report")
+        self.assertIn("Report of test reset of alpha", self.texts("#past-text")[0])
+        self.assertEqual(self.browser.run("return [...document.querySelectorAll('#past button')]"
+                                          ".filter(b => b.offsetHeight).length"), 0)
+        self.click("#map .hostbox")
+        self.assertEqual(self.browser.run("return [...document.querySelectorAll('#details button')]"
+                                          ".map(b => b.textContent)"), [])
+        for tab, text in (("log", "it went away"), ("history", "Dock"), ("trace", "ROUTER_CS_4"), ("tests", "it is gone"),
+                          ("problems", "something is wrong")):
+            with self.subTest(tab=tab):
+                self.click(f"#tab-{tab}")
+                self.assertIn(text, self.texts(f"#{tab}")[0])
+        self.click("#tab-tests")
+        self.click("#tests tbody tr")
+        self.assertIn("Test reset of alpha", self.texts("#change-title"))
+        self.assertIn("it is gone", self.texts("#change-status")[0])
+        self.assertEqual(self.texts("#change-form button"), [])
+        self.assertEqual(len(self.texts("#change-margins svg")), 1)
+        # The log is what an event opens.
+        self.click("#change-cancel")
+        self.click("#tab-history")
+        self.click("#history tbody tr")
+        self.assertIn("it went away", self.texts("#log")[0])
+        self.assertEqual(self.server.asked, [])
 
     def test_no_tunnels(self):
         self.open("/empty")

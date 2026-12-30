@@ -30,7 +30,7 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, database, export, history, image, kernellog, lab, links, page,
-               power, registers, states, streams, suspend, switches, tests, traces)
+               power, registers, report, states, streams, suspend, switches, tests, traces)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -1293,6 +1293,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
         host, created, contents = found
         self.download(contents, host, created, "json", "application/json")
 
+    def create_report(self, query):
+        """Gives a report as a file. It is about a test, or how the hosts were at the given time."""
+        def number(name, pattern="[0-9]{1,11}"):
+            value = query.get(name, [None])[0]
+            if value is not None and not re.fullmatch(pattern, value, flags=re.ASCII):
+                raise ValueError(f"invalid {name}")
+            return value
+
+        try:
+            run, when = number("run"), number("time", r"[0-9]{1,11}(\.[0-9]{1,6})?")
+            before = int(number("before") or 600)
+            if not 0 < before <= report.MAX_BEFORE:
+                raise ValueError("invalid before")
+            if run is None and "host" not in query:
+                raise ValueError("no hosts")
+            name, contents = report.create(
+                self.server.collector, query.get("host", []), None if when is None else float(when), before,
+                None if run is None else int(run))
+        except ValueError as err:
+            self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
+            return
+        self.reply(http.HTTPStatus.OK, contents.encode(), "text/html; charset=utf-8",
+                   [("Content-Disposition", f'attachment; filename="{name}"')])
+
     def compare_states(self, query):
         numbers = [query.get(k, [""])[0] for k in ("before", "after")]
         if not all(re.fullmatch("[0-9]{1,18}", n) for n in numbers):
@@ -1477,6 +1501,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_state(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/compare":
             self.compare_states(urllib.parse.parse_qs(url.query))
+        elif url.path == "/api/report":
+            self.create_report(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/latency":
             self.find_latency(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/speeds":
