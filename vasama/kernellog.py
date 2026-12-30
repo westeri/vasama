@@ -18,8 +18,10 @@ SLEPT = 0.1  # More than the time between reading two clocks
 MAX_TEXT = 2000
 WARNING = 4
 
-# The rest of the log can have anything about the system so it is not sent by default.
-RELATED = re.compile(r"thunderbolt|usb4|typec|ucsi|pciehp|PM: (suspend|hibernat)", re.IGNORECASE)
+# The rest of the log can have anything about the system, so there is an option to send only these.
+# Devices behind the PCIe tunnels are seen only from the PCI messages.
+RELATED = re.compile(r"thunderbolt|usb4|typec|ucsi|pciehp|PM: (suspend|hibernat)|^(pci|pci_bus|pcieport) [0-9a-f]{4}:",
+                     re.IGNORECASE)
 
 MESSAGE = {"seq": int, "time": (int, float), "timestamp": (int, float), "level": (int, type(None)),
            "text": str}
@@ -36,8 +38,8 @@ def unescape(text):
     return raw.decode(errors="replace")
 
 
-def parse_record(record, everything=False):
-    """Returns message from a single record, None if it is not interesting."""
+def parse_record(record, everything=True):
+    """Returns message from a single record, None if it is not wanted."""
     header, separator, text = record.partition(b";")
     try:
         priority, seq, usecs = (int(v) for v in header.split(b",")[:3])
@@ -66,7 +68,7 @@ def clock_offset(path=CLOCKS):
 
 
 class KernelLog:
-    def __init__(self, everything=False, path="/dev/kmsg", boot_id=BOOT_ID):
+    def __init__(self, everything=True, path="/dev/kmsg", boot_id=BOOT_ID):
         self.everything = everything
         with open(boot_id, encoding="ascii") as f:
             self.boot = f.read().strip()

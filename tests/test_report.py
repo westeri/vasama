@@ -29,8 +29,11 @@ class Report(unittest.TestCase):
         self.now = time.time()
         boot = "11111111-2222-3333-4444-555555555555"
         self.database.add_log("lab2", boot, [
-            {"seq": i, "time": self.now + when, "timestamp": 1.0, "level": 6, "text": text}
-            for i, (when, text) in enumerate(((-5000, "old one"), (-100, f"got UUID {PEER_UUID}"), (-50, "lab2 <b>")))])
+            {"seq": i, "time": self.now + when, "timestamp": when + 5000.0, "level": 6, "text": text}
+            for i, (when, text) in enumerate((
+                (-5000, "Command line: pcie_aspm=off"), (-100, f"got UUID {PEER_UUID}"), (-50, "lab2 <b>")))])
+        self.database.add_log("lab2", "earlier", [
+            {"seq": 0, "time": self.now - 9000, "timestamp": 1.0, "level": 6, "text": "earlier boot"}])
         self.database.add_events(self.now - 90, "lab2", [("changed", "Hub", "authorized")])
         self.database.add_events(self.now - 90, "other", [("changed", "Dock", "authorized")])
         self.number = self.database.add_run({
@@ -52,7 +55,8 @@ class Report(unittest.TestCase):
 
     def test_host(self):
         found = self.read("host=lab2")
-        self.assertEqual([m["text"] for m in found["log"]], [f"got UUID {PEER_UUID}", "lab2 <b>"])
+        self.assertEqual([m["text"] for m in found["log"]],
+                         ["Command line: pcie_aspm=off", f"got UUID {PEER_UUID}", "lab2 <b>"])
         self.assertEqual([e["what"] for e in found["history"] if e["action"] == "changed"], ["Hub"])
         self.assertEqual([r["id"] for r in found["runs"]], [self.number])
         self.assertEqual(len(found["traces"]), 1)
@@ -75,7 +79,7 @@ class Report(unittest.TestCase):
         found = self.read(f"run={self.number}")
         self.assertEqual(found["report"]["title"], "Test reset of link lab2 0-0 port 3")
         self.assertEqual(found["past"], self.database.runs(1, self.number)[0]["end"])
-        self.assertEqual([m["text"] for m in found["log"]], ["lab2 <b>"])
+        self.assertEqual(len(found["log"]), 3)
 
     def test_wrong(self):
         for query in ("", "host=x", "host=lab2&time=x", "host=lab2&before=0", "host=lab2&before=99999999", "run=99",
@@ -85,7 +89,8 @@ class Report(unittest.TestCase):
         self.assertEqual(self.get("/api/report?host=lab2", b"wrong")[0], 401)
 
     def test_long_log(self):
-        with unittest.mock.patch.object(report, "MAX_MESSAGES", 1):
+        # The command line is always there.
+        with unittest.mock.patch.multiple(report, MAX_MESSAGES=1, BOOT_MESSAGES=1):
             found = self.read("host=lab2")
-        self.assertEqual([m["text"] for m in found["log"]], ["lab2 <b>"])
+        self.assertEqual([m["text"] for m in found["log"]], ["Command line: pcie_aspm=off", "lab2 <b>"])
         self.assertAlmostEqual(found["report"]["log_since"], self.now - 50, delta=1)

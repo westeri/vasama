@@ -907,7 +907,7 @@ def run(args):
         else:
             crashes = kernellog.saved_crashes()
             try:
-                log_reader = kernellog.KernelLog(args.full_log)
+                log_reader = kernellog.KernelLog(not args.short_log)
             except OSError as err:
                 log(f"Failed to open the kernel log: {err}")
     except (OSError, ValueError) as err:

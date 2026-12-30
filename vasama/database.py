@@ -621,16 +621,18 @@ class Database:
         return [dict(zip(("time", "timestamp", "level", "text"), row[1:])) for row in rows
                 if row[0] == rows[-1][0]]
 
-    def log_between(self, hosts, since, until, limit):
-        """Returns the kernel log of the hosts between the times, the oldest first. If there are more
-        messages than the limit only the newest ones are returned."""
+    def log_between(self, host, since, until, limit, newest=True):
+        """Returns the kernel log of the host between the times, the oldest first. If there are more
+        messages than the limit only the newest, or the oldest ones are returned."""
+        order = "DESC" if newest else "ASC"
         with self.lock:
             rows = self.connection.execute(
                 "SELECT host, log.time, timestamp, level, text FROM log JOIN boots ON boots.id = log.boot "
-                f"WHERE host IN ({', '.join('?' * len(hosts))}) AND log.time BETWEEN ? AND ? "
-                "ORDER BY log.time DESC, log.boot DESC, seq DESC LIMIT ?",
-                (*hosts, since, until, limit)).fetchall()
-        return [dict(zip(("host", "time", "timestamp", "level", "text"), row)) for row in reversed(rows)]
+                "WHERE host = ? AND log.time BETWEEN ? AND ? "
+                f"ORDER BY log.time {order}, log.boot {order}, seq {order} LIMIT ?",
+                (host, since, until, limit)).fetchall()
+        return [dict(zip(("host", "time", "timestamp", "level", "text"), row))
+                for row in (reversed(rows) if newest else rows)]
 
     def add_run(self, run):
         """Returns ID of the test."""

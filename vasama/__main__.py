@@ -221,8 +221,10 @@ def main():
                          help="allow changes from the page, such as port reset, margining, tracing and suspend")
     command.add_argument("--allow-register-writes", action="store_true",
                          help="allow writing any register from the page, this can hang the host")
-    command.add_argument("--full-log", action="store_true",
-                         help="send the whole kernel log, not only messages about USB4 and warnings")
+    command.add_argument("--short-log", action="store_true",
+                         help="send only messages about USB4 and PCI, and warnings, from the kernel log")
+    # This is the default now, but it can be in the configuration of the hosts.
+    command.add_argument("--full-log", action="store_true", help=argparse.SUPPRESS)
     command.add_argument("--input", metavar="FILE",
                          help="send saved state instead, output of tbdump --export")
     command.set_defaults(run=agent)

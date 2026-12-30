@@ -137,12 +137,13 @@ kernel log, trace, history and tests, and it can be opened in any browser withou
 get it from an earlier moment, open that first.
 
 Nothing is hidden, so check it before giving it to anyone else. It has names of the hosts and users, UUIDs,
-network addresses and serial numbers. The kernel log can have anything.
+network addresses and serial numbers. The kernel log is there from the boot because the command line can
+tell what is wrong, and it can have anything.
 
 ## Kernel log
 
-Select a host or anything in it to see its kernel log. Only messages about USB4, and
-warnings and worse are sent. Use `--full-log` in the agent to send all of it.
+Select a host or anything in it to see its kernel log. Use `--short-log` in the agent
+to send only messages about USB4 and PCI, and warnings and worse.
 
 If the kernel crashes the last messages usually do not get to the collector. The agent
 sends them after the next boot if the kernel saved them with pstore, for example

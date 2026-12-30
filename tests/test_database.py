@@ -239,13 +239,16 @@ class KernelLog(unittest.TestCase):
              (10, 1.5, 6, "thunderbolt 0-1: new device found")),
             (b"4,11,1500000,-;something\\xc3\\xa4 failed", (11, 1.5, 4, "something\u00e4 failed")),
             (b"6,12,1500000,-;eth0: link up", None),
+            (b"6,14,1500000,-;pci 0000:02:01.0: enabling", (14, 1.5, 6, "pci 0000:02:01.0: enabling")),
+            (b"6,15,1500000,-;pci_bus 0000:02: resource 0", (15, 1.5, 6, "pci_bus 0000:02: resource 0")),
+            (b"6,16,1500000,-;igc 0000:03:00.0 eth0: pci 0000:03", None),
             (b"30,13,1500000,-;thunderbolt from user space", None),
             (b"garbage", None),
         ):
-            found = kernellog.parse_record(record)
+            found = kernellog.parse_record(record, everything=False)
             self.assertEqual(found and tuple(found[k] for k in ("seq", "timestamp", "level", "text")),
                              expected)
-        self.assertIsNotNone(kernellog.parse_record(b"6,12,1500000,-;eth0: link up", True))
+        self.assertIsNotNone(kernellog.parse_record(b"6,12,1500000,-;eth0: link up"))
 
     def test_saved_crashes(self):
         with tempfile.TemporaryDirectory() as directory:

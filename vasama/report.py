@@ -11,6 +11,7 @@ AFTER = 60  # Seconds after the moment, the kernel log can tell more then
 BEFORE_TEST = 60
 MAX_BEFORE = 7 * 24 * 3600
 MAX_MESSAGES = 20000
+BOOT_MESSAGES = 2000  # From the start of the boot if there are more, the command line is there
 MAX_EVENTS = 1000
 MAX_RUNS = 50
 
@@ -46,6 +47,24 @@ def find_runs(database, names, since, until, number):
     found = [r["id"] for r in database.runs(MAX_RUNS)
              if r["time"] <= until and (r["end"] or until) >= since and not names.isdisjoint(r["hosts"])]
     return [r for i in found for r in database.runs(1, i)]
+
+
+def read_log(database, names, since, when, until):
+    """Returns the kernel logs from the boot, and the time where the last part starts if they are too long."""
+    found, starts = [], []
+    for name in names:
+        # Rounding can move the first messages.
+        begin = min(since, (database.boot_time(name, when) or since) - 1)
+        messages = database.log_between(name, begin, until, MAX_MESSAGES)
+        if len(messages) == MAX_MESSAGES:
+            first = messages[0]["time"]
+            boot = [m for m in database.log_between(name, begin, first, BOOT_MESSAGES, newest=False)
+                    if m["time"] < first]
+            messages = boot + messages
+            starts.append(first)
+        found += messages
+    # The messages of one host stay in the same order.
+    return sorted(found, key=lambda m: m["time"]), max(starts, default=None)
 
 
 def collect(collector, names, when=None, before=600, number=None):
@@ -84,12 +103,12 @@ def collect(collector, names, when=None, before=600, number=None):
         del host["state"]
         for node in host["nodes"]:
             node.pop("peer", None)
-    messages = database.log_between([h["name"] for h in hosts], since, until, MAX_MESSAGES)
+    messages, log_since = read_log(database, [h["name"] for h in hosts], since, when, until)
     return {
         **lab.combine(hosts), "checks": checks, "past": when,
         "report": {"title": title or ", ".join(h["name"] for h in hosts), "since": since,
                    "test": number is not None,
-                   "log_since": messages[0]["time"] if len(messages) == MAX_MESSAGES else None},
+                   "log_since": log_since},
         "log": messages, "registers": found, "traces": traced,
         "history": [e for e in database.events_between(since, until, MAX_EVENTS)
                     if not e["host"] or e["host"] in names],

@@ -1094,7 +1094,7 @@ function reportAction(query, name, peers = []) {
           "without the collector.",
     form: box => {
       if (time.length) {
-        const list = add(add(box, "label", {}, "Kernel log and history before this"), "select", { id: "report-before" });
+        const list = add(add(box, "label", {}, "History before this"), "select", { id: "report-before" });
         for (const [value, text] of time) add(list, "option", { value }, text);
       }
       if (peers.length) {
@@ -3151,8 +3151,8 @@ if (past !== null) {
     const { title, since, log_since, test } = lab.report, clock = time => new Date(time * 1000).toLocaleString();
     document.title = `${title} · ${document.title}`;
     $("past-text").textContent = `Report of ${title.replace(/^T/, test ? "t" : "T")}, ${clock(past)}`;
-    add($("past-text"), "span", { class: "what" }, (log_since ? `History starts from ${clock(since)}, and the kernel log from ${clock(log_since)} because it is long`
-      : `Kernel log and history start from ${clock(since)}`));
+    add($("past-text"), "span", { class: "what" }, (log_since ? `History starts from ${clock(since)}, and the kernel log has only the start of the boot and what is after ${clock(log_since)} because it is long`
+      : `History starts from ${clock(since)}, and the kernel log from the boot`));
     for (const button of $("past").querySelectorAll("button")) button.hidden = true;
   }
   // What happened then. The devices are more interesting than the tunnels through them.
