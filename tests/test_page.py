@@ -319,6 +319,35 @@ class Page(unittest.TestCase):
         # Names of the devices are never part of the page.
         self.assertEqual(self.texts("#evil"), [])
 
+    def test_host_links(self):
+        """Speed of the link between the hosts must not be outside of the map."""
+        def connected(name, number, peer, hub):
+            uuid = "{:08x}-0000-0000-0000-00000000000f".format
+            nodes = [{**node(0, name, ports=[port(1), port(3)]), "uuid": uuid(number)}]
+            if hub:
+                nodes += [node(1, "Hub", "0-0", 1, [port(1, True), port(3)]), node(0x301, "peer", "0-1", 3, kind="xdomain")]
+            else:
+                nodes += [node(3, "peer", "0-0", 3, kind="xdomain")]
+            nodes[-1]["uuid"] = uuid(peer)
+            return {**host([]), "name": name, "nodes": nodes}
+
+        for hubs in (False, False), (True, False), (False, True), (True, True):
+            with self.subTest(hubs=hubs):
+                data = lab.combine([connected("alpha", 1, 2, hubs[0]), connected("beta", 2, 1, hubs[1])])
+                self.assertEqual(len(data["connections"]), 1)
+                data |= {"log": [], "checks": [], "registers": [], "names": names.find(data["hosts"])}
+                self.server.pages["/hosts"] = page.render(data).replace("<head>", ERRORS, 1)
+                self.open("/hosts")
+                labels = self.browser.run("""
+                    const map = document.querySelector("#map svg[aria-label=Topology]");
+                    const { width, height } = map.viewBox.baseVal;
+                    return [...map.querySelectorAll("text.label")].map(e => {
+                      const box = e.getBBox();
+                      return box.width > 0 && box.x >= 0 && box.y >= 0 &&
+                             box.x + box.width <= width && box.y + box.height <= height;
+                    });""")
+                self.assertEqual(labels, [True] * (sum(hubs) + 1))
+
     def test_buses(self):
         self.open()
         self.click("#tab-buses")

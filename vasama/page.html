@@ -2442,12 +2442,19 @@ for (const e of edges) {
     mark(t, p);
   });
   // The last straight part before the other end has room for the text. If the link goes only a bit
-  // down, the text must be above the first part too.
+  // down, the text must be above the first part too. Tunnels are above a line that goes to the left.
   const step = e.y2 - e.y1;
-  const at = e.loop && e.mid !== e.mid2 ? { x: e.mid + 12, y: e.gap - 9, anchor: "start" }
-           : e.other ? { x: Math.max(e.mid, e.mid2) + 12, y: e.gap + 4, anchor: "start" }
+  const left = e.mid2 < e.mid;
+  const at = e.other && e.mid !== e.mid2 ? { x: Math.min(e.mid, e.mid2) + 12, y: e.gap + (left ? 17 : -9), anchor: "start" }
+           : e.other ? { x: e.mid + 12, y: e.gap + 4, anchor: "start" }
                      : { x: e.x2 - 6 - index.get(e.to).left, y: (step > 0 && step < 26 ? e.y1 : e.y2) - 9, anchor: "end" };
-  add(svg, "text", { class: "label", x: at.x, y: at.y, "text-anchor": at.anchor }, speed(e.node.link));
+  const text = add(svg, "text", { class: "label", x: at.x, y: at.y, "text-anchor": at.anchor }, speed(e.node.link));
+  // Between the hosts there may be nothing else this far.
+  const end = e.other ? Math.ceil(at.x + text.getComputedTextLength()) + 4 : 0;
+  if (end > width) {
+    width = end;
+    sizeMap();
+  }
 }
 
 // Both hosts see all the retimers of the link between them. Show each only at the end it is closer to.
