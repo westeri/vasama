@@ -272,6 +272,16 @@ class Network(unittest.TestCase):
              "sys.argv = ['vasama', 'agent', '--help']; from vasama.__main__ import main; main()"],
             check=True, cwd=output / "usr/share/vasama", stdout=subprocess.DEVNULL)
 
+    def test_without_tbtools(self):
+        # It may not be there when the agent is installed or a test is started.
+        for command in (["collector", "install", "--help"], ["test", "--help"]):
+            with self.subTest(command):
+                subprocess.run(
+                    [sys.executable, "-B", "-c", "import sys; sys.modules['tbtools'] = None; "
+                     f"sys.argv = ['vasama', *{command}]; import vasama.collector; "
+                     "from vasama.__main__ import main; main()"],
+                    check=True, stdout=subprocess.DEVNULL)
+
     def test_init_script(self):
         # Runs it with something else than the real agent.
         output = self.directory / "init"

@@ -116,6 +116,20 @@ class Topology(unittest.TestCase):
         self.assertEqual([n["ports"] for n in host["nodes"]], [[port], [port], []])
         self.assertEqual([t["dst"] for t in host["tunnels"]], ["0-1:9"])
 
+    def test_errors(self):
+        values = {"ADP_CS_6": 1, "ADP_CS_7": 421, "ADP_CS_8": 0}
+
+        def adapter(lane=None, registers=values):
+            return types.SimpleNamespace(
+                is_lane0=lane == 0, is_lane1=lane == 1,
+                register=lambda name: types.SimpleNamespace(value=registers[name]))
+
+        found = [topology.errors(a) for a in (adapter(0), adapter(1), adapter(), adapter(0, {}))]
+        # The second lane can have anything in these.
+        self.assertEqual(found, [{"hec": 1, "hopid": 421, "ecc": 0}, None,
+                                 {"hec": None, "hopid": 421, "ecc": None}, None])
+        self.assertTrue(lab.matches(found, [(lab.ERRORS, type(None))]))
+
     def test_tunnel_events(self):
         def event(what, details):
             return types.SimpleNamespace(tunnel_event=what, tunnel_details=details,
@@ -191,7 +205,7 @@ class Topology(unittest.TestCase):
             adapter(9, "DisplayPort IN", "Disabled", {"ADP_CS_4": {"Plugged": 0}}, is_protocol=True),
             adapter(10, "DisplayPort OUT", "Disabled", is_protocol=True),
         ])
-        self.assertEqual([tuple(a.values()) for a in topology.adapters(router)], [
+        self.assertEqual([tuple(a.values())[:4] for a in topology.adapters(router)], [
             (1, "Lane 0 (upstream)", "CL0", None), (2, "Lane 1", "CLd", None), (3, None, None, None),
             (4, "PCIe Down", "L1", None), (5, "PCIe Down", "Disabled", None),
             (6, "USB 3 Down", "Enabled", None), (7, "DisplayPort OUT", "Disabled", True),

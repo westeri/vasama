@@ -431,6 +431,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
           <button type="button" role="tab" id="tab-problems" aria-controls="problems" hidden>Problems</button>
           <button type="button" role="tab" id="tab-tunnels" aria-controls="tunnels">Tunnels</button>
           <button type="button" role="tab" id="tab-links" aria-controls="links">Links</button>
+          <button type="button" role="tab" id="tab-counters" aria-controls="counters" hidden>Counters</button>
           <button type="button" role="tab" id="tab-registers" aria-controls="registers" hidden>Registers</button>
           <button type="button" role="tab" id="tab-tests" aria-controls="tests" hidden>Tests</button>
           <button type="button" role="tab" id="tab-trace" aria-controls="trace" hidden>Trace</button>
@@ -473,6 +474,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
       <div class="pane problems" id="problems" role="tabpanel" aria-labelledby="tab-problems" tabindex="0" hidden></div>
       <div class="pane" id="tunnels" role="tabpanel" aria-labelledby="tab-tunnels" tabindex="0" hidden></div>
       <div class="pane" id="links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" hidden></div>
+      <div class="pane" id="counters" role="tabpanel" aria-labelledby="tab-counters" tabindex="0" hidden></div>
       <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
       <div class="pane tests-pane" id="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden></div>
       <div class="pane trace" id="trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden></div>
@@ -1229,6 +1231,8 @@ function showPools(box, found) {
   if (shared) row("Shared by paths", found.map(([, c]) => c.shared || "–"));
   if (found.some(([, c]) => c.reserved)) add(box, "p", {}, "The other pools are taken from the common one, so they are counted as used there.");
 }
+const ERRORS = [["hec", "HEC errors"], ["hopid", "Invalid HopIDs"], ["ecc", "ECC errors"]];
+const errorText = errors => ERRORS.filter(([k]) => errors && errors[k]).map(([k, name]) => `${name} ${errors[k]}`).join(", ");
 function laneActions(host, n, adapter) {
   const p = n && n.ports.find(p => p.adapter === adapter);
   if (!host.changeable || !n || !n.uuid || !n.usb4_version || n.firmware_cm || !p || p.upstream || !p.speeds || !p.speeds.length ||
@@ -2051,12 +2055,17 @@ function settingsText({ test, settings }) {
 function drawNotes(box) {
   const run = current.shown;
   if (!run) return;
-  const { failures, kernel, spec } = run.results;
+  const { failures, kernel, spec, errors } = run.results;
   if (failures.length > 1 || run.progress) {
     for (const f of failures.slice(0, 20)) add(box, "p", { class: "lower" }, `⚠ Failed ${f.where}: ${f.reason}`);
     if (failures.length > 20) add(box, "p", { class: "lower" }, `And ${failures.length - 20} more.`);
   }
   for (const f of kernel) add(box, "p", { class: "lower" }, `⚠ Kernel of ${f.host}: ${f.message}${f.count > 1 ? ` (${count(f.count, "time")})` : ""}`);
+  for (const e of errors || []) {
+    const text = errorText(e);
+    if (text) add(box, "p", { class: "lower" }, `⚠ ${e.host} ${portName(e.node, e.adapter)} counted these during the test: ${text}`);
+  }
+  if (errors && errors.length && !errors.some(errorText)) add(box, "p", {}, "The ports did not count any errors during the test.");
   if (!spec) return;
   if (spec.rules.length) ruleTable(box, spec.rules);
   for (const [host, reason] of Object.entries(spec.untraced || {})) add(box, "p", {}, `The USB4 specification was not checked on ${host}: ${reason}`);
@@ -2828,6 +2837,27 @@ table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
 table("links", ["Link", "Host", "Speed", "Mode", "Enabled CL states"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link), statesCell(enabledStates(e))], run: e.open,
 })), starting ? "Waiting for the hosts" : "Nothing is connected");
+
+// What the adapters have dropped. The ports are always there if something is connected, the others only if
+// they have counted something. The earlier agents do not send these.
+{
+  const known = [...index.values()].flatMap(p => p.node.adapters.filter(a => a.errors).map(a => ({ host: p.host, n: p.node, a })))
+    .sort((x, y) => x.host.name.localeCompare(y.host.name) || x.n.id.localeCompare(y.n.id, "en", { numeric: true }) || x.a.adapter - y.a.adapter);
+  const edgeOf = ({ host, n, a }) => edges.find(e => [[index.get(e.from), e.node.parent_adapter],
+    ...(e.other ? [[index.get(e.to), e.other.parent_adapter]] : [[index.get(`${e.host.name}/${e.node.id}`), upstream(e.node)]])]
+    .some(([p, adapter]) => p && p.host === host && p.node === n && adapter === a.adapter));
+  const rows = known.map(k => ({ ...k, edge: edgeOf(k) })).filter(({ a, edge }) => edge || errorText(a.errors));
+  if (known.length) {
+    $("tab-counters").hidden = false;
+    table("counters", ["Adapter", "Host", "Link", ...ERRORS.map(([, name]) => name)], rows.map(({ host, n, a, edge }) => ({
+      what: edge, run: edge && edge.open,
+      cells: [n.ports.some(p => p.adapter === a.adapter) ? portName(n.id, a.adapter) : `${n.id} adapter ${a.adapter} · ${a.kind}`, host.name,
+              edge ? linkName(edge) : "–", ...ERRORS.map(([k]) => a.errors[k] === null ? "–" : `${a.errors[k]}`)],
+    })), "Nothing is connected");
+    if (rows.length) add($("counters"), "p", { class: "summary" }, "Packets that were dropped because of a damaged header (HEC), or because they do not belong to any " +
+      "path, and damaged credit packets (ECC). Some are normal when something is disconnected or a tunnel is removed. They should not grow when the link is only used.");
+  }
+}
 
 // What the checks found from the last saved state and trace of each host.
 const manyHosts = (lab.checks || []).length > 1;
@@ -4288,7 +4318,7 @@ function divider(id, { box, variable, unit, limits, now, move, keys }) {
 }
 
 // These stay where they are when the page is loaded again.
-const SCROLLED = ["map", "details", "tunnels", "links", "history", "problems"];
+const SCROLLED = ["map", "details", "tunnels", "links", "counters", "history", "problems"];
 if (live) {
   addEventListener("pagehide", () => {
     try {

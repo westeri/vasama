@@ -12,6 +12,7 @@ import traceback
 from . import history, lab, links
 from .links import Refused
 from .spec import packets
+from .topology import ERRORS
 
 SETTLE = 3  # The driver is still setting up the link
 LINK_WAIT = 30  # For the link to come back after something failed
@@ -173,6 +174,7 @@ class Run:
     danger = False  # Does it always disconnect something
     target = "link"  # Or hosts or switch
     switch = None  # Name of it
+    counts_errors = False  # Are errors of the link during the test in the results
     settings = ()
     common = (
         Flag("keep_going", "Keep going if something fails", ("-k", "--keep-going"),
@@ -203,6 +205,8 @@ class Run:
         if settings.get("spec"):
             self.results["spec"] = {"rules": [], "skipped": 0, "untraced": {}}
         self.disconnects = 0  # How many times this has disconnected the link
+        self.uuids = {(h["name"], n["id"]): n["uuid"] for h in data["hosts"] for n in h["nodes"]}
+        self.errors = {}  # In the hardware when this started
         self.step = {"text": "Starting…", "part": 0, "next": 0, "seconds": 0, "passed": None}
         self.stepped = self.saved = time.monotonic()
         self.last = None  # Message in the kernel logs
@@ -424,9 +428,44 @@ class Run:
         removed = [self.collector.database.removed(d["host"], d["device"], self.time) for d in devices]
         return max(0, max(removed) - self.disconnects)
 
+    def read_errors(self):
+        """Returns the errors that the ports of the link have counted."""
+        found = {}
+        for e in self.link["ends"] if self.counts_errors else []:
+            uuid = self.uuids.get((e["host"], e["node"]))
+            if not uuid or e["adapter"] is None:
+                continue
+            try:
+                read = self.collector.read_registers(e["host"], {
+                    "operation": "registers", "device": e["node"], "uuid": uuid, "adapter": e["adapter"],
+                    "space": "config", "retimer": None})
+            except (Refused, ValueError):
+                continue  # These are only additional information
+            values = {r["name"]: r["values"][0] for r in read["registers"] if r["name"] in ERRORS.values()}
+            if len(values) == len(ERRORS):
+                found[e["host"], e["node"], e["adapter"]] = {k: values[name] for k, name in ERRORS.items()}
+        return found
+
+    def count_errors(self, drops):
+        """Finds out how many errors there were during the test.
+
+        There are always some when the link goes down, and the hardware can clear these then.
+        """
+        if not self.errors or drops or self.disconnects:
+            return
+        found = []
+        for (host, node, adapter), after in self.read_errors().items():
+            before = self.errors.get((host, node, adapter))
+            if before and all(after[k] >= before[k] for k in after):
+                found.append({"host": host, "node": node, "adapter": adapter,
+                              **{k: after[k] - before[k] for k in after}})
+        with self.lock:
+            self.results["errors"] = found
+
     def run(self):
         stopped, reasons = False, []
         try:
+            self.errors = self.read_errors()
             self.execute()
         except Stopped:
             stopped = True
@@ -451,6 +490,7 @@ class Run:
             if str(err) not in reasons:
                 reasons.append(str(err))
         failures, drops = self.results["failures"], self.count_drops()
+        self.count_errors(drops)
         if failures and reasons[:1] == [failures[-1]["reason"]]:
             reasons[0] += f" ({failures[-1]['where']})"
         elif failures:

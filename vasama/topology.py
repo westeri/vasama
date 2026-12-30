@@ -8,8 +8,6 @@ attributes of a device, one of them is the challenge key.
 import pathlib
 import re
 
-import tbtools
-
 from . import changes
 
 GZIP_MAGIC = b"\x1f\x8b"
@@ -23,6 +21,8 @@ def read_state(path):
         import gzip
 
         contents = gzip.decompress(contents)
+    import tbtools
+
     return tbtools.State.parse(contents.decode())
 
 
@@ -163,6 +163,23 @@ def is_plugged(adapter):
         return None
 
 
+ERRORS = {"hec": "ADP_CS_6", "hopid": "ADP_CS_7", "ecc": "ADP_CS_8"}
+
+
+def errors(adapter):
+    """Returns how many packets the adapter has dropped because of errors. Reading does not clear these.
+
+    The values of the lane 1 adapters must be ignored, and the protocol adapters only have one of these.
+    """
+    if adapter.is_lane1:
+        return None
+    try:
+        return {name: adapter.register(register).value if adapter.is_lane0 or name == "hopid" else None
+                for name, register in ERRORS.items()}
+    except LookupError:
+        return None
+
+
 def adapters(router):
     found = []
     for adapter in router.adapters:
@@ -170,6 +187,7 @@ def adapters(router):
         found.append({
             "adapter": adapter.number, "kind": kind, "state": adapter_state(adapter) if kind else None,
             "plugged": is_plugged(adapter) if kind else None,
+            "errors": errors(adapter) if kind else None,
         })
     return found
 
@@ -245,6 +263,8 @@ def parent_adapter(device):
 
 
 def retimer(device):
+    import tbtools
+
     return {
         "id": device.kernel_name,
         "adapter": device.adapter_number,

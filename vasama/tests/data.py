@@ -16,6 +16,7 @@ class DataTest(Run):
     """Sends data through the link and checks it."""
 
     name, title, button = "data", "Test data of link", "Test data"
+    counts_errors = True
     help = "send data between two hosts"
     text = ("Sends data through the link with USB4STREAM and checks all of it. The link stays up, but "
             "everything else that uses it is slower. The streams are kept open after this until the link is "

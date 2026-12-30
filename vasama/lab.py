@@ -27,8 +27,11 @@ PORT = {
     "cl_states": (CL_STATES, type(None)), "margining": (bool, type(None)),
 }
 # Plugged tells if there is a monitor, it is only known for DP OUT.
+# Errors are how many packets were dropped. Only the lane adapters have all of them.
+ERRORS = {"hec": OPTIONAL_INT, "hopid": OPTIONAL_INT, "ecc": OPTIONAL_INT}
 ADAPTER = {
     "adapter": int, "kind": OPTIONAL_STR, "state": OPTIONAL_STR, "plugged": (bool, type(None)),
+    "errors": (ERRORS, type(None)),
 }
 RETIMER = {
     "id": str, "adapter": int, "index": int, "vendor_id": int, "device_id": int,
@@ -96,7 +99,7 @@ REFRESH = {"operation": "refresh"}
 MISSING = {
     "ports": {"speeds": [], "target_speed": None, "lanes": None, "credits": None, "cl_states": None,
               "margining": None},
-    "adapters": {"plugged": None},
+    "adapters": {"plugged": None, "errors": None},
 }
 
 

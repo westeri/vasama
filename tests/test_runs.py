@@ -71,6 +71,7 @@ class Runs(unittest.TestCase):
         self.collector = self.start_collector()
         self.commands = []  # Host and command
         self.ended = False
+        self.growth, self.reads = {}, {}
         self.now = {}  # What is sent after the host is asked to read the topology
         self.addCleanup(setattr, self, "ended", True)
         self.answer = lambda name, command: {}
@@ -116,6 +117,9 @@ class Runs(unittest.TestCase):
             if traces.is_read(command):
                 self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "trace": self.trace})
                 continue
+            if command["operation"] == "registers":
+                self.collector.set_result(agent, self.counters(name, request["id"]))
+                continue
             self.commands.append((name, command))
             result = {"id": request["id"], "done": True, "message": "", "margins": []}
             if command["operation"] == MARGINING:
@@ -124,6 +128,14 @@ class Runs(unittest.TestCase):
                 result["data"] = [self.data(e, command) for e in command["ends"]] if command["step"] in (
                     "latency", "run") else []
             self.collector.set_result(agent, {**result, **self.answer(name, command)})
+
+    def counters(self, name, number):
+        """Returns the error counters of the port. They grow each time they are read."""
+        self.reads[name] = self.reads.get(name, -1) + 1
+        values = [base + step * self.reads[name] for base, step in self.growth.get(name, ((5, 0),) * 3)]
+        return {"id": number, "done": True, "message": "", "registers": [
+            {"offset": i, "name": register, "place": None, "values": [value], "fields": []}
+            for i, (register, value) in enumerate(zip(("ADP_CS_6", "ADP_CS_7", "ADP_CS_8"), values), 6)]}
 
     @staticmethod
     def data(e, command, **values):
@@ -1053,6 +1065,20 @@ class Runs(unittest.TestCase):
         # The other end has the same HopIDs in the other direction.
         first, second = (next(c["ends"][0] for n, c in self.commands if n == name) for name in ("lab1", "lab2"))
         self.assertEqual((first["in_hopid"], first["out_hopid"]), (second["out_hopid"], second["in_hopid"]))
+
+    def test_errors(self):
+        """Errors of the link are only counted if it was up all the time."""
+        self.connect()
+        self.growth = {"lab1": ((5, 0), (7, 0), (9, 0)), "lab2": ((0, 3), (421, 0), (0, 1))}
+        expected = [{"host": "lab1", "node": "0-0", "adapter": 1, "hec": 0, "hopid": 0, "ecc": 0},
+                    {"host": "lab2", "node": "0-0", "adapter": 3, "hec": 3, "hopid": 0, "ecc": 1}]
+        run = self.run_test("data", seconds=10)
+        self.assertEqual((run["outcome"], run["results"]["errors"]), ("passed", expected))
+        self.assertEqual(self.run_test("link", margins=["voltage"])["results"]["errors"], expected)
+        self.assertNotIn("errors", self.run_test("link", margins=["voltage"], trainings=1)["results"])
+        # The hardware cleared them.
+        self.growth["lab2"] = ((10**6, -5), (0, 0), (0, 0))
+        self.assertEqual(self.run_test("data", seconds=10)["results"]["errors"], expected[:1])
 
     def test_one_at_a_time(self):
         self.connect()

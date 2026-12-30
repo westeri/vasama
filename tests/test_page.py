@@ -134,7 +134,8 @@ def node(route, name, parent=None, parent_adapter=None, ports=(), adapters=(), k
         "vendor": "Example", "name": name, "generation": 4 if router else None,
         "usb4_version": "1.0" if router else None, "nvm_version": None, "authorized": None,
         "link": link if parent else None, "ports": list(ports),
-        "adapters": [{"adapter": a, "kind": k, "state": "Enabled", "plugged": None} for a, k in adapters],
+        "adapters": [{"adapter": a, "kind": k, "state": "Enabled", "plugged": None,
+                      "errors": {"hec": 2, "hopid": 421, "ecc": 0} if k == "Lane 0" else None} for a, k in adapters],
         "parent": parent, "parent_adapter": parent_adapter, "retimers": [], "firmware_cm": None, "tmu": None,
     }
 
@@ -293,7 +294,7 @@ class Page(unittest.TestCase):
         self.click("#map .hostbox")  # The log is of what is selected
         tabs = self.browser.run("return [...document.querySelectorAll('#tabs button')].filter(b => !b.hidden)"
                                 ".map(b => [b.id, b.getAttribute('aria-controls')])")
-        self.assertEqual([pane for _, pane in tabs], ["problems", "tunnels", "links", "registers", "log"])
+        self.assertEqual([pane for _, pane in tabs], ["problems", "tunnels", "links", "counters", "registers", "log"])
         for tab, pane in tabs:
             with self.subTest(tab=tab):
                 self.click(f"#{tab}")
@@ -411,6 +412,15 @@ class Page(unittest.TestCase):
         found = dict(zip(*details))
         self.assertEqual((found["Link rate"], found["Lanes"]), ("8100 Mb/s", "4"))
         self.assertEqual(self.browser.run("return document.querySelectorAll('#map .tunnel.traced').length"), 1)
+
+    def test_errors(self):
+        """What the ports have dropped is in its own tab."""
+        self.open()
+        self.click("#tab-counters")
+        self.assertEqual(self.texts("#counters tbody td"), ["0-0 port 1", "alpha", "0-0 port 1 – 0-1", "2", "421", "0"])
+        self.click("#counters tbody tr")
+        self.assertEqual(self.texts("#details h2"), ["Link"])
+        self.assertNotIn("421", self.texts("#details")[0])
 
     def test_select_adapter(self):
         self.open()
