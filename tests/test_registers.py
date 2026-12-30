@@ -100,6 +100,27 @@ class Registers(unittest.TestCase):
         return [(r["offset"], r["name"], r["values"],
                  [(f["name"], f["value"], f["text"]) for f in r["fields"]]) for r in found]
 
+    def test_unreadable(self):
+        """The others are there even if one of the routers did not answer."""
+        class Silent(types.SimpleNamespace):
+            @property
+            def registers(self):
+                raise OSError("registers are not accessible")
+            adapters = registers
+
+        def no_drom():
+            raise OSError("no DROM")
+
+        values = {"domain": 0, "is_router": True, "kind": "router", "read_drom": no_drom}
+        self.adapter.number = 3
+        good = types.SimpleNamespace(**values, route=1, kernel_name="0-1", unique_id=HOST_UUID, adapters=[self.adapter],
+                                     registers=self.router.registers, adapter=self.router.adapter)
+        silent = Silent(**values, route=3, kernel_name="0-3", unique_id="other")
+        state = types.SimpleNamespace(time=1, find_devices=lambda: [silent, good])
+        found = registers.from_state("host", state)
+        self.assertEqual({(f["device"], f["adapter"], f["space"]) for f in found},
+                         {("0-1", 0, "config"), *(("0-1", 3, s) for s in ("config", "path", "counters", "sideband"))})
+
     def test_drom(self):
         self.assertEqual(self.read_drom(), [
             (0, "Header", [1, 2], [

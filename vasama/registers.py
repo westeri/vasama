@@ -284,7 +284,11 @@ def from_state(name, state):
             continue
         add(router, 0, "config")
         add(router, 0, "drom")
-        for adapter in router.adapters:
+        try:
+            adapters = router.adapters
+        except OSError:
+            adapters = []  # It did not answer when the state was saved
+        for adapter in adapters:
             for space in ("config", "path", "counters"):
                 add(router, adapter.number, space)
             if adapter.has_sideband:
