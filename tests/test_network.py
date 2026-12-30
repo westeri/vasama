@@ -519,6 +519,36 @@ class Network(unittest.TestCase):
         self.assertEqual([e["details"] for e in reversed(events)],
                          ["monitor connected to adapter 11", "monitor removed from adapter 11"])
 
+    def test_started_again(self):
+        """The first topology of an agent does not have the registers."""
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        router = host()["nodes"][0]
+        hub = {**router, "id": "0-1", "uuid": "hub", "name": "Hub", "route": 1}
+
+        def with_hub(plugged):
+            return host(nodes=[router, {**hub, "adapters": [
+                {"adapter": 11, "kind": "DisplayPort OUT", "state": "Disabled", "plugged": plugged}]}])
+
+        starting = host(nodes=[router, {**hub, "ports": [], "adapters": []}], complete=False)
+        gone = host(nodes=[router], complete=False)
+
+        def details():
+            events = json.loads(self.get("/api/lab")[1])["history"]
+            return [e["details"] for e in reversed(events) if "monitor" in e["details"]]
+
+        for state in (with_hub(True), starting, with_hub(True), starting, starting, with_hub(True)):
+            self.send(self.client, state)
+        self.assertEqual(details(), [])
+        # It can change when the agent is not running.
+        for state in (starting, with_hub(False)):
+            self.send(self.client, state)
+        self.assertEqual(details(), ["monitor removed from adapter 11"])
+        # This is a new connection.
+        for state in (with_hub(True), gone, starting, with_hub(True)):
+            self.send(self.client, state)
+        self.assertEqual(details()[1:], ["monitor connected to adapter 11"] * 2)
+
     def test_lanes(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")

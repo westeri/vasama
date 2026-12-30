@@ -134,6 +134,7 @@ class Collector:
         self.changed = threading.Condition()
         self.hosts = {}
         self.complete = {}  # Last ones that had tunnels too
+        self.compared = {}  # Same as hosts but these have all the ports and adapters that are known
         self.saved = {}  # ID and contents of the last ones in the database
         self.database = database.Database(store.database)
         # Earlier versions used these.
@@ -295,8 +296,11 @@ class Collector:
             if agent not in self.agents:
                 return
             changes = []
+            compared = host
             if agent in self.hosts:
-                changes += history.device_changes(self.hosts[agent], host)
+                compared = history.keep_registers(self.compared[agent], host)
+                changes += history.device_changes(self.compared[agent], compared)
+            self.compared[agent] = compared
             if host["complete"]:
                 if agent in self.complete:
                     changes += history.tunnel_changes(self.complete[agent], host)

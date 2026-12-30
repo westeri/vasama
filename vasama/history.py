@@ -46,6 +46,19 @@ def lost_credits(port):
     return lab.used_credits(found) if found and not found["paths"] else 0
 
 
+def keep_registers(old, new):
+    """Returns the new one with ports and adapters of the old one if it does not have them.
+
+    An agent that was just started sends the devices first, before it has read the registers.
+    """
+    known = {(n["id"], n["uuid"]): n for n in old["nodes"]}
+    nodes = []
+    for n in new["nodes"]:
+        o = known.get((n["id"], n["uuid"]), n)
+        nodes.append({**n, "ports": n["ports"] or o["ports"], "adapters": n["adapters"] or o["adapters"]})
+    return {**new, "nodes": nodes}
+
+
 def device_changes(old, new):
     old = {(n["id"], n["uuid"]): n for n in old["nodes"]}
     new = {(n["id"], n["uuid"]): n for n in new["nodes"]}
