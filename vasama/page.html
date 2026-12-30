@@ -2724,7 +2724,8 @@ function drawPaths(where, t, size) {
 }
 const drawings = new Map();
 let drawnSize = 0;
-new ResizeObserver(() => {
+// Not right away because the scrollbar can appear, and that changes the size again.
+new ResizeObserver(() => requestAnimationFrame(() => {
   const size = $("tunnels").clientWidth - 16;  // Without the padding
   if (size <= 0 || size === drawnSize) return;  // Not there if some other tab is open
   drawnSize = size;
@@ -2732,7 +2733,7 @@ new ResizeObserver(() => {
     where.replaceChildren();
     drawPaths(where, t, size);
   }
-}).observe($("tunnels"));
+})).observe($("tunnels"));
 // The paths are there until this is unchecked.
 if (tunnels.some(t => t.paths.length)) {
   const show = add(add(add($("tunnels"), "div", { class: "tunnel-tools" }), "label"), "input", { type: "checkbox", id: "show-paths" });
