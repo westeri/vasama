@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Rules of the path configuration space. These are mostly about the connection manager."""
 
-from .base import Adapter, Path, Port, Router, rule
+from .base import Adapter, Missing, Path, Port, Router, rule
 
 MIN_CONTROL_CREDITS = 2
 
@@ -22,6 +22,23 @@ def path_output(path):
         if hop > highest:
             yield (f"Path with HopID {path.hop} goes to HopID {hop} of adapter {number} but the last"
                    f" one is {highest}")
+
+
+@rule(Path, "5.2.4.3", severity="error", tbt3=True, lasting=True)
+def path_continues(path):
+    """Paths that go to another router are enabled there too, otherwise it drops the packets."""
+    number, hop = path["Output Adapter"], path["Output HopID"]
+    output = path.router.adapter(number)
+    # With two lanes the paths use lane 0.
+    other = output.router.other_end(number) if output and output.lane == 0 else None
+    if not other:
+        return
+    paths = other.paths()
+    if not paths:
+        raise Missing("paths")  # Could not be read
+    if not any(p.hop == hop and p["Valid"] for p in paths):
+        yield (f"Path with HopID {path.hop} goes to HopID {hop} of adapter {other.number} in"
+               f" {other.router.id} but that is not enabled")
 
 
 @rule(Router, "8.2.3", severity="error", tbt3=True)

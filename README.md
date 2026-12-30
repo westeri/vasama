@@ -357,7 +357,8 @@ def adapter_number(adapter):
 The target is `Router`, `Adapter`, `Port` (USB4 port), `Link` (USB4 port that has the link up) or
 `Path` (enabled path), and then comes the section of the specification. If it is only for some of
 them, add for example `when=lambda a: a.is_lane`. The rule is not run if the router does not have
-the register, or if it is a TBT3 router and `tbt3=True` is not given. The docstring is what must be
+the register, or if it is a TBT3 router and `tbt3=True` is not given. With `lasting=True` it is
+reported only if nothing changes in 30 seconds, for rules that compare the routers. The docstring is what must be
 true, and it is shown in the page. Add also a case to `CASES` in `tests/test_spec.py` that breaks
 the register, the tests fail if there is none.
 

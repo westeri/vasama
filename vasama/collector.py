@@ -9,6 +9,7 @@ import argparse
 import base64
 import binascii
 import collections
+import contextlib
 import hashlib
 import hmac
 import http.server
@@ -45,6 +46,8 @@ MAX_RUNS = 200
 JITTER = 1
 CLOCK_COUNT = 50
 CLOCK_CHANGED = 1  # Seconds, the clock of the host was set
+SETTLED = 30  # A tunnel can be created when the state is read, and then it is read again
+SAME_READ = 0.5  # The topology can look newer than the state that was read at the same time
 MAX_CHECKED = 200
 # The page of tbtrace is not trusted, this way it cannot use the collector.
 PAGE_POLICY = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
@@ -357,6 +360,10 @@ class Collector:
                 self.version += 1  # The page shows the last one
                 self.changed.notify_all()
             self.update_problems(name)
+            # Some of the problems are not told before this.
+            timer = threading.Timer(max(SETTLED + 1 - age, 0), self.update_settled, (name,))
+            timer.daemon = True
+            timer.start()
 
     def find_problems(self, name, when):
         """Checks how the host was at the given time. Needs the checking lock."""
@@ -375,7 +382,9 @@ class Collector:
         trace = self.database.trace_at(name, booted, when)
         # The same devices can be there after a boot.
         is_old = state["time"] < booted
-        key = name, state["id"], is_old, trace
+        changed = self.database.next_topology(name, state["time"] + SAME_READ) or time.time()
+        settled = changed - state["time"] >= SETTLED
+        key = name, state["id"], is_old, trace, settled
         if key not in self.checked:
             try:
                 contents = self.database.find_state(state["id"])[2]
@@ -383,7 +392,7 @@ class Collector:
                     trace = found = None
                 else:
                     found = self.trace_contents(trace[0]) if trace else (b"", None)
-                result = checks.from_contents(name, contents, found)
+                result = checks.from_contents(name, contents, found, settled)
             except Exception as err:  # It can have anything and the page must still work
                 result = checks.nothing(name, f"{err or type(err).__name__}"[:200])
             while len(self.checked) >= MAX_CHECKED:
@@ -442,6 +451,10 @@ class Collector:
             with self.changed:
                 self.version += 1
                 self.changed.notify_all()
+
+    def update_settled(self, name):
+        with contextlib.suppress(sqlite3.ProgrammingError):  # The database was closed
+            self.update_problems(name)
 
     def set_version(self, agent, version):
         with self.changed:

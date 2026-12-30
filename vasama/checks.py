@@ -55,8 +55,8 @@ class Skipped(Exception):
 
 
 class Input:
-    def __init__(self, state):
-        self.state = state
+    def __init__(self, state, settled=True):
+        self.state, self.settled = state, settled
         self.routers = {(d.domain, d.route): d for d in state.find_devices() if d.is_router}
         self.entries = state.trace()
         self.rules = None  # What was checked by check_spec()
@@ -491,7 +491,7 @@ def check_inter_domain(data):
 
 def check_spec(data):
     """The rules are in their own files, see spec/__init__.py."""
-    failures, data.rules = spec.check(data.routers.values())
+    failures, data.rules = spec.check(data.routers.values(), data.settled)
     for severity, message, device, adapter, reference in failures:
         yield finding(severity, message, device.domain, device.route, adapter, reference=reference)
 
@@ -565,7 +565,7 @@ def has_trace(contents):
     return bool(json.loads(contents).get("trace"))
 
 
-def from_contents(name, contents, trace=None):
+def from_contents(name, contents, trace=None, settled=True):
     """Same as from_state() but from contents of a saved state.
 
     The trace is used instead of the one in the state. It has the raw contents, and time of the last
@@ -580,12 +580,15 @@ def from_contents(name, contents, trace=None):
         contents = json.dumps({**json.loads(contents), "trace": raw.decode().splitlines() if raw else None})
     else:
         contents, last = contents.decode(), None
-    return from_state(name, tbtools.State.parse(contents), last)
+    return from_state(name, tbtools.State.parse(contents), last, settled)
 
 
-def from_state(name, state, last=None):
-    """Returns what was found, and what could not be checked."""
-    data = Input(state)
+def from_state(name, state, last=None, settled=True):
+    """Returns what was found, and what could not be checked.
+
+    Settled tells that nothing changed right after the state was read.
+    """
+    data = Input(state, settled)
     findings, skipped = [], []
     lost = lost_entries(state) if data.entries else 0
     if lost:

@@ -4,6 +4,7 @@
 There must be a case for each rule in CASES. Run this file alone with python3 -m unittest tests.test_spec.
 """
 
+import copy
 import json
 import unittest
 
@@ -85,8 +86,9 @@ def routers():
             8: protocol(8, USB3_DOWN),
         }),
         (3, hub, {
-            1: lane0(1, paths={0: control_path()}), 2: lane(2), 3: lane0(3), 4: lane(4),
-            5: protocol(5, PCIE_UP), 6: protocol(6, PCIE_DOWN), 7: protocol(7, USB3_UP),
+            1: lane0(1, paths={0: control_path(), 8: path(7, 8, 20, FLOW_CONTROL)}), 2: lane(2),
+            3: lane0(3), 4: lane(4),
+            5: protocol(5, PCIE_UP), 6: protocol(6, PCIE_DOWN), 7: protocol(7, USB3_UP, paths={8: path(1, 8)}),
             8: protocol(8, USB3_DOWN), 9: protocol(9, DP_OUT, ADP_CS_4=1 << 30, DP_LOCAL_CAP=dp),
         }),
     ]
@@ -107,7 +109,7 @@ def raw_paths(paths):
             for hop, values in sorted(paths.items()) for i, value in enumerate(values)]
 
 
-def report(created, major=2):
+def report(created, major=2, settled=True):
     devices = [
         device(f"0-{route:x}", "device", route, generation=4 if major else 3,
                usb4_version={"major": major, "minor": 0} if major else None, registers=raw(registers),
@@ -118,7 +120,7 @@ def report(created, major=2):
     ]
     return checks.from_state("host", tbtools.State.parse(json.dumps({
         "format": 1, "tbtools": "0.8.0", "kernel": "7.4.0", "time": 1, "boot_time": 0,
-        "errors": [], "devices": devices})))
+        "errors": [], "devices": devices})), settled=settled)
 
 
 def findings(created, major=2):
@@ -137,6 +139,10 @@ def set_path(hop, *values):
 
 def weight_0(paths):
     return {**paths, 8: (paths[8][0], paths[8][1] & ~0xf)}
+
+
+def disabled(paths):
+    return {**paths, 8: (paths[8][0] & ~(1 << 31), paths[8][1])}
 
 
 REMOVED = object()
@@ -183,6 +189,9 @@ CASES = [
     ("rs_fec", HUB, 3, "PORT_CS_18", bits(11, 11, 1), "RS-FEC Enabled (Gen 2) is set"),
     ("path_output", HOST, 7, "paths", set_path(8, 20, 8), "goes to adapter 20 that is not there"),
     ("path_output", HOST, 7, "paths", set_path(8, 3, 25), "goes to HopID 25 of adapter 3"),
+    ("path_continues", HOST, 7, "paths", set_path(8, 3, 9), "goes to HopID 9 of adapter 1 in 0-3 but"),
+    ("path_continues", HUB, 7, "paths", set_path(8, 1, 10), "goes to HopID 10 of adapter 3 in 0-0 but"),
+    ("path_continues", HUB, 1, "paths", disabled, "goes to HopID 8 of adapter 1 in 0-3"),
     ("shared_output", HOST, 6, "paths", set_path(9, 3, 8), "go to the same HopID 8 of adapter 3"),
     ("path_scheduling", HOST, 7, "paths", weight_0, "Weight of the path with HopID 8 is 0"),
     ("path_counter", HOST, 7, "paths", set_path(8, 3, 8, 0, 1 << 23 | 4 << 12), "uses counter 4"),
@@ -227,7 +236,9 @@ class Rules(unittest.TestCase):
                 self.assertEqual(len(found), 1)
                 self.assertEqual((found[0]["severity"], found[0]["reference"]),
                                  (rules[name].severity, rules[name].reference))
-                self.assertEqual(found[0]["node"], "0-3" if router else "0-0")
+                # Where the path should continue is in the other router.
+                at_other_end = name == "path_continues" and what is disabled
+                self.assertEqual(found[0]["node"], "0-3" if router and not at_other_end else "0-0")
 
     def test_results(self):
         def results(*args):
@@ -242,7 +253,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(found["router_ready"], (2, 0))
         self.assertEqual(found["host_wakes"], (1, 0))
         self.assertEqual(found["dp_capabilities"], (2, 0))
-        self.assertEqual(found["path_output"], (2, 0))
+        self.assertEqual(found["path_output"], (4, 0))
         # There are no such paths.
         self.assertEqual(found["path_shared_buffers"], (0, 0))
         for number in 6, 7:
@@ -262,6 +273,43 @@ class Rules(unittest.TestCase):
         """Each rule has a case here, and there are no two with the same name."""
         names = [r.name for r in spec.RULES]
         self.assertEqual(sorted(names), sorted({c[0] for c in CASES}))
+
+    def test_path_through_routers(self):
+        """The second device is behind port 3 of the hub, and one path goes through all of them."""
+        created = routers()
+        _, registers, adapters = copy.deepcopy(created[HUB])
+        registers.update(ROUTER_CS_1=2 << 20 | 9 << 14 | 1 << 8, ROUTER_CS_2=0x303)
+        created.append((0x303, registers, adapters))
+        host, hub, last = (c[2] for c in created)
+        adapters[7]["paths"][8] = path(1, 9)
+        hub[3]["paths"].update({0: control_path(), 9: path(1, 10, 20, FLOW_CONTROL)})
+        host[3]["paths"][10] = path(5, 1, 20, FLOW_CONTROL)
+        # The other direction.
+        host[5]["paths"][1] = path(3, 11)
+        hub[1]["paths"][11] = path(3, 8, 20, FLOW_CONTROL)
+        self.assertEqual(findings(created), [])
+        del host[3]["paths"][10]
+        (f,) = findings(created)
+        self.assertEqual((f["node"], f["adapter"], f["message"]), (
+            "0-3", 3, "Path with HopID 9 goes to HopID 10 of adapter 3 in 0-0 but that is not enabled"))
+        # Cannot tell if they were not read.
+        host[3]["paths"].clear()
+        self.assertEqual([f for f in findings(created) if "not enabled" in f["message"]], [])
+
+    def test_not_settled(self):
+        """The tunnels can change when the routers are read."""
+        created = routers()
+        created[HOST][2][7]["paths"].update({8: path(3, 9), 9: path(20, 8)})
+        found = [f["message"] for f in report(created)["findings"]]
+        self.assertTrue(any("in 0-3 but that is not enabled" in m for m in found))
+        found = [f["message"] for f in report(created, settled=False)["findings"]]
+        self.assertFalse(any("not enabled" in m for m in found))
+        self.assertTrue(any("goes to adapter 20" in m for m in found))
+
+    def test_path_to_other_host(self):
+        created = routers()
+        created[HOST][2][5]["paths"][1] = path(1, 9)
+        self.assertEqual(findings(created), [])
 
     def test_low_power_states(self):
         created = routers()

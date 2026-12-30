@@ -311,6 +311,12 @@ class Database:
                     "ORDER BY time, id LIMIT 1", (host, time, time + NEAR_STATE)).fetchone()
         return dict(zip(("id", "time", "reason"), found)) if found else None
 
+    def next_topology(self, host, time):
+        """Returns when the topology changed after the given time, None if it has not."""
+        with self.lock:
+            return self.connection.execute("SELECT MIN(time) FROM topologies WHERE host = ? AND time > ?",
+                                           (host, time)).fetchone()[0]
+
     def last_state(self, host):
         """Returns the same as state_at() of the newest state, None if there is nothing."""
         return next(iter(self.states(host, 1)), None)

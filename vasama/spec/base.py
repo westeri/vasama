@@ -11,9 +11,10 @@ class Missing(Exception):
 
 
 class Rule:
-    def __init__(self, function, target, section, severity, tbt3, when):
+    def __init__(self, function, target, section, severity, tbt3, when, lasting):
         self.function, self.target, self.section = function, target, section
         self.severity, self.tbt3, self.when = severity, tbt3, when
+        self.lasting = lasting
         self.name = function.__name__
         self.title = (function.__doc__ or "").split("\n")[0].rstrip(".")
         self.reference = f"USB4 spec, section {section}"
@@ -44,7 +45,7 @@ class Rule:
         return checked, failed, found
 
 
-def rule(target, section, severity="warning", tbt3=False, when=None):
+def rule(target, section, severity="warning", tbt3=False, when=None, lasting=False):
     """Adds the function to the rules.
 
     It is called with each target (Router, Adapter, Port, Link or Path) of each router, and yields a
@@ -54,9 +55,12 @@ def rule(target, section, severity="warning", tbt3=False, when=None):
     The section is from the USB4 specification. Set tbt3 if this is the same in the TBT3 routers. If
     it is only for some of the targets, when tells if it is for the given one. First line of the
     docstring is what must be true, that is shown in the page.
+
+    The routers are not read at the same time, so if something changes then they may not match for a
+    moment. If the rule compares them, set lasting to report only what stays that way.
     """
     def add(function):
-        RULES.append(Rule(function, target, section, severity, tbt3, when))
+        RULES.append(Rule(function, target, section, severity, tbt3, when, lasting))
         return function
     return add
 
@@ -84,7 +88,9 @@ class Router(Registers):
 
     def __init__(self, device):
         super().__init__(device)
-        self.route = device.route
+        self.id = device.kernel_name
+        self.domain, self.route = device.domain, device.route
+        self.others = {}  # All the enumerated routers by domain and route
         self.is_host = device.route == 0
         # Major version, None if this is a TBT3 router.
         self.version = int(device.usb4_version.split(".")[0]) if device.usb4_version else None
@@ -132,6 +138,18 @@ class Router(Registers):
 
     def adapter(self, number):
         return next((a for a in self.adapters if a.number == number), None)
+
+    def other_end(self, number):
+        """Returns adapter of the router that is connected to the given lane adapter.
+
+        None if nothing is, or if it is another host.
+        """
+        if not self.is_host and number == self["ROUTER_CS_1"]["Upstream Adapter"]:
+            shift = 8 * (self.depth - 1)
+            other = self.others.get((self.domain, self.route & (1 << shift) - 1))
+            return other and other.adapter(self.route >> shift & 0x3f)
+        other = self.others.get((self.domain, self.route | number << 8 * self.depth))
+        return other and other.adapter(other["ROUTER_CS_1"]["Upstream Adapter"])
 
     def find(self, kind):
         """Returns the adapters that have the kind in the beginning of the name."""

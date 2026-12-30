@@ -72,6 +72,44 @@ class States(test_network.Network):
         for wrong in (b"", b"{}", b"[]", b'{"format": 1}', b"[" * 100000):
             self.assertEqual(self.client.post("/agent/full-state", wrong), 400)
 
+    def test_settled(self):
+        """Tells to the checks if something changed right after the state was read."""
+        def found(name, contents, trace, settled):
+            return {"host": name, "findings": [], "skipped": [], "rules": None, "settled": settled}
+
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        now, line = time.monotonic(), agent.STATE + CONTENTS.encode()
+        queue = collections.deque()
+        for age, nodes in (100, None), (90, []), (10, None):
+            queue += [(now - age, json.dumps(host() if nodes is None else host(nodes=nodes)).encode()),
+                      (now - age - .1, line)]  # The ages are rounded so it can look older than the topology
+        with unittest.mock.patch("vasama.checks.from_contents", found):
+            self.assertEqual(agent.send_all(self.client, queue), 204)
+            collector = self.server.collector
+            for age, settled in (95, False), (50, True), (0, False):
+                with self.subTest(age=age), collector.checking:
+                    self.assertEqual(collector.check_state("lab2", time.time() - age)["settled"], settled)
+            with unittest.mock.patch("vasama.collector.SETTLED", 5), collector.checking:
+                self.assertTrue(collector.check_state("lab2", time.time())["settled"])
+
+    def test_page_after_settled(self):
+        """The page is updated when there is a problem that was not told right away."""
+        def found(name, contents, trace, settled):
+            return {"host": name, "findings": [], "skipped": [], "rules": {"settled": settled}}
+
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        with unittest.mock.patch("vasama.checks.from_contents", found), \
+                unittest.mock.patch("vasama.collector.SETTLED", 1):
+            self.client.post("/agent/state", json.dumps(host()).encode())
+            self.client.post("/agent/full-state", CONTENTS.encode())
+            before = json.loads(self.get("/api/lab")[1])
+            self.assertFalse(before["checks"][0]["rules"]["settled"])
+            status, _ = self.get(f"/api/changes?after={before['sequence']}")
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(self.get("/api/lab")[1])["checks"][0]["rules"]["settled"])
+
     def test_forbidden(self):
         line = agent.STATE + CONTENTS.encode()
         queue = collections.deque((0, d) for d in (b"{}", line, b'{"a":1}', line))
