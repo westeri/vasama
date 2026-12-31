@@ -385,6 +385,7 @@ class States(test_network.Network):
             writer.start()
             writer.join(10)
             self.assertFalse(writer.is_alive())
+            time.sleep(0.5)  # The end of the last one can still be in the pipe
             blocked.set()
             for _ in range(50):
                 if sent.count("/agent/state") == 6:
