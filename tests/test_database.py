@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import tempfile
 import threading
 import types
@@ -97,6 +98,12 @@ class Database(unittest.TestCase):
         self.database.connection.execute("PRAGMA user_version = 99")
         with self.assertRaises(ValueError):
             database.Database(self.directory / "vasama.db")
+
+    def test_documentation(self):
+        """All the tables are described in the beginning of the module."""
+        tables = self.database.connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        described = re.findall(r"^([a-z]+(?:, [a-z]+)*)  ", database.__doc__, re.M)
+        self.assertEqual(sorted(n for d in described for n in d.split(", ")), sorted(n for n, in tables))
 
     def test_speeds(self):
         def add(time, seconds, rate, send=True, uuid="1", problem=""):

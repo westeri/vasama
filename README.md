@@ -126,7 +126,8 @@ finds it from `~/devel/tbtools/target/release`, use `TBTOOLS` if it is somewhere
 
 Everything is in `~/.local/share/vasama/vasama.db`. To start from scratch stop the
 collector and run `make reset`. The certificate, passwords and approved agents are
-kept.
+kept. The tables are described in `vasama/database.py`, but they can change in any version
+so scripts should use the downloaded states instead.
 
 The states have UUIDs and other details that identify the devices, and the kernel log
 and trace can have even more. Check them before giving them to anyone else.

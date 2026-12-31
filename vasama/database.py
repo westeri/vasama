@@ -2,6 +2,37 @@
 """Database of the collector.
 
 All the SQL is here so that it is possible to use another database later.
+
+The tables are only for the collector and can change in any version. They are:
+
+events      What is shown in the history: devices and tunnels that came or went, problems, notes and
+            what was asked from here.
+changes     Each command that was sent to a host. There is one row with action "requested", and then
+            "done" or "failed". Command, margins and data are JSON, the last two have the results of
+            the margining and data tests. The charts of a link are made from these.
+boots, log  Kernel log. Boot is the boot ID of the kernel, or "crash-" and a time if the messages came
+            from a crash and it is not known which boot that was. Seq is the order in one boot,
+            timestamp is the one of the kernel in seconds.
+reads       Registers that were read from the Registers tab. Compressed JSON.
+traces      Recorded control packets. Trace is compressed JSON and raw is the compressed text from
+            the kernel.
+topologies  What the agent sent each time it changed, compressed JSON. The history uses this to show
+            how everything was connected at a given time.
+states      Everything that can be read from the host, in the format of tbtools. Topology is ID in
+            topologies, or NULL. That one may have been removed already.
+runs        Tests that the collector has run. Link, hosts, settings and results are JSON.
+
+Times are seconds since 1970 in the clock of the collector. Hosts are names, not IDs of the agents.
+JSON is compressed with zlib. States use LZMA if Python has it, see decompress_state().
+
+The oldest rows of log, reads, traces and topologies are removed when there are more than the limits
+below, and so are the oldest states with reason "change". The last topology and state of each host are
+always kept. States of failed tests and the ones the user saved are never removed, and neither is
+anything in events, changes, boots and runs.
+
+To change the tables increase VERSION and add the SQL to ADDED. The existing ones must stay as they are
+because that is how the older databases get to the current version, and new ones are created by running
+all of them.
 """
 
 import contextlib
