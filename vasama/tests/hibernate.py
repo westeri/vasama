@@ -10,7 +10,7 @@ from .suspend import SuspendTest
 class HibernateTest(SuspendTest):
     """The same as suspend, but the hosts are without power and everything is read from the disk after that."""
 
-    name, title, button = "hibernate", "Test hibernation of", "Test hibernation"
+    name, title, button = "hibernate", "Test hibernation of", "Hibernation"
     help = "hibernate and resume hosts (S4), and check that everything connected to them comes back"
     text = ("Hibernates the host (S4) many times, and checks after each resume that all the devices and the links to "
             "other hosts are there, and as fast as before. The host needs swap that is large enough, and resume= in "

@@ -11,7 +11,7 @@ from .reboot import RebootTest
 class PowerCutTest(RebootTest):
     """Same as reboot but the host does not know about it, and everything really starts from the beginning."""
 
-    name, title, button = "power-cut", "Test power cut of", "Test power cut"
+    name, title, button = "power-cut", "Test power cut of", "Power cut"
     help = "turn the outlets of the hosts off and on, and check that everything connected to them comes back"
     text = ("Turns the outlet of the host off and on many times, and checks after each boot that all the devices and "
             "the links to other hosts are there, and as fast as before. The host is not shut down first, so files "

@@ -174,6 +174,7 @@ td .low, dd .low, dd .powered { font-weight: 600; }
 .actions .icon path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 /* The buttons stay together, below the name if there is no room next to it. */
 .actions .group { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.actions .group:has(:nth-child(5)) { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
 @container (max-width: 320px) {
   .actions .group:has(:nth-child(4)) { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
 }
@@ -414,6 +415,8 @@ tr:has(+ .paths) td { border-bottom: 0; }
 .switches > div + div { margin-top: 8px; }
 .switches .place { margin-right: auto; }
 .switches .bad { color: var(--bad); }
+.switches .tests { display: flex; align-items: center; gap: 8px; }
+.switches .tests span { margin-right: 4px; }
 .toggle { display: inline-flex; gap: 8px; align-items: center; padding: 3px 4px; border-color: transparent; background: none; }
 .toggle i { width: 34px; height: 18px; border-radius: 9px; background: var(--off); position: relative; transition: background .15s; }
 .toggle i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
@@ -1299,12 +1302,12 @@ const RUN_ICON = ["M2 0.5L11.5 6L2 11.5Z", "M1 1H11V11H1Z"];  // Start and stop
 function countAction(hosts, enabled) {
   const names = hosts.map(h => h.name);
   return {
-    where: enabled ? "Packets of the tunnels are not counted" : "Packets of new tunnels are counted",
+    where: `Packet counting is ${enabled ? "off" : "on"}`,
     title: `${enabled ? "Start" : "Stop"} counting packets on ${names.join(" and ")}`, hosts: names,
-    ok: enabled ? "Start" : "Stop", button: enabled ? "Count packets" : "Stop counting",
-    text: enabled ? "Counts packets of the tunnels that are created after this, in each router. To count the ones there are now, connect the " +
-                    "device again or reset the port. Some adapters have only a few counters. This is on until it is stopped or the agent ends."
-                  : "New tunnels are not counted after this. The ones that are counted now are counted as long as they are there.",
+    ok: enabled ? "Start" : "Stop",
+    text: enabled ? "Counts packets of the tunnels in each router, until this is stopped or the agent ends. Only new tunnels are counted: " +
+                    "to count the ones that are there now, connect the device again or reset the port. Some adapters have only a few counters."
+                  : "New tunnels are not counted after this. The ones that are counted now continue until they are removed.",
     command: { operation: "count-packets", enabled },
   };
 }
@@ -2000,7 +2003,7 @@ function testActions(e) {
     const extra = t.name === "link" ? wholeLink(e) : t.name === "data" ? dataEnds(e) : { draw: () => {} };
     if (!extra) return [];
     const settings = t.settings.filter(s => !(extra.without || []).includes(s.name));
-    return [{ ...testAction(t, linkName(e), settings), where: " Link", spec: () => runSpec(e), ...extra }];
+    return [{ ...testAction(t, linkName(e), settings), where: "Test", spec: () => runSpec(e), ...extra }];
   }) : [];
 }
 function testAction(t, target, settings) {
@@ -2021,7 +2024,7 @@ function hostTests(h) {
     const action = testAction(t, h.name, t.settings), others = hosts.filter(o => o !== h && possible(t, o));
     let inputs = [];
     return {
-      ...action, where: " Host", draw: () => {},
+      ...action, where: "Test", draw: () => {},
       form: box => {
         inputs = others.map(o => {
           const label = add(box, "label", { class: "check" }), input = add(label, "input", { type: "checkbox" });
@@ -4901,8 +4904,11 @@ function drawSwitches() {
     const text = add(row, "span", { class: "summary place", role: "status" },
                      s.missing ? "The switch is not there, check its USB cable" : !s.known ? "Not known what is connected" : s.port === null ? "Nothing is connected" : edge ? "" : s.place ? `Connected to ${s.place.host}` : "Nothing is seen behind this yet");
     if (edge) add(text, "button", { type: "button", title: "Show the link" }, `${edge.other ? "" : `${edge.host.name} `}${linkName(edge)}`).addEventListener("click", edge.open);
-    for (const t of (lab.tests || []).filter(t => (lab.available?.[`switch ${s.name}`] || []).includes(t.name))) {
-      add(row, "button", { type: "button", class: t.danger ? "danger" : "" }, t.button)
+    const possible = (lab.tests || []).filter(t => (lab.available?.[`switch ${s.name}`] || []).includes(t.name));
+    const buttons = possible.length ? add(row, "div", { class: "tests" }) : null;
+    if (buttons) add(buttons, "span", {}, "Test");
+    for (const t of possible) {
+      add(buttons, "button", { type: "button", class: t.danger ? "danger" : "", "aria-label": `${t.title} ${s.name}` }, t.button)
         .addEventListener("click", () => change(switchTest(t, s)));
     }
     box.hidden = false;

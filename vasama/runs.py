@@ -169,7 +169,7 @@ class Run:
 
     name = None  # In the command line
     title = None  # Name of the link or the hosts comes after this
-    button = None
+    button = None  # The page has "Test" before these
     help = None  # In the command line
     text = None  # In the page
     danger = False  # Does it always disconnect something

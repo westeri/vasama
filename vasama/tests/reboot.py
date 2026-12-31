@@ -10,7 +10,7 @@ from ..runs import INTERVAL, Failure, HostRun, Number
 class RebootTest(HostRun):
     """Checks that the hosts start again, and that everything connected to them is there after that."""
 
-    name, title, button = "reboot", "Test reboot of", "Test reboot"
+    name, title, button = "reboot", "Test reboot of", "Reboot"
     help = "reboot hosts, and check that everything connected to them comes back"
     text = ("Reboots the host many times, and checks after each boot that all the devices and the links to other "
             "hosts are there, and as fast as before. The host must start the same system and the agent without "

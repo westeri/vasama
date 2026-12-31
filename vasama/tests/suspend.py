@@ -12,7 +12,7 @@ from ..spec import packets
 class SuspendTest(HostRun):
     """Checks that the hosts resume, and that everything connected to them is there after that."""
 
-    name, title, button = "suspend", "Test suspend of", "Test suspend"
+    name, title, button = "suspend", "Test suspend of", "Suspend"
     help = "suspend and resume hosts, and check that everything connected to them comes back"
     text = ("Suspends the host many times, and checks after each resume that all the devices and the links to other "
             "hosts are there, and as fast as before. The clock of the host wakes it up. If it does not, somebody "

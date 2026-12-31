@@ -16,7 +16,7 @@ UNSEEN_TIME = 15  # The agent does not see it if the link is back before it read
 class ResetTest(Run):
     """Checks that everything comes back after the port is reset."""
 
-    name, title, button = "reset", "Test reset of link", "Test reset"
+    name, title, button = "reset", "Test reset of link", "Reset"
     help = "reset the port and check that everything behind it comes back"
     text = ("Resets the port many times, and checks that everything behind it comes back each time. PCIe "
             "tunnels may need to be authorized again after this.")

@@ -16,7 +16,7 @@ def is_possible(margins):
 class LinkTest(Run):
     """Margins of all the receivers, and again after each training."""
 
-    name, title, button = "link", "Test link", "Test whole link"
+    name, title, button = "link", "Test link", "Whole link"
     counts_errors = True
     help = "measure margins of all the receivers of a link"
     text = ("Measures how much margin each receiver of the link has, in the order they are on it. Time "

@@ -13,7 +13,7 @@ QUIET = 10  # Nothing more comes after this
 class SwapTest(SwitchRun):
     """Checks that the host finds out after the resume that everything behind the switch is different."""
 
-    name, title, button = "swap", "Test swap of", "Test swap"
+    name, title, button = "swap", "Test swap of", "Swap"
     help = "change the port while the host is suspended, and check that it has the right devices after that"
     text = ("Connects each port first to see what is there. Then suspends the host, changes the port during the sleep, "
             "and checks after the resume that the earlier devices are gone and the ones in the other port are there. "

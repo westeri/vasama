@@ -216,8 +216,8 @@ The Counters tab has how many packets the ports have dropped because of errors. 
 normal when something is disconnected or a tunnel is removed, but they should not grow
 when the link is only used. The tests of the link and data tell if they did, unless the
 link went down. It also has how many packets each path has received and dropped, if the
-driver counts them. Use the start button there or Count packets in the details of the
-host to turn this on. Only the tunnels that are created after that are counted. Clear
+driver counts them. Use the start button there or in the details of the host to turn
+this on. Only the tunnels that are created after that are counted. Clear
 starts the counts from zero. The host needs to allow changes, the kernel needs
 `CONFIG_USB4_BPF=y`, and tbtools must be built with BPF support.
 
@@ -549,7 +549,7 @@ page and the command line are made from that. To add one:
 
 ```python
 class MyTest(Run):
-    name, title, button = "mine", "Test something of link", "Test something"
+    name, title, button = "mine", "Test something of link", "Something"
     help = text = "What this does"
     settings = (Number("count", "Times", 10, ("-n", "--count"), "how many times", 1, 1000),)
 
@@ -585,7 +585,7 @@ For example, this changes the devices when the host is suspended. The real one i
 
 ```python
 class MySwap(SwitchRun):
-    name, title, button = "myswap", "Test my swap of", "Test my swap"
+    name, title, button = "myswap", "Test my swap of", "My swap"
     help = text = "Changes from port 1 to 2 during suspend"
 
     def execute(self):

@@ -11,7 +11,7 @@ STEP = 10  # How long the disks are read with one request
 class DiskTest(HostRun):
     """Checks that the data does not change on the way, and that the disks stay there."""
 
-    name, title, button = "disk", "Test tunneled disks of", "Test disks"
+    name, title, button = "disk", "Test tunneled disks of", "Disks"
     help = "read disks that are behind PCIe and USB 3 tunnels, and check that the data is right"
     text = ("Reads all the disks that are connected through PCIe and USB 3 tunnels at the same time. Everything is "
             "read twice and compared. Nothing is written to the disks. They must not be mounted.")

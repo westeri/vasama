@@ -13,7 +13,7 @@ BACK_TIME = 60  # Hubs can have many devices behind them
 class PlugTest(SwitchRun):
     """Checks that everything comes back after the cable is plugged again."""
 
-    name, title, button = "plug", "Test plug of", "Test plug"
+    name, title, button = "plug", "Test plug of", "Plug"
     help = "unplug and plug with a switch, and check that everything comes back"
     text = ("Disconnects what is behind the switch and connects it again many times, and checks that everything "
             "comes back each time and is as fast as before. This is the same as unplugging the cable.")

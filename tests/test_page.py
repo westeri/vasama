@@ -697,7 +697,7 @@ class Page(unittest.TestCase):
         self.assertIn("alpha counts only the tunnels that are created from now on", text)
         self.assertEqual(buttons, ["Stop counting packets on alpha", "Update"])
         self.click("#map .hostbox")
-        self.assertIn("Stop counting", self.texts("#details .actions button"))
+        self.assertIn("Packet counting is onStop", self.texts("#details .actions > div"))
         hops = [{**h, "received": 12345, "dropped": 6} for h in DISPLAY["paths"][0]["hops"]]
         text, buttons = show([{**DISPLAY, "paths": [{**DISPLAY["paths"][0], "hops": hops}]}], counting=True, clearable=True)
         self.assertEqual(buttons[1:], ["Clear", "Update"])
