@@ -116,6 +116,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write((contents or "").encode())
 
+    def do_POST(self):
+        """Reads registers of the hosts."""
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        found = self.server.registers.get((asked["host"], asked["command"]["space"]))
+        self.send_response(400 if found is None else 200)
+        self.end_headers()
+        self.wfile.write(b"no answer" if found is None else json.dumps({"id": 1, "time": 1, "registers": found}).encode())
+
     def log_message(self, *args):
         pass
 
@@ -348,6 +356,64 @@ class Page(unittest.TestCase):
                              box.x + box.width <= width && box.y + box.height <= height;
                     });""")
                 self.assertEqual(labels, [True] * (sum(hubs) + 1))
+
+    def test_compare_ends(self):
+        """Registers of both ends of a link next to each other."""
+        def register(name, **fields):
+            return {"offset": 0, "name": name, "place": None, "values": [0x1234],
+                    "fields": [{"name": n.replace("_", " "), "value": v, "text": None} for n, v in fields.items()]}
+
+        hosts = []
+        for name, number, peer in (("alpha", 1, 2), ("beta", 2, 1)):
+            nodes = [{**node(0, name, ports=[port(1)]), "uuid": f"{number:036}"},
+                     {**node(1, "peer", "0-0", 1, kind="xdomain"), "uuid": f"{peer:036}"}]
+            hosts.append({**host([]), "name": name, "nodes": nodes, "online": True, "readable": True, "last_seen": 0})
+        self.server.registers = {
+            ("alpha", "config"): [register("LANE_ADP_CS_1", Capability_ID=1, Target_Link_Speed=12, Current_Link_Speed=8, Lane_Disable=0),
+                                  register("ADP_CS_0", Something=1)],
+            ("beta", "config"): [register("LANE_ADP_CS_1", Capability_ID=2, Target_Link_Speed=12, Current_Link_Speed=8, Lane_Disable=0)],
+            ("alpha", "sideband"): [register("Link Configuration", Gen_3_Support=0, Bonding_Support=1), register("Gen 4 TxFFE")],
+            ("beta", "sideband"): [register("Link Configuration", Gen_3_Support=1, Bonding_Support=1), register("Gen 4 TxFFE")],
+        }
+
+        def compare(everything=False):
+            data = lab.combine(hosts)
+            data["sequence"] = "x-1"
+            self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+            self.open("/live")
+            self.click("#map .edge")
+            self.click("#details .actions button[aria-label^='Compare ends']")
+            for _ in range(50):
+                if self.texts("#change-margins table"):
+                    break
+                self.browser.drawn()
+            if everything:
+                self.click("#change-form input")
+            return self.browser.run("""return [...document.querySelectorAll("#change-margins tr")].map(
+                tr => [...tr.cells].map(c => c.textContent).join("|") + (tr.classList.contains("differs") ? "!" : ""))""")
+
+        self.assertEqual(compare(), [
+            "Register|alpha 0-0 port 1|beta 0-0 port 1",
+            "LANE_ADP_CS_1", "Target Link Speed|0xc Gen 2, Gen 3|0xc Gen 2, Gen 3", "Current Link Speed|0x8 Gen 2|0x8 Gen 2",
+            "Link Configuration", "Gen 3 Support|0x0|0x1!"])
+        rows = compare(everything=True)
+        self.assertIn("Lane Disable|0x0|0x0", rows)
+        self.assertIn("Bonding Support|0x1|0x1", rows)
+        self.assertNotIn("ADP_CS_0", rows)
+        # The other end is still shown.
+        del self.server.registers["beta", "sideband"]
+        rows = compare()
+        self.assertEqual(self.texts("#change-margins .bad"), ["Could not read beta 0-0 port 1, Sideband: no answer"])
+        self.assertEqual(rows[-1], "Gen 3 Support|0x0|not known")
+        # Not from an earlier moment, or if one of the hosts is not there.
+        hosts[1]["online"] = False
+        data = {**lab.combine(hosts), "sequence": "x-1"}
+        self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+        self.open("/live")
+        self.click("#map .edge")
+        self.assertFalse([t for t in self.texts("#details .actions span") if "both ends" in t])
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
 
     def test_buses(self):
         self.open()

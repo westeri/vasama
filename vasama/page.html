@@ -213,6 +213,7 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 #kernels th small { display: block; font-weight: 400; }
 #kernels td button { padding: 1px 8px; }
 .tests-pane .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.compare .differs td { font-weight: 600; color: var(--ink); background: var(--hover); }
 .compare .field td:first-child { padding-left: 16px; color: var(--ink-2); }
 .write-fields { max-height: 40vh; overflow: auto; margin: 10px -4px; padding: 4px 6px 4px 4px; }
 .write-fields label { grid-template-columns: minmax(0, 1fr) 120px; align-items: center; }
@@ -2423,6 +2424,7 @@ const linkName = e => e.loop ? `${portName(e.node.parent, e.node.parent_adapter)
   (e.other ? `${e.to.split("/")[0]} ${portName(e.other.parent, e.other.parent_adapter)}` : e.node.id);
 const upstream = n => (n.ports.find(p => p.upstream) || {}).adapter;
 const linkActions = e => [
+  ...endsAction(e),
   ...testActions(e),
   ...marginAction(e.host, index.get(e.from).node, e.node.parent_adapter),
   ...(e.other ? marginAction(index.get(e.to).host, index.get(e.to).node, e.other.parent_adapter)
@@ -2437,7 +2439,77 @@ function linkEnds(e) {
   const near = index.get(e.from), far = e.other ? index.get(e.to) : near, node = far && (e.other ? far.node : e.node);
   const adapter = e.other ? e.other.parent_adapter : upstream(e.node);
   return [[near, near.node, e.node.parent_adapter], [far, node, adapter]].map(([place, n, a]) => ({
-    name: `${e.other && !e.loop ? `${place.host.name} ` : ""}${portName(n.id, a)}`, port: n.ports.find(p => p.adapter === a) }));
+    name: `${e.other && !e.loop ? `${place.host.name} ` : ""}${portName(n.id, a)}`, host: place.host, node: n,
+    port: n.ports.find(p => p.adapter === a) }));
+}
+// What tells how the link came up. The first ones are shown even if they are the same.
+const END_REGISTERS = {
+  config: ["LANE_ADP_CS_0", "LANE_ADP_CS_1", "PORT_CS_18", "PORT_CS_19"],
+  sideband: ["Link Configuration", "Gen 2/3 TxFFE", "Gen 4 TxFFE", "Sideband Channel Version"],
+};
+const END_FIELDS = [
+  "Supported Link Speeds", "Target Link Speed", "Current Link Speed", "Negotiated Link Width", "Cable USB4 Support",
+  "Cable Gen 3 Support", "Cable Gen 4 Support", "Gen 3 Support", "Gen 4 Support",
+];
+const speedNames = value => [[8, 2], [4, 3], [2, 4]].filter(([bit]) => value & bit).map(([, gen]) => `Gen ${gen}`).join(", ");
+function endsAction(e) {
+  const ends = linkEnds(e), known = ({ host, node, port }) => host.online && host.readable && node.uuid && port;
+  if (!live || past !== null || !ends.every(known)) return [];
+  return [{
+    where: "Registers of both ends", title: `Compare ends of ${linkName(e)}`, ok: "Compare", button: "Compare", noLogin: true, wide: true,
+    text: "How both ends of the link see it, read from the lane adapters and the sideband now.",
+    form: async box => {
+      $("change-ok").hidden = true;
+      $("change-cancel").textContent = "Close";
+      const label = add(box, "label", { class: "check" });
+      const all = add(label, "input", { type: "checkbox" });
+      label.append("The ones that are the same too");
+      const results = $("change-margins"), action = current;
+      results.replaceChildren("Reading…");
+      const read = async ({ host, node, port }) => {
+        const found = { registers: new Map(), problems: [] };
+        // The host does only one thing at a time.
+        for (const [space, names] of Object.entries(END_REGISTERS)) {
+          try {
+            const { registers } = await regReadNow({ host: host.name, device: node.id, uuid: node.uuid, adapter: port.adapter, space, retimer: null });
+            for (const r of registers) if (names.includes(r.name)) found.registers.set(r.name, r);
+          } catch (err) { found.problems.push(`${SPACES[space]}: ${err.message}`); }
+        }
+        return found;
+      };
+      const found = await Promise.all(ends.map(read));
+      if (current !== action) return;
+      const show = () => drawEnds(results, ends.map(({ name }) => name), found, all.checked);
+      all.addEventListener("change", show);
+      show();
+    },
+  }];
+}
+function drawEnds(results, names, ends, all) {
+  results.replaceChildren();
+  const box = add(results, "div", { class: "compare", tabindex: 0 });
+  ends.forEach(({ problems }, i) => problems.forEach(p => add(box, "p", { class: "bad" }, `Could not read ${names[i]}, ${p}`)));
+  const t = add(box, "table"), head = add(add(t, "thead"), "tr"), body = add(t, "tbody");
+  for (const c of ["Register", ...names]) add(head, "th", { scope: "col" }, c);
+  const text = f => !f ? "not known" : f.name.endsWith("Link Speed") || f.name === "Supported Link Speeds"
+    ? [`0x${hex(f.value)}`, speedNames(f.value)].filter(Boolean).join(" ") : fieldText(f);
+  for (const register of Object.values(END_REGISTERS).flat()) {
+    const both = ends.map(({ registers }) => registers.get(register));
+    if (!both.some(Boolean)) continue;
+    // Some registers do not have any fields.
+    const fields = both.map(r => new Map((r && r.fields.length ? r.fields : r ? [{ name: "Value", value: null, text: valuesText("", r.values) }] : [])
+      .filter(f => !/^(Next Capability Pointer|Capability ID)$/.test(f.name)).map(f => [f.name, f])));
+    const rows = [...new Set(fields.flatMap(f => [...f.keys()]))].map(name => {
+      const values = fields.map(f => text(f.get(name)));
+      return { name, values, differs: both.every(Boolean) && values[0] !== values[1] };
+    }).filter(({ name, differs }) => all || differs || END_FIELDS.includes(name));
+    if (!rows.length) continue;
+    add(add(body, "tr"), "td", { colspan: 3 }, register);
+    for (const { name, values, differs } of rows) {
+      const row = add(body, "tr", { class: differs ? "field differs" : "field" });
+      for (const c of [name, ...values]) add(row, "td", {}, c);
+    }
+  }
 }
 function clStates(e) {
   const known = linkEnds(e).filter(({ port }) => port?.cl_states), box = document.createElement("span");
