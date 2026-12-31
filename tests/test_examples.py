@@ -41,16 +41,19 @@ class Examples(unittest.TestCase):
         found = [line.split()[2:] for line in (self.root / "commands").read_text().splitlines()]
         for args in found:
             with unittest.mock.patch.object(sys, "argv", ["vasama", *args]), \
-                    unittest.mock.patch("vasama.client.run") as run, unittest.mock.patch("vasama.client.switch") as switch:
+                    unittest.mock.patch.multiple("vasama.client", run=unittest.mock.DEFAULT, switch=unittest.mock.DEFAULT,
+                                                 create_report=unittest.mock.DEFAULT) as called:
                 command.main()
-            self.assertEqual(run.call_count + switch.call_count, 1)
+            self.assertEqual(sum(c.call_count for c in called.values()), 1)
         (self.root / "commands").unlink()
         return status, [" ".join(args[:3]) for args in found]
 
     def test_nightly(self):
         tests = ["test link host1", "test data host1", "test suspend host1"]
         self.assertEqual(self.commands("nightly.sh"), (0, tests))
-        self.assertEqual(self.commands("nightly.sh", fail="link"), (1, tests))
+        self.assertEqual([c.split(" -")[0] for c in self.commands("nightly.sh", fail="link")[1]],
+                         [tests[0], "report", *tests[1:]])
+        self.assertEqual(self.commands("nightly.sh", fail="link")[0], 1)
 
     def test_every_cable(self):
         args = "every-cable.sh", "switch1", "host1", "0-0:1", "2", "4"

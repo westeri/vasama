@@ -524,6 +524,19 @@ when something fails, use `--keep-going` to count the failures instead. A kernel
 always fails the test. Warnings, such as the ones from the kernel or data that is much slower
 in one direction, fail it only with `--strict`.
 
+These are for scripts too:
+
+```
+$ python3 -m vasama problems host1
+$ python3 -m vasama state host1 --all -o state.json
+$ python3 -m vasama report --test 12
+$ python3 -m vasama report host1 host2 --before 3600
+```
+
+`problems` shows the same as the Problems tab, and its exit status is 1 if there are any. `state` saves
+the full state to the collector, and to a file if there is `-o`. `report` is about the latest test if
+nothing is given.
+
 There are some short scripts in `examples` that can be used as a start:
 
 - `nightly.sh` runs tests one after another
@@ -617,6 +630,22 @@ they are in the state (`tbdump --export --all`). This works also on other system
 Linux.
 
 Use `--json` to get the same data for scripts.
+
+## Adding new things
+
+The collector does everything, and both the page and the command line only ask it. Most of the
+new things need a file or a function, and a line in a table:
+
+| What | Where |
+|---|---|
+| Test | file in `vasama/tests`, and `TESTS` there |
+| Check of a problem | function in `vasama/checks.py`, and `CHECKS` |
+| Rule of the USB4 specification | function with `@rule` in `vasama/spec` |
+| Entry of the DROM | `ENTRIES` in `vasama/drom.py` |
+| Type of a switch or power strip | file in `vasama/switches` or `vasama/strips`, and `TYPES` there |
+| Change on a host | `COMMANDS` in `vasama/changes.py`, and `NEEDED` in `vasama/collector.py` if the earlier agents do not know it |
+| Something that can be asked from the collector | `VIEWS`, `READERS` or `CHANGERS` in `vasama/collector.py` |
+| Table in the database | `ADDED` in `vasama/database.py` |
 
 ## Tests
 

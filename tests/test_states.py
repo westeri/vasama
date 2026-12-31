@@ -18,7 +18,8 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, collector, compare, database, registers, states, suspend, traces
+from vasama import __main__ as command
+from vasama import agent, checks, collector, compare, database, registers, states, suspend, traces
 
 from . import test_network
 from .test_network import READ, REGISTER, RESET, host
@@ -146,6 +147,48 @@ class States(test_network.Network):
         self.assertEqual(self.get("/api/state?id=1", b"wrong")[0], 401)
         self.assertEqual(self.save(log=1)[0], 400)
         self.assertEqual(self.save(host="other")[0], 409)
+
+    def test_command_line(self):
+        """Commands that use the running collector."""
+        def run(*args):
+            output, errors, status = io.StringIO(), io.StringIO(), 0
+            options = "-d", str(self.directory / "collector"), "--url", f"https://127.0.0.1:{self.port}"
+            with unittest.mock.patch.object(sys, "argv", ["vasama", *args, *options]), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                try:
+                    command.main()
+                except SystemExit as err:
+                    status = err.code
+            return status, output.getvalue(), errors.getvalue()
+
+        def found(name, contents, trace, settled):
+            return {"host": name, "skipped": [], "rules": None, "drom": {}, "findings": [
+                {"host": name, "node": "0-0", "severity": s, "message": "wrong"} for s in severities]}
+
+        commands, file = [], self.directory / "state.json"
+        with unittest.mock.patch.object(states, "read", lambda c: commands.append(c) or CONTENTS):
+            self.start_agent()
+            self.assertEqual(run("state", "lab2", "-o", str(file)), (0, "", f"Created {file}\n"))
+            self.assertEqual(file.read_text(), CONTENTS)
+            self.assertEqual(run("state", "lab2", "--all"), (0, "", ""))
+            self.assertEqual(run("state", "lab9")[0], 2)
+        self.assertEqual([[c[k] for k in ("sideband", "trace", "log")] for c in commands], [[False] * 3, [True] * 3])
+        self.assertEqual(len(self.database_rows()), 2)
+
+        for severities, status in ((), 0), (("note",), 0), (("note", "warning"), 1):
+            self.server.collector.checked.clear()
+            with unittest.mock.patch("vasama.checks.from_contents", found):
+                self.assertEqual(run("problems", "lab2"),
+                                 (status, "".join(f"lab2 0-0: {s}: wrong\n" for s in severities), ""))
+        self.server.collector.checked.clear()
+        with unittest.mock.patch("vasama.checks.from_contents", lambda name, *args: checks.nothing(name, "why")):
+            self.assertEqual(run("problems"), (2, "", "lab2 could not be checked: why\n"))
+        self.assertEqual(run("problems", "lab9"), (2, "", "Error: there is no host called lab9\n"))
+
+        self.assertEqual(run("report"), (2, "", "Error: no tests have been run\n"))
+        self.assertEqual(run("report", "lab2", "-o", str(self.directory))[0], 0)
+        self.assertEqual(len(list(self.directory.glob("vasama-lab2-*.html"))), 1)
+        self.assertEqual(run("report", "--test", "5")[2], "Error: there is no such test\n")
 
     def test_tracing(self):
         with unittest.mock.patch.object(traces, "is_enabled", lambda: True), \

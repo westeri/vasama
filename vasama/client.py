@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""Runs and lists tests of the links and hosts from the command line, on the same system with the collector."""
+"""Uses the collector from the command line, on the same system with it."""
 
 import base64
+import contextlib
 import getpass
 import http.client
 import json
@@ -12,15 +13,26 @@ import sys
 import time
 import urllib.parse
 
-from . import certificates, links, tests
+from . import certificates, checks as checking, links, tests
 
 PASSED, FAILED, NOT_RUN = 0, 1, 2
 CONNECTION_WAIT = 60  # The collector can be restarted
+READ_TIMEOUT = 180  # Reading everything from a host, or creating a report, takes a while
 INTERVAL = 1
 
 
 class Error(Exception):
-    """The test could not be run."""
+    """The collector could not do it."""
+
+
+@contextlib.contextmanager
+def errors(status=NOT_RUN):
+    """Tells what went wrong and exits."""
+    try:
+        yield
+    except Error as err:
+        print(f"Error: {err}", file=sys.stderr)
+        sys.exit(status)
 
 
 class Collector:
@@ -43,11 +55,13 @@ class Collector:
         user = re.sub(r"[^\w.-]", "_", getpass.getuser(), flags=re.ASCII)
         self.headers = {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}
 
-    def request(self, method, path, data=None):
+    def read(self, method, path, data=None, timeout=30):
+        """Returns the contents, and name of the file if it has one."""
         headers = dict(self.headers)
         if data is not None:
             headers["X-Change-Password"] = urllib.parse.quote(self.change_password)
-        connection = http.client.HTTPSConnection(*self.address, timeout=30, context=self.context)
+            headers["Content-Type"] = "application/json"
+        connection = http.client.HTTPSConnection(*self.address, timeout=timeout, context=self.context)
         try:
             connection.request(method, path, None if data is None else json.dumps(data), headers)
             response = connection.getresponse()
@@ -57,11 +71,21 @@ class Collector:
         if response.status != 200:
             missing = "there is no such test" if response.status == 404 else None
             raise Error(body.decode(errors="replace") or missing or f"the collector answered {response.status}")
-        return json.loads(body)
+        return body, response.headers.get_filename()
 
-    def connect(self, *args):
+    def request(self, *args, **options):
+        return json.loads(self.read(*args, **options)[0])
+
+    def connect(self, *args, **options):
+        return self.handle(self.request, *args, **options)
+
+    def download(self, path):
+        return self.handle(self.read, "GET", path, timeout=READ_TIMEOUT)
+
+    @staticmethod
+    def handle(call, *args, **options):
         try:
-            return self.request(*args)
+            return call(*args, **options)
         except (OSError, http.client.HTTPException) as err:
             raise Error(f"no connection to the collector: {err}") from None
 
@@ -173,33 +197,93 @@ def show_results(runs):
          r["summary"]) for r in runs)])
 
 
+def write(contents, name, output):
+    """Output can be a directory too, the name is used then."""
+    if output == "-":
+        sys.stdout.buffer.write(contents)
+        return
+    path = pathlib.Path(output)
+    if path.is_dir():
+        path /= pathlib.Path(name).name
+    try:
+        path.write_bytes(contents)
+    except OSError as err:
+        raise Error(f"failed to write {path}: {err.strerror}") from None
+    print(f"Created {path}", file=sys.stderr)
+
+
+@errors()
+def show_problems(args):
+    """Exit status is 1 if there are any, notes are not counted."""
+    checks = Collector(args.directory, args.url).get("/api/lab")["checks"]
+    missing = set(args.hosts) - {c["host"] for c in checks}
+    if missing:
+        raise Error(f"there is no host called {min(missing)}")
+    checks = [c for c in checks if not args.hosts or c["host"] in args.hosts]
+    found = [f for c in checks for f in c["findings"]]
+    if args.json:
+        print(json.dumps(found, indent=2))
+    else:
+        for f in found:
+            # Some of them are not about any router.
+            print(f"{' '.join(filter(None, (f['host'], f['node'])))}: {f['severity']}: {f['message']}")
+    unknown = [(c["host"], s["reason"]) for c in checks for s in c["skipped"] if s["check"] == checking.EVERYTHING]
+    for host, reason in unknown:
+        print(f"{host} could not be checked: {reason}", file=sys.stderr)
+    if any(f["severity"] != "note" for f in found):
+        sys.exit(FAILED)
+    if unknown or not checks:
+        sys.exit(NOT_RUN)
+
+
+@errors()
+def save_state(args):
+    """Saves state of the host to the collector, and to a file if there is one."""
+    collector = Collector(args.directory, args.url)
+    contents = dict.fromkeys(("sideband", "trace", "log"), args.all)
+    number = collector.connect("POST", "/api/state", {"host": args.host, **contents}, timeout=READ_TIMEOUT)["id"]
+    if args.output:
+        write(*collector.download(f"/api/state?id={number}"), args.output)
+
+
+@errors()
+def create_report(args):
+    collector = Collector(args.directory, args.url)
+    if args.hosts:
+        query = {"host": args.hosts, "before": args.before}
+    elif args.test is not None:
+        query = {"run": args.test}
+    else:
+        runs = collector.get("/api/runs")
+        if not runs:
+            raise Error("no tests have been run")
+        query = {"run": runs[0]["id"]}
+    write(*collector.download(f"/api/report?{urllib.parse.urlencode(query, doseq=True)}"), args.output)
+
+
+@errors()
 def show(args):
     """Shows something that the collector has, does not run anything."""
-    try:
-        collector = Collector(args.directory, args.url)
-        if args.test == "list":
-            found, text = list_links(collector), show_links
-        elif args.id is None:
-            found, text = collector.get("/api/runs"), show_results
-        else:
-            found, text = collector.get(f"/api/runs?id={args.id}"), report
-    except Error as err:
-        print(f"Error: {err}", file=sys.stderr)
-        sys.exit(NOT_RUN)
+    collector = Collector(args.directory, args.url)
+    if args.test == "list":
+        found, text = list_links(collector), show_links
+    elif args.id is None:
+        found, text = collector.get("/api/runs"), show_results
+    else:
+        found, text = collector.get(f"/api/runs?id={args.id}"), report
     print(json.dumps(found, indent=2) if args.json else text(found))
 
 
+@errors(1)
 def switch(args):
     """Connects a port of a switch, or shows what is connected."""
-    try:
-        collector = Collector(args.directory, args.url)
-        if args.name is not None:
-            port = None if args.port == "off" else args.port
-            collector.connect("POST", "/api/switch", {"name": args.name, "port": port})
-        found = collector.get("/api/lab").get("switches", [])
-    except Error as err:
-        print(f"Error: {err}", file=sys.stderr)
-        sys.exit(1)
+    if args.name and not args.port:
+        args.parser.error("the port is missing")
+    collector = Collector(args.directory, args.url)
+    if args.name is not None:
+        port = None if args.port == "off" else args.port
+        collector.connect("POST", "/api/switch", {"name": args.name, "port": port})
+    found = collector.get("/api/lab").get("switches", [])
     if args.json:
         print(json.dumps(found, indent=2))
     elif not found:
@@ -212,20 +296,19 @@ def switch(args):
             for s in found)]))
 
 
+@errors(1)
 def outlet(args):
     """Turns an outlet of a power strip on or off, or shows all of them."""
-    try:
-        collector = Collector(args.directory, args.url)
+    if args.name and not args.action:
+        args.parser.error("what to do is missing")
+    collector = Collector(args.directory, args.url)
+    found = collector.get("/api/lab").get("strips", [])
+    if args.name is not None:
+        place = next(((s["name"], o["outlet"]) for s in found for o in s["outlets"] if o["name"] == args.name), None)
+        if not place:
+            raise Error(f"{args.name} is not in any outlet")
+        collector.connect("POST", "/api/outlet", {"name": place[0], "outlet": place[1], "action": args.action})
         found = collector.get("/api/lab").get("strips", [])
-        if args.name is not None:
-            place = next(((s["name"], o["outlet"]) for s in found for o in s["outlets"] if o["name"] == args.name), None)
-            if not place:
-                raise Error(f"{args.name} is not in any outlet")
-            collector.connect("POST", "/api/outlet", {"name": place[0], "outlet": place[1], "action": args.action})
-            found = collector.get("/api/lab").get("strips", [])
-    except Error as err:
-        print(f"Error: {err}", file=sys.stderr)
-        sys.exit(1)
     if args.json:
         print(json.dumps(found, indent=2))
     elif not found:

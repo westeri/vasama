@@ -13,6 +13,7 @@ import re
 from . import drom, spec
 
 SEVERITIES = ("error", "warning", "note")
+EVERYTHING = "Everything"  # Nothing could be checked
 
 # Cable USB4 Support in PORT_CS_18. This was version of the cable in the older specs so it can be
 # bigger too.
@@ -607,7 +608,7 @@ def lost_entries(state):
 def nothing(name, reason):
     """Returns the same as from_state() when there is nothing to check."""
     return {"host": name, "findings": [], "rules": None, "drom": {},
-            "skipped": [{"check": "Everything", "reason": reason}]}
+            "skipped": [{"check": EVERYTHING, "reason": reason}]}
 
 
 def has_trace(contents):

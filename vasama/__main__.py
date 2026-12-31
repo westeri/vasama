@@ -138,36 +138,18 @@ def add_collector(commands):
     command.set_defaults(run=collector("install"))
 
 
-def test(args):
-    from . import client
+def client(name):
+    """Returns command that uses the running collector."""
+    def run(args):
+        from . import client as module
 
-    client.run(args)
-
-
-def show_tests(args):
-    from . import client
-
-    client.show(args)
+        getattr(module, name)(args)
+    return run
 
 
-def switch(args):
-    from . import client
-
-    if args.name and not args.port:
-        args.parser.error("the port is missing")
-    client.switch(args)
-
-
-def outlet(args):
-    from . import client
-
-    if args.name and not args.action:
-        args.parser.error("what to do is missing")
-    client.outlet(args)
-
-
-def add_common(command):
-    command.add_argument("--json", action="store_true", help="write everything as JSON")
+def add_common(command, json=True):
+    if json:
+        command.add_argument("--json", action="store_true", help="write everything as JSON")
     command.add_argument("-d", "--directory", default=data_directory(),
                          help="directory of the collector")
     command.add_argument("--url", help="address of the collector, https://HOST[:PORT]")
@@ -179,7 +161,7 @@ def add_switch(commands):
     parser.add_argument("name", nargs="?", help="name of the switch, shows all of them if not given")
     parser.add_argument("port", nargs="?", help="port to connect, or off")
     add_common(parser)
-    parser.set_defaults(run=switch, parser=parser)
+    parser.set_defaults(run=client("switch"), parser=parser)
 
 
 def add_outlet(commands):
@@ -188,7 +170,42 @@ def add_outlet(commands):
     parser.add_argument("name", nargs="?", help="host or device in the outlet, shows all of them if not given")
     parser.add_argument("action", nargs="?", choices=("on", "off", "cycle"), help="cycle is off and then on")
     add_common(parser)
-    parser.set_defaults(run=outlet, parser=parser)
+    parser.set_defaults(run=client("outlet"), parser=parser)
+
+
+def add_problems(commands):
+    parser = commands.add_parser(
+        "problems", help="show problems of the hosts, the collector must be running on this system",
+        description="Exit status is 0 if there are none, 1 if there are and 2 if it is not known. Notes are not counted.")
+    parser.add_argument("hosts", nargs="*", metavar="host", help="name of the host, all of them by default")
+    add_common(parser)
+    parser.set_defaults(run=client("show_problems"))
+
+
+def add_state(commands):
+    parser = commands.add_parser(
+        "state", help="save full state of a host, the collector must be running on this system")
+    parser.add_argument("host", help="name of the host")
+    parser.add_argument("-o", "--output", metavar="FILE",
+                        help="write it to this file or directory too, for tbdump --input. - is standard output")
+    parser.add_argument("-a", "--all", action="store_true", help="include sideband registers, trace and kernel log")
+    add_common(parser, json=False)
+    parser.set_defaults(run=client("save_state"))
+
+
+def add_report(commands):
+    parser = commands.add_parser(
+        "report", help="create a report, the collector must be running on this system",
+        description="The report is about the latest test if there are no hosts.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("hosts", nargs="*", metavar="host", default=[], help="report how these are now")
+    group.add_argument("-t", "--test", type=int, metavar="ID", help="report this test, see test results")
+    parser.add_argument("-b", "--before", type=int, default=600, metavar="SECONDS",
+                        help="how much of the history and kernel log of the hosts to include, 600 by default")
+    parser.add_argument("-o", "--output", default=".", metavar="FILE",
+                        help="file or directory where the page is written, this one by default. - is standard output")
+    add_common(parser, json=False)
+    parser.set_defaults(run=client("create_report"))
 
 
 def add_test(commands):
@@ -215,15 +232,15 @@ def add_test(commands):
             setting.add_option(command)
         command.add_argument("-q", "--quiet", action="store_true", help="do not show the progress")
         add_common(command)
-        command.set_defaults(run=test)
+        command.set_defaults(run=client("run"))
 
     command = commands.add_parser("list", help="list the hosts and links, and the tests that can be run on them")
     add_common(command)
-    command.set_defaults(run=show_tests)
+    command.set_defaults(run=client("show"))
     command = commands.add_parser("results", help="list the tests that have been run, or show one of them")
     command.add_argument("id", nargs="?", type=int, help="number of the test in the list")
     add_common(command)
-    command.set_defaults(run=show_tests)
+    command.set_defaults(run=client("show"))
 
 
 def main():
@@ -268,6 +285,9 @@ def main():
         add_test(commands)
         add_switch(commands)
         add_outlet(commands)
+        add_problems(commands)
+        add_state(commands)
+        add_report(commands)
 
     args = parser.parse_args()
     args.run(args)
