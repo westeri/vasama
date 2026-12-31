@@ -181,7 +181,7 @@ class Run:
         Flag("keep_going", "Keep going if something fails", ("-k", "--keep-going"),
              "count the failures and continue, ends only if the link or a host stays down, or a kernel "
              "crashes"),
-        Flag("strict", None, ("--strict",), "warnings from the kernels make the test fail too"),
+        Flag("strict", None, ("--strict",), "warnings, such as the ones from the kernels, make the test fail too"),
     )
 
     def __init__(self, collector, data, link, settings, who):
@@ -507,6 +507,10 @@ class Run:
             self.outcome, self.reason = "failed", f"the collector failed: {err}"
         self.end = time.time()
 
+    def find_warnings(self):
+        """Returns what is not right in the results even if nothing failed."""
+        return []
+
     def finish(self, stopped, reasons):
         self.show("Checking the kernel logs…", 1)
         time.sleep(LOG_WAIT)
@@ -528,13 +532,14 @@ class Run:
         if broken:
             reasons.append(f"{len(broken)} rule{'s' if len(broken) > 1 else ''} of the USB4 specification failed")
         warned = sorted({f["host"] for f in self.results["kernel"]} - set(self.crashed()))
-        warning = f"the kernel of {' and '.join(warned)} reported warnings" if warned else ""
-        if warned and self.settings["strict"]:
-            reasons.append(warning)
+        warnings = [f"the kernel of {' and '.join(warned)} reported warnings"] if warned else []
+        warnings += self.find_warnings()
+        if self.settings["strict"]:
+            reasons += warnings
         with self.lock:
             self.results["drops"] = drops
             self.outcome = "failed" if reasons else "stopped" if stopped else "passed"
-            self.reason = "; ".join(reasons) or warning
+            self.reason = "; ".join(reasons or warnings)
             self.summary = self.summarize()
 
 

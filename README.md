@@ -520,7 +520,8 @@ $ python3 -m vasama test disk host1 --time 600
 run. The link is given as a port of a router, or as the device it goes to. Exit status is 0 if
 the test passed, 1 if it failed and 2 if it could not be run or was stopped. The test ends
 when something fails, use `--keep-going` to count the failures instead. A kernel crash
-always fails the test, warnings from the kernel only with `--strict`.
+always fails the test. Warnings, such as the ones from the kernel or data that is much slower
+in one direction, fail it only with `--strict`.
 
 Each test is one file in `vasama/tests`. It tells what can be set and what it does, and the
 page and the command line are made from that. To add one:

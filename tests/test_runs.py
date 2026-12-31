@@ -1422,6 +1422,17 @@ class Runs(unittest.TestCase):
             return {}
         self.answer = answer
 
+    def test_slow_direction(self):
+        """It is only a warning if one of the directions is much slower than the other."""
+        self.connect()
+        for rate, strict, outcome in (10e9, True, "passed"), (1.5e9, False, "passed"), (1.5e9, True, "failed"):
+            with self.subTest(rate=rate, strict=strict):
+                self.answer = lambda name, c: {"data": [self.data(c["ends"][0], c, rate=rate)]} if (
+                    name == "lab2" and c["step"] == "run") else {}
+                run = self.run_test("data", seconds=10, strict=strict)
+                self.assertEqual((run["outcome"], run["reason"]), (outcome, "" if rate > 2e9 else (
+                    "lab2 0-0 port 3 received only 1.5 Gb/s, and lab1 0-0 port 1 30.0 Gb/s")))
+
     def test_data_is_lost(self):
         self.connect()
         self.lose(2, 3)

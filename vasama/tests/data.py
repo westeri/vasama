@@ -10,6 +10,8 @@ from ..runs import Choice, Failure, Fatal, Flag, Number, Run
 LATENCY_TIME = 3
 # The network driver can have some of these.
 HOPIDS = (10, 12, 14, 16, 18)
+# Asymmetric links have three times more in one direction.
+MIN_SHARE = 1 / 4
 
 
 class DataTest(Run):
@@ -137,9 +139,22 @@ class DataTest(Run):
                 past += seconds
                 self.save()
 
+    def rates(self):
+        """Returns how fast each end received, and name of it."""
+        return [(sum(r["rates"]) / len(r["rates"]), r["name"]) for r in self.results["ends"] if r["rates"]]
+
+    def find_warnings(self):
+        rates = self.rates()
+        if len(rates) < 2:
+            return []
+        (slow, name), (fast, other) = min(rates), max(rates)
+        if slow >= fast * MIN_SHARE:
+            return []
+        return [f"{name} received only {slow / 1e9:.1f} Gb/s, and {other} {fast / 1e9:.1f} Gb/s"]
+
     def summarize(self):
         ends = self.results["ends"]
-        rates = [sum(r["rates"]) / len(r["rates"]) for r in ends if r["rates"]]
+        rates = [rate for rate, _ in self.rates()]
         if not rates:
             return ""
         failed = sum(r[k] for r in ends for k in ("errors", "lost", "wrong"))
