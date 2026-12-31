@@ -52,9 +52,10 @@ def write_time(command):
     """Returns how many seconds of the sleep the time limits of the agent need to allow.
 
     The clock they use does not run when the host is off. It does when the memory is written to the
-    swap, and that can take minutes. It must be over before the host is woken up.
+    swap, and that can take minutes. It must be over before the host is woken up. In s2idle the clock
+    runs if the CPU does not have the right idle states.
     """
-    if not is_suspend(command) or not lab.matches(command, COMMAND) or command["state"] != HIBERNATE:
+    if not is_suspend(command) or not lab.matches(command, COMMAND):
         return 0
     return max(0, min(command["seconds"], MAX_SECONDS))
 

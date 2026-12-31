@@ -486,10 +486,13 @@ class Kernel(unittest.TestCase):
             (1.2, "Kernel panic - not syncing: Fatal exception"),
             (200, "INFO: task foo:12 blocked for more than 120 seconds."),
             (300, "watchdog: BUG: soft lockup - CPU#1 stuck for 26s! [foo:12]"),
+            (330, "watchdog: BUG: soft lockup - CPU#1 stuck for 52s! [foo:12]"),
+            (350, "watchdog: CPU3: Watchdog detected hard LOCKUP on cpu 3"),
             (400, "rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:"),
         ), [
             ("error", 400, 1, "rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:"),
-            ("error", 300, 1, "watchdog: BUG: soft lockup - CPU#1 stuck for 26s! [foo:12]"),
+            ("error", 350, 1, "watchdog: CPU3: Watchdog detected hard LOCKUP on cpu 3"),
+            ("error", 330, 2, "watchdog: BUG: soft lockup - CPU#1 stuck for 52s! [foo:12]"),
             ("error", 200, 1, "INFO: task foo:12 blocked for more than 120 seconds."),
             ("error", 1, 1, "BUG: kernel NULL pointer dereference, address: 0000000000000010"),
         ])

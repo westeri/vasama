@@ -41,7 +41,7 @@ REQUEST_TIME = 2
 # part that found it.
 CRASHES = re.compile(
     r"\bBUG: |kernel BUG at |Kernel panic|\bOops: |Internal error: |general protection fault"
-    r"|Unable to handle kernel |INFO: task .* blocked for more than |rcu: INFO: .*detected .*stall")
+    r"|Unable to handle kernel |INFO: task .* blocked for more than |hard LOCKUP on cpu|rcu: INFO: .*detected .*stall")
 # The stack can be broken when it is printed, that is not another problem.
 WARNINGS = re.compile(r"^(WARNING: (?!kernel stack )|UBSAN: )")
 # These tell where it was running, and that is different each time.
@@ -559,13 +559,15 @@ def kernel_findings(name, messages):
         # Addresses are different each time too.
         text = RUNNING.sub("", text)
         key = re.sub(r"\b(0x)?[0-9a-f]{8,}\b", "", text)
+        # The same hang is reported many times and it only gets longer.
+        key = re.sub(r"\b(stuck for|for more than) \d+", r"\1", key)
         if key not in found:
             found[key] = {**finding("error" if is_error else "warning", text, None, None),
                           "host": name, "node": None, "count": 0,
                           "first": {"time": m["time"], "timestamp": m["timestamp"]}}
         # Added again so that these are in the order of the last ones.
         same = found.pop(key)
-        found[key] = {**same, "time": m["time"], "timestamp": m["timestamp"], "count": same["count"] + 1}
+        found[key] = {**same, "message": text, "time": m["time"], "timestamp": m["timestamp"], "count": same["count"] + 1}
     return list(reversed(found.values()))
 
 

@@ -275,7 +275,7 @@ def run_margining(device, command):
         if margining.caps["time"]["destructive"]:
             raise ValueError("time margining would cause errors on the link")
 
-    lanes = ["0"]
+    lanes = used = ["0"]
     other = device.adapter(command["adapter"] + 1)
     if other.is_lane1 and other.state.startswith("CL") and other.state != "CLd":
         lanes.append("1")
@@ -295,6 +295,8 @@ def run_margining(device, command):
     for lane in lanes:
         margining.lanes = lane
         for m in run_hardware(margining, lane, steps, limit):
+            if str(m.lane) not in used:
+                continue  # All of them are there even if the lane is not used
             margins.append({**{k: getattr(m, k) for k in MARGIN if k not in more}, **more})
     return margins
 

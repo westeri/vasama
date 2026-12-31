@@ -157,10 +157,10 @@ class Suspend(unittest.TestCase):
         """The time limits have to allow writing of the memory to the disk."""
         self.assertEqual(suspend.write_time(HIBERNATE), 120)
         for command in (COMMAND, None, {"operation": "reboot"}, {**HIBERNATE, "seconds": "9"}, {**HIBERNATE, "seconds": None}):
-            self.assertEqual(suspend.write_time(command), 0)
+            self.assertEqual(suspend.write_time(command), 20 if command == COMMAND else 0)
         self.assertEqual(suspend.write_time({**HIBERNATE, "seconds": 10 ** 20}), suspend.MAX_SECONDS)
 
-        for command, extra in ((COMMAND, 0), (HIBERNATE, 120)):
+        for command, extra in ((COMMAND, 20), (HIBERNATE, 120)):
             request = {"id": "1", "command": command}
             commands = unittest.mock.Mock()
             commands.recv.return_value = agent.answer_header(request) + b".{}"

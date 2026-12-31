@@ -197,6 +197,17 @@ class Reserve(unittest.TestCase):
                 with contextlib.nullcontext() if works else self.assertRaisesRegex(ValueError, "in use"):
                     streams.run(command("reserve", seconds=0))
 
+    def test_old_configuration(self):
+        """The number can be different after the other host has been connected again."""
+        old = streams.CONFIG / "0-3.0/vasama"
+        old.mkdir(parents=True)
+        for name in ("in_hopid", "out_hopid"):
+            (old / name).write_text("5")
+        with self.assertRaisesRegex(ValueError, "not been reserved"):
+            streams.config("0-3")
+        streams.run(command("reserve", seconds=0))
+        self.assertEqual(streams.hopids("0-3"), [10, 11])
+
     def test_keeper(self):
         # Goes through the real process that keeps the streams.
         ours, theirs = socket.socketpair()

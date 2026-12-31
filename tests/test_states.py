@@ -49,7 +49,7 @@ class States(test_network.Network):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
         line = agent.STATE + CONTENTS.encode()
-        now = time.monotonic()
+        now = agent.uptime()
         other = host(nodes=[])
         queue = collections.deque([
             (now - 100, line),  # There is no topology yet
@@ -80,7 +80,7 @@ class States(test_network.Network):
 
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
-        now, line = time.monotonic(), agent.STATE + CONTENTS.encode()
+        now, line = agent.uptime(), agent.STATE + CONTENTS.encode()
         queue = collections.deque()
         for age, nodes in (100, None), (90, []), (10, None):
             queue += [(now - age, json.dumps(host() if nodes is None else host(nodes=nodes)).encode()),

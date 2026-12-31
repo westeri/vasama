@@ -47,6 +47,7 @@ CONFIG = CONFIGFS / "thunderbolt/stream"
 NAME = "vasama"
 SOCKET = "/run/vasama-streams"
 SERVICE_TIME = 12  # The hosts tell about the new service to each other
+OPEN_TIME = 2  # The service can be there a moment before the stream
 
 FRAME = 4096
 FRAMES = 16
@@ -375,7 +376,18 @@ def run_test(streams, ends, run, seconds, step="run"):
 
 def open_stream(device):
     index = int((config(device) / "index").read_text())
-    return os.open(f"/dev/tbstream{index}", os.O_RDWR | os.O_CLOEXEC)
+    deadline = time.monotonic() + OPEN_TIME
+    while True:
+        try:
+            # Otherwise this waits forever if the other host is not there any more.
+            fd = os.open(f"/dev/tbstream{index}", os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
+            break
+        except OSError as err:
+            if err.errno != errno.ENXIO or time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
+    os.set_blocking(fd, True)
+    return fd
 
 
 def hopids(device):
@@ -463,7 +475,7 @@ def keep_streams():
         os._exit(0)
 
 
-def ask(request, timeout=5):
+def ask(request, timeout=2 * OPEN_TIME + 3):
     """Asks the process that keeps the streams. Raises ConnectionError if there is none.
 
     Returns the answer and the streams that came with it.
@@ -494,6 +506,10 @@ def find_service(device, uuid):
             raise ValueError("the other host is not there any more")
     except FileNotFoundError:
         raise ValueError("the other host is not there any more") from None
+    return stream_service(device)
+
+
+def stream_service(device):
     for path in sorted(DEVICES.glob(f"{device}.*")):
         with contextlib.suppress(OSError):
             if (path / "key").read_text().strip() == "stream":
@@ -502,11 +518,14 @@ def find_service(device, uuid):
 
 
 def config(device):
-    """Returns configuration of the stream that has been reserved."""
-    found = next(CONFIG.glob(f"{device}.*/{NAME}"), None)
-    if found is None:
+    """Returns configuration of the stream that has been reserved.
+
+    There can be others with a different number that are left from the earlier connections.
+    """
+    service = stream_service(device)
+    if not service or not (CONFIG / service / NAME).exists():
         raise ValueError("the stream has not been reserved")
-    return found
+    return CONFIG / service / NAME
 
 
 def reserve(ends):

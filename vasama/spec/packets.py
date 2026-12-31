@@ -8,6 +8,7 @@ registers right after that. Nothing is reported if the trace does not have what 
 RULES = {"reset": [], "sleep": []}
 
 READY_TIME = 0.05  # tSetSR
+COMPATIBLE_TIME = 0.08  # The same if any of the ports is in TBT3-compatible mode
 ACK_TIME = 0.01  # The router may have sent the event again before it got the acknowledgment
 
 PLUG, READ, WRITE = "Hot Plug Event Packet", "Read Response", "Write Request"
@@ -154,8 +155,9 @@ class Reset:
 class Sleep:
     """Sleep of one router. This does not know if it really happened, see find_sleeps()."""
 
-    def __init__(self, packets, start, end, version):
+    def __init__(self, packets, start, end, version, ready_time=READY_TIME):
         self.request, self.router, self.version = packets[start], packets[start].router, version
+        self.ready_time = ready_time
         self.packets = [p for p in packets[start + 1:end] if p.router == self.router]
         # The other routers tell if the driver was still receiving.
         self.all = [p for p in packets[start + 1:end] if p.domain == self.request.domain]
@@ -178,14 +180,15 @@ class Sleep:
         return None
 
 
-def find_sleeps(packets, versions):
+def find_sleeps(packets, versions, compatible=()):
     starts = [i for i, p in enumerate(packets) if p.type == WRITE and p.sent and p.router in versions
               and p.register("ROUTER_CS_5").get("Enter Sleep")]
     sleeps = []
     for n, start in enumerate(starts):
         router = packets[start].router
         end = next((i for i in starts[n + 1:] if packets[i].router == router), len(packets))
-        sleeps.append(Sleep(packets, start, end, versions[router]))
+        sleeps.append(Sleep(packets, start, end, versions[router],
+                            COMPATIBLE_TIME if router in compatible else READY_TIME))
     # A router sleeps only after the one above it does. The driver does not read the bits of the host
     # router, and it is the last one.
     previous = {}
@@ -261,7 +264,7 @@ def default_values(reset):
 
 @rule("sleep", "4.5.1", "router")
 def sleep_ready(sleep):
-    """Sleep Ready is set within 50 ms after Enter Sleep."""
+    """Sleep Ready is set within 50 ms after Enter Sleep, or 80 ms if there is a Thunderbolt 3 link."""
     written = next((p.time for p in sleep.packets if p.type == "Write Response"), None)
     if written is None:
         return
@@ -273,11 +276,11 @@ def sleep_ready(sleep):
         elif p.type == READ and "Sleep Ready" in p.register("ROUTER_CS_6"):
             if p.register("ROUTER_CS_6")["Sleep Ready"]:
                 break
-            late = late or asked is not None and asked - written > READY_TIME
+            late = late or asked is not None and asked - written > sleep.ready_time
     else:
         if not late:
             return  # The driver did not wait for it
-    yield place(sleep.router), "Sleep Ready was not set in 50 ms" if late else None
+    yield place(sleep.router), f"Sleep Ready was not set in {sleep.ready_time * 1000:.0f} ms" if late else None
 
 
 @rule("sleep", "4.5.1", "router")
@@ -333,6 +336,16 @@ def usb4_routers(nodes):
             if n["kind"] == "router" and n["usb4_version"]}
 
 
+def compatible_routers(nodes):
+    """Returns the routers that have a link in TBT3-compatible mode, or it is not known."""
+    routes = {(n["domain"], n.get("id")): n["route"] for n in nodes}
+    found = set()
+    for n in nodes:
+        if n.get("parent") and (not n["link"] or n["link"]["mode"] != "usb4"):
+            found |= {(n["domain"], n["route"]), (n["domain"], routes.get((n["domain"], n["parent"])))}
+    return found
+
+
 def read(trace):
     return [Packet(e, trace["registers"]) for e in trace["entries"]]
 
@@ -348,7 +361,7 @@ def check_reset(trace, nodes, router, adapter, lanes):
 
 def check_sleep(trace, nodes):
     """Checks all the USB4 routers that were put to sleep, also by the runtime suspend."""
-    return run("sleep", find_sleeps(read(trace), usb4_routers(nodes)))
+    return run("sleep", find_sleeps(read(trace), usb4_routers(nodes), compatible_routers(nodes)))
 
 
 def add(total, results):

@@ -296,11 +296,11 @@ class Changes(unittest.TestCase):
     def test_margining(self):
         for margining, states, lanes in (
             (Margining(), ("CL0", "CL1"), ["0", "1"]), (Margining(), ("CL0", "CLd"), ["0"]),
-            (Margining(all_lanes=True), ("CL0", "CL0"), ["all"]),
+            (Margining(all_lanes=True), ("CL0", "CL0"), ["all"]), (Margining(all_lanes=True), ("CL0", "CLd"), ["all"]),
         ):
             self.run_change(MARGINING, margining_device(margining, states))
             self.assertEqual(margining.runs, [("hardware", "voltage", lane) for lane in lanes])
-            self.assertEqual([m["lane"] for m in self.result], [0] if lanes == ["0"] else [0, 1])
+            self.assertEqual([m["lane"] for m in self.result], [0, 1] if states[1] != "CLd" else [0])
             self.assertTrue(lab.matches(self.result, [changes.MARGIN]))
             self.assertEqual([(m["limit"], m["speed"], m["ber"]) for m in self.result],
                              [(100, 3, None)] * len(self.result))

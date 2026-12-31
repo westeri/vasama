@@ -29,6 +29,7 @@ import signal
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -327,9 +328,10 @@ class Reader:
             return
         os.close(self.pipe)
         self.pipe = None
-        os.waitpid(self.reader, 0)
+        failed = os.waitpid(self.reader, 0)[1]
         self.read_at = time.monotonic() + MIN_INTERVAL
-        if not self.contents:
+        if failed or not self.contents:
+            self.contents = b""
             self.changed = True
             return
         # If there were changes this can have any mix of old and new. However, do not wait forever
@@ -388,6 +390,8 @@ class Reader:
             time.sleep(0.05)
         else:
             log("Refused a change, there is one already")
+            send_answer(self.commands, {**empty_answer(parse_request(data)),
+                                        "message": "the previous change is still going on"})
             return
         request = parse_request(data)
         if request["command"] == lab.REFRESH:
@@ -642,7 +646,7 @@ def make_change(request, allow_changes=True, allow_writes=False, run=None):
         else:
             result["margins"] = (run or changes.run)(request["command"])
         result["done"] = True
-    except (OSError, LookupError, TypeError, ValueError, RecursionError) as err:
+    except (OSError, LookupError, TypeError, ValueError, RecursionError, subprocess.SubprocessError) as err:
         result["message"] = str(err)[:200] or type(err).__name__
     log(f"Change {'done' if result['done'] else 'failed: ' + result['message']}")
     return result
@@ -694,11 +698,24 @@ def is_topology(line):
     return not line.startswith((STATE, POWER))
 
 
+def uptime():
+    """Unlike the monotonic clock this runs also when the host sleeps."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def empty_answer(request):
+    """Returns what tells that the request was not done."""
+    command = request["command"]
+    contents = ({"trace": None} if traces.is_read(command) else {"state": None} if states.is_read(command)
+                else {"registers": []} if registers.is_read(command) else {"margins": []})
+    return {"id": request["id"], "done": False, "message": "no answer", **contents}
+
+
 def send_all(client, queue):
     """Sends everything in the queue. Returns the last status."""
     while queue:
         added, state = queue[0]
-        age = time.monotonic() - added
+        age = uptime() - added
         if is_state(state):
             status = client.post("/agent/full-state", state[len(STATE):], age)
             if status == http.HTTPStatus.NOT_FOUND:
@@ -731,22 +748,16 @@ def forward_change(commands, data):
     try:
         return receive_answer(commands, request)
     except TimeoutError:
-        contents = ({"trace": None} if traces.is_read(request["command"])
-                    else {"state": None} if states.is_read(request["command"])
-                    else {"registers": []} if registers.is_read(request["command"])
-                    else {"margins": []})
-        return json.dumps(
-            {"id": request["id"], "done": False, "message": "no answer", **contents}
-        ).encode()
+        return json.dumps(empty_answer(request)).encode()
 
 
-def command_loop(client, commands, allow_changes=True, allow_writes=False):
+def command_loop(client, commands, allow_changes=True, allow_writes=False, can_count=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
     allowed = ["registers", "refresh", "state"]
     if allow_changes:
         allowed += ["changes", "trace", "data", "suspend", "hibernate", "reboot", "power-off", "clear",
                     "disks"]
-        if counters.is_supported():
+        if can_count:
             allowed.append("count")
     if allow_writes:
         allowed.append("writes")
@@ -881,7 +892,7 @@ def read_lines(pipe, lines):
     """Puts lines from the pipe to a queue, None is the last one."""
     with os.fdopen(pipe, "rb") as f:
         for line in f:
-            lines.put((time.monotonic(), line.rstrip(b"\n")))
+            lines.put((uptime(), line.rstrip(b"\n")))
     lines.put(None)
 
 
@@ -924,7 +935,7 @@ def send_loop(client, pipe):
                 status = client.post("/agent/ping")
                 if last and status in (http.HTTPStatus.CONFLICT, http.HTTPStatus.FORBIDDEN):
                     # The collector was restarted and does not have it any more.
-                    waiting.append((time.monotonic(), last))
+                    waiting.append((uptime(), last))
             if waiting:
                 status = send_all(client, waiting)
             retry = 1
@@ -997,6 +1008,8 @@ def run(args):
         # If nobody waits for the answer any more.
         ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", SEND_TIMEOUT, 0))
 
+    # The network process may not be able to read tbtools.
+    can_count = ours is not None and args.allow_changes and counters.is_supported()
     read_end, write_end = os.pipe()
     log_read_end, log_write_end = os.pipe()
     network = os.fork()
@@ -1017,7 +1030,7 @@ def run(args):
             if theirs:
                 ours.close()
                 threading.Thread(target=command_loop, args=(client, theirs, args.allow_changes,
-                                                             args.allow_register_writes),
+                                                             args.allow_register_writes, can_count),
                                  daemon=True).start()
             send_loop(client, read_end)
             code = 0

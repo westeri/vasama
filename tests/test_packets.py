@@ -187,6 +187,21 @@ class Sleep(unittest.TestCase):
         self.trace.read(HUB, None, "ROUTER_CS_6", **{"Sleep Ready": 1})
         self.assertEqual(self.check(packets.sleep_ready), failed)
 
+    def test_thunderbolt3(self):
+        """These have more time if a link is not USB4."""
+        def nodes(mode):
+            link = {"mode": mode}
+            return [{**n, "id": f"0-{n['route']:x}", "parent": p, "link": p and link}
+                    for n, p in zip(NODES, (None, "0-0", "0-3"))]
+        self.assertEqual(packets.compatible_routers(nodes("usb4")), set())
+        self.assertEqual(packets.compatible_routers(nodes("tbt3")), {(0, 0), (0, 3), (0, 0x703)})
+        self.sleep(HUB, ready=False)
+        self.trace.now += 0.06
+        self.trace.read(HUB, None, "ROUTER_CS_6", **{"Sleep Ready": 0})
+        for mode, failed in (("usb4", 1), ("tbt3", 0)):
+            rule = packets.check_sleep(self.trace.contents(), nodes(mode))[0]
+            self.assertEqual(rule["failed"], failed)
+
     def test_slow_driver(self):
         """The router was ready but it was not asked."""
         self.sleep(HUB, ready=False)

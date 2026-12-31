@@ -648,7 +648,8 @@ class Network(unittest.TestCase):
                     if result:
                         agent.send_answer(root, result)
 
-        for target, args in ((serve, ()), (agent.command_loop, (self.client, network, allow_changes, allow_writes))):
+        for target, args in ((serve, ()), (agent.command_loop, (self.client, network, allow_changes, allow_writes,
+                                                              counters.is_supported()))):
             threading.Thread(target=target, args=args, daemon=True).start()
         for _ in range(50):
             if json.loads(self.get("/api/lab")[1])["hosts"][0]["readable"]:
@@ -1050,6 +1051,23 @@ class Network(unittest.TestCase):
         self.assertIn(b"not able", message)
         self.assertFalse(json.loads(self.get("/api/lab")[1])["hosts"][0]["countable"])
 
+    def test_previous_change_is_going_on(self):
+        root, network = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with root, network, unittest.mock.patch.object(agent.time, "sleep"):
+            reader = agent.Reader(io.BytesIO(), "", root, allow_changes=True)
+            reader.change = 1
+            with unittest.mock.patch.object(reader, "end_change"):
+                for command in ({"operation": "clear-counters"}, {"operation": "read-trace"}):
+                    network.send(json.dumps({"id": "5", "command": command}).encode())
+                    reader.start_change()
+                    result = json.loads(agent.receive_answer(network, {"id": "5"}))
+                    self.assertEqual((result["done"], result["message"]), (False, "the previous change is still going on"))
+
+    def test_program_is_stuck(self):
+        with unittest.mock.patch.object(changes, "run", side_effect=subprocess.TimeoutExpired("modprobe", 10)):
+            result = agent.make_change({"id": "1", "command": {"operation": "clear-counters"}})
+        self.assertIn("modprobe", result["message"])
+
     def test_late_answer(self):
         root, network = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with root, network, unittest.mock.patch.object(agent, "MAX_PART", 10):
@@ -1090,7 +1108,7 @@ class Network(unittest.TestCase):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
         states = [host(), host(nodes=[]), {"invalid": 1}, host()]
-        queue = collections.deque((time.monotonic(), json.dumps(s).encode()) for s in states)
+        queue = collections.deque((agent.uptime(), json.dumps(s).encode()) for s in states)
         self.assertEqual(agent.send_all(self.client, queue), 204)
         self.assertFalse(queue)
         events = json.loads(self.get("/api/lab")[1])["history"]
