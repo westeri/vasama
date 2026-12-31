@@ -5,6 +5,7 @@ These need Firefox and geckodriver, and are skipped if they are not there. The h
 nothing is read from this one.
 """
 
+import contextlib
 import http.server
 import json
 import pathlib
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -356,6 +358,55 @@ class Page(unittest.TestCase):
                              box.x + box.width <= width && box.y + box.height <= height;
                     });""")
                 self.assertEqual(labels, [True] * (sum(hubs) + 1))
+
+    def test_many_hosts(self):
+        """Only one of the hosts and what is connected to it can be shown."""
+        def create(count):
+            hosts = []
+            for n in range(1, count + 1):
+                nodes = [{**node(0, f"router{n}", ports=[port(1)]), "uuid": f"{n:036}"}]
+                if n < 3:
+                    nodes.append({**node(1, "peer", "0-0", 1, kind="xdomain"), "uuid": f"{3 - n:036}"})
+                hosts.append({**host([]), "name": f"host{n:02}", "nodes": nodes, "online": n != 4, "last_seen": 0})
+            data = lab.combine(hosts)
+            checks = [{"host": f"host{n:02}", "findings": [{**problem("wrong"), "host": f"host{n:02}"}], "skipped": [],
+                       "trace": None, "rules": None} for n in (2, 5)]
+            data |= {"sequence": "x-1", "log": [], "checks": checks, "registers": [], "names": names.find(data["hosts"])}
+            self.server.pages["/many"] = page.render(data).replace("<head>", ERRORS, 1)
+            self.open("/many")
+            return self.browser.run("return !document.getElementById('hostlist').hidden")
+
+        def choose(at, summary):
+            self.browser.run("document.querySelectorAll('#hostlist button')[arguments[0]].click()", at)
+            for _ in range(100):  # The page is loaded again
+                with contextlib.suppress(OSError):
+                    if (self.texts("#summary") or [""])[0].startswith(summary):
+                        break
+                time.sleep(0.05)
+            self.browser.drawn()
+            self.assertTrue(self.texts("#summary")[0].startswith(summary), self.texts("#summary"))
+
+        self.assertFalse(create(3))
+        self.assertTrue(create(4))
+        self.assertEqual(self.texts("#hostlist input"), [])
+        self.assertTrue(create(13))
+        self.assertEqual(self.texts("#hostlist button")[:6], ["All 13", "host01", "host021", "host03", "host04", "host051"])
+        self.assertEqual(self.texts("#hostlist .offline"), ["host04"])
+        self.assertEqual(self.texts("#tab-problems"), ["Problems (2)"])
+        choose(1, "2 of 13 hosts")
+        self.assertEqual(self.texts("#hostlist [aria-pressed=true]"), ["host01"])
+        self.assertEqual(self.texts("#details h2"), ["host01"])
+        self.assertEqual(len(self.texts("#map .hostbox")), 2)
+        self.assertEqual(self.texts("#tab-problems"), ["Problems (1)"])
+        self.assertEqual(len(self.texts("#hostlist button")), 14)
+        choose(3, "1 of 13 hosts")
+        self.assertEqual(self.texts("#tab-problems"), ["Problems (0)"])
+        choose(0, "13 hosts")
+        self.browser.run("""const find = document.querySelector("#hostlist input");
+            find.value = "HOST1"; find.dispatchEvent(new Event("input"))""")
+        self.assertEqual(self.texts("#hostlist button:not([hidden])"), ["All 13", "host10", "host11", "host12", "host13"])
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
 
     def test_compare_ends(self):
         """Registers of both ends of a link next to each other."""
