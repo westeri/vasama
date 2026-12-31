@@ -240,16 +240,18 @@ def host(tunnels):
 
 def problem(message):
     return {"severity": "warning", "message": message, "domain": 0, "route": 0, "adapter": None, "retimer": None,
-            "timestamp": None, "reference": None, "host": "alpha", "node": "0-0", "time": None}
+            "timestamp": None, "reference": None, "drom": None, "host": "alpha", "node": "0-0", "time": None}
 
 
 def create_page(tunnels):
     data = lab.combine([host(tunnels)])
     data["log"] = [{"host": "alpha", "time": 1, "timestamp": 1, "level": 6, "text": "hello from the kernel"}]
-    data["checks"] = [{"host": "alpha", "findings": [problem("something is wrong")], "skipped": [], "trace": None,
+    data["checks"] = [{"host": "alpha", "findings": [problem("something is wrong"), {**problem("wrong entry"), "drom": 120}], "skipped": [], "trace": None,
                        "rules": None}]
     data["registers"] = [{"host": "alpha", "device": "0-0", "uuid": host([])["nodes"][0]["uuid"], "adapter": 5,
                           "space": "path", "retimer": None, "time": 1, "registers": []}]
+    data["registers"].append({**data["registers"][0], "adapter": 0, "space": "drom", "registers": [
+        {"offset": i, "name": f"Entry {i}", "place": None, "values": [3, 0x10, 1], "fields": []} for i in range(0, 200, 3)]})
     data["names"] = {**names.find(data["hosts"]), "pci": {"8086:0001": ["Intel", "Thing"]}}
     return page.render(data).replace("<head>", ERRORS, 1)
 
@@ -793,6 +795,29 @@ class Page(unittest.TestCase):
             "allocated_up": 900, "link_rate": 8100, "estimated": 5, "lanes": 4, "port_number": 3, "tx_rate": "Gen 2"}),
             [["Allocated up", "900 Mb/s"], ["Link rate", "8100 Mb/s"], ["Estimated", "5 Mb/s"], ["Lanes", 4],
              ["Port number", 3], ["Tx rate", "Gen 2"]])
+
+    def test_problem_in_drom(self):
+        """The entry is shown even if it was filtered out."""
+        self.open()
+        self.browser.run("document.getElementById('reg-text').value = 'nothing'; document.getElementById('reg-show').value = 'changed'")
+        self.click("#tab-problems")
+        self.click("#problems tbody tr")
+        self.assertEqual(self.texts("#details .actions button"), [])
+        self.click("#problems tbody tr", 1)
+        self.assertEqual(self.texts("#details .actions button"), ["DROM"])
+        self.click("#details .actions button")
+        self.assertEqual(self.browser.run("return document.getElementById('reg-space').value"), "drom")
+        self.assertEqual(self.texts("#reg-place"), ["alpha 0-0"])
+        self.assertEqual(self.texts("#registers tr.selected td:nth-child(2)"), ["Entry 120"])
+        self.assertTrue(self.browser.run("""
+            const box = document.getElementById("registers").getBoundingClientRect();
+            const row = document.querySelector("#registers tr.selected").getBoundingClientRect();
+            return row.top >= box.top && row.bottom <= box.bottom && document.getElementById("registers").scrollTop > 0"""))
+        # It has the problem even if it was not opened from there.
+        self.click("#problems tbody tr")
+        self.assertEqual(self.texts("#registers tr.selected"), [])
+        self.assertEqual(self.texts("#registers tr.wrong td:nth-child(2)"), ["Entry 120"])
+        self.assertEqual(self.texts("#registers tr.wrong td:nth-child(4)"), ["⚠ wrong entry"])
 
     def test_select_adapter(self):
         self.open()

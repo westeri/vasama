@@ -314,6 +314,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
 .regs .field td:nth-child(4) { color: var(--good); }
 .regs .field td:nth-child(2) { padding-left: 16px; }
 .regs .zero td, .regs .zero td:nth-child(4) { color: var(--ink-2); }
+.regs .wrong td:not(:nth-child(3)) { color: var(--busy); }
 .regs .unknown td:nth-child(2) { font-weight: 400; color: var(--ink-2); }
 .regs .changed td { background: var(--hover); }
 .regs .changed td:nth-child(3), .regs .changed .before { color: var(--busy); }
@@ -975,16 +976,28 @@ function spacesOf(p) {
   if (!p.adapter) return ["config", "drom"];
   return ["config", "path", "counters", ...(p.port ? ["sideband"] : [])];
 }
-function registersOf(host, n, adapter = 0, retimer = null) {
+function registersOf(host, n, adapter = 0, retimer = null, space = $("reg-space").value) {
   if (!hasRegisters) return;
-  regPlace = null;
+  regPlace = dromEntry = null;
+  dromScroll = false;
   if (host && n && n.kind === "router" && n.uuid) {
     regPlace = { host: host.name, device: n.id, uuid: n.uuid, adapter, retimer,
-                 port: n.ports.some(p => p.adapter === adapter), space: $("reg-space").value };
+                 port: n.ports.some(p => p.adapter === adapter), space };
     if (!spacesOf(regPlace).includes(regPlace.space)) regPlace.space = spacesOf(regPlace)[0];
   }
   markAdapter();
   if (tab === "registers") showRegisters();
+}
+// Entry of the DROM that is shown, and if it still needs to be scrolled to.
+let dromEntry = null, dromScroll = false;
+function dromAt(place, offset) {
+  // Otherwise it may not be there.
+  $("reg-text").value = "";
+  $("reg-show").value = "known";
+  registersOf(place.host, place.node, 0, null, "drom");
+  dromEntry = offset;
+  dromScroll = true;
+  openTab("registers");
 }
 function markAdapter() {
   for (const tr of document.querySelectorAll(".adapters [data-adapter]")) {
@@ -3309,6 +3322,9 @@ function selectProblem(f, tr) {
   const edge = edges.find(e => e.from === key && e.node.parent_adapter === f.adapter);
   const what = f.node === null ? `host ${f.host}` : parts.has(retimer) ? retimer : edge || key;
   const actions = [];
+  if (hasRegisters && place && f.drom !== null) {
+    actions.push({ where: "Show in", button: "DROM", title: "Show the entry in the DROM", go: () => dromAt(place, f.drom) });
+  }
   if (f.time !== null) {
     const show = (button, go) => actions.push({ where: "Show in", button, title: `Show in ${button}`, go });
     if (f.node === null) { }  // There is nothing about it in the trace
@@ -4034,11 +4050,15 @@ function drawRegisters(error = "") {
     const fields = own ? r.fields : r.fields.filter(f => has(f.name) || (f.text && has(f.text)));
     if (!own && !fields.length) return;
     count++;
-    const row = add(body, "tr", { class: `reg${changed ? " changed" : ""}${r.name ? "" : " unknown"}` });
+    const wrong = regPlace.space !== "drom" ? [] : problems.filter(f =>
+      f.drom === r.offset && f.host === regPlace.host && f.node === regPlace.device);
+    const isEntry = regPlace.space === "drom" && r.offset === dromEntry;
+    const row = add(body, "tr", { class: `reg${changed ? " changed" : ""}${r.name ? "" : " unknown"}${isEntry ? " selected" : ""}${wrong.length ? " wrong" : ""}` });
     add(row, "td", {}, `0x${hex(r.offset, 4)}`);
     add(row, "td", {}, names(r));
     edit(add(row, "td", {}, all(r.values)), i);
-    add(row, "td");
+    const meaning = add(row, "td");
+    for (const f of wrong) add(meaning, "div", {}, `⚠ ${f.message.replace("DROM is not right: ", "")}`);
     if (old) add(row, "td", { class: "before" }, !before ? "not there" : changed ? all(before.values) : "");
     for (const f of fields) {
       const was = before && before.fields.find(o => o.name === f.name);
@@ -4060,6 +4080,11 @@ function drawRegisters(error = "") {
   if (status.length) add(box, "div", { class: "status" }, status.join(" · "));
   if (count) box.append(t);
   box.scrollTop = top;
+  const entry = dromScroll && box.querySelector("tr.selected");
+  if (entry) {
+    dromScroll = false;
+    entry.scrollIntoView({ block: "center" });
+  }
 }
 
 if (hasRegisters) {

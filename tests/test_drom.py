@@ -71,7 +71,7 @@ class Drom(unittest.TestCase):
     def check_all(self, *entries, **values):
         values = {"ids": None, **values}
         found = drom.problems(self.router(entries, **values))
-        return [(message, adapter) for _, message, adapter in found]
+        return [(message, adapter) for _, message, adapter, _ in found]
 
     def messages(self, *entries, **values):
         return [message for message, _ in self.check(*entries, **values)]
@@ -195,6 +195,11 @@ class Drom(unittest.TestCase):
         # The rest cannot be read so it is not known what is missing.
         self.assertEqual(self.check_all(VENDOR, bytes.fromhex("ff020000")), [("entry at 0x1f is not valid", None)])
 
+    def test_offsets(self):
+        """The page shows the entry, or the header if there is no entry."""
+        for entries, offset in ((MANDATORY[1:], 0), ((*MANDATORY, bytes.fromhex("02c3"), TMU), 0x43)):
+            self.assertEqual([p[3] for p in drom.problems(self.router(entries, ids=None))], [offset])
+
     def test_many(self):
         self.assertEqual(self.check(TMU), [("it has TMU minimum requested mode entry many times", None)])
         name = bytes.fromhex("060c09045600")
@@ -205,8 +210,8 @@ class Drom(unittest.TestCase):
         missing = mock.Mock()
         missing.read_drom.side_effect = FileNotFoundError
         found = list(checks.check_drom(mock.Mock(routers={(0, 0): missing, (0, 1): router})))
-        self.assertEqual([(f["severity"], f["domain"], f["route"], f["adapter"]) for f in found],
-                         [("warning", 0, 1, 4), ("note", 0, 1, None)])
+        self.assertEqual([(f["severity"], f["domain"], f["route"], f["adapter"], f["drom"]) for f in found],
+                         [("warning", 0, 1, 4, 0x41), ("note", 0, 1, None, 0x44)])
         self.assertEqual(found[0]["message"], "DROM is not right: it has embedded link for adapter 4 but that is not a lane 0 adapter")
 
 

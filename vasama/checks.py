@@ -100,6 +100,7 @@ def finding(severity, message, domain, route, adapter=None, retimer=None, timest
     return {
         "severity": severity, "message": message, "domain": domain, "route": route,
         "adapter": adapter, "retimer": retimer, "timestamp": timestamp, "reference": reference,
+        "drom": None,  # Offset of the entry if it is about the DROM
     }
 
 
@@ -402,8 +403,8 @@ def check_drom(data):
             found = drom.problems(router)
         except OSError:
             continue  # Not all routers have it
-        for severity, message, adapter in found:
-            yield finding(severity, f"DROM is not right: {message}", domain, route, adapter)
+        for severity, message, adapter, offset in found:
+            yield {**finding(severity, f"DROM is not right: {message}", domain, route, adapter), "drom": offset}
 
 
 class Request:

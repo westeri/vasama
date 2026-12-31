@@ -40,7 +40,7 @@ def word(data, offset):
 
 
 class Checker:
-    """Problems are severity, message and number of the adapter."""
+    """Problems are severity, message, number of the adapter and offset of the entry."""
 
     def __init__(self, router, drom):
         self.router, self.drom = router, drom
@@ -48,9 +48,10 @@ class Checker:
         self.adapters = {a.number: a for a in router.adapters}
         self.unused = {e.fields()["adapter_num"] for e in self.entries if e.kind == "UnusedAdapter"}
         self.found = []
+        self.offset = 0  # Of the entry that is checked, the header is the first one
 
     def problem(self, message, adapter=None, severity="warning"):
-        self.found.append((severity, message, adapter if adapter in self.adapters else None))
+        self.found.append((severity, message, adapter if adapter in self.adapters else None, self.offset))
 
     def is_kind(self, number, *kinds):
         # Without the adapters there is nothing to compare to.
@@ -67,12 +68,14 @@ class Checker:
         if is_usb4:
             self.header()
         for entry in self.entries:
+            self.offset = entry.offset
             if entry.kind == "Unknown":
                 self.problem(f"entry at {entry.offset:#x} is not valid")
             elif entry.is_adapter:
                 self.adapter(entry)
             if is_usb4 and entry.kind in ENTRIES:
                 self.entry(entry)
+        self.offset = 0
         if is_usb4:
             self.all_entries()
         return self.found
@@ -236,9 +239,11 @@ class Checker:
             else:
                 continue
             if key in seen:
+                self.offset = entry.offset
                 self.problem(f"it has {text} many times", number)
             seen.add(key)
 
+        self.offset = 0
         if any(e.kind == "Unknown" for e in self.entries):
             return  # That can be the missing one
         for kind in MANDATORY:
