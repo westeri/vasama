@@ -48,6 +48,17 @@ def time_limit(command):
     return command["seconds"] + RETRY_TIME + (BOOT_TIME if command["state"] == HIBERNATE else 0)
 
 
+def write_time(command):
+    """Returns how many seconds of the sleep the time limits of the agent need to allow.
+
+    The clock they use does not run when the host is off. It does when the memory is written to the
+    swap, and that can take minutes. It must be over before the host is woken up.
+    """
+    if not is_suspend(command) or not lab.matches(command, COMMAND) or command["state"] != HIBERNATE:
+        return 0
+    return max(0, min(command["seconds"], MAX_SECONDS))
+
+
 def describe(command):
     if command["state"] == HIBERNATE:
         return f"Hibernate for {command['seconds']} seconds"
@@ -169,7 +180,7 @@ def run(command):
     except OSError as err:
         device = read(POWER / "suspend_stats/last_failed_dev").split("\n")[-1]
         what = "hibernate" if command["state"] == HIBERNATE else "suspend"
-        raise ValueError(f"could not {what}: {os.strerror(err.errno)}" + (f", {device}" if device else "")) from None
+        raise ValueError(f"could not {what}: {os.strerror(err.errno) if err.errno else err}" + (f", {device}" if device else "")) from None
     finally:
         with contextlib.suppress(OSError):
             alarm.write_text("0")

@@ -2,7 +2,11 @@
 """Suspends a host that is only files."""
 
 import errno
+import io
+import json
+import os
 import pathlib
+import signal
 import tempfile
 import time
 import unittest
@@ -142,6 +146,33 @@ class Suspend(unittest.TestCase):
         self.written.clear()
         self.assertFalse(agent.answer({"id": "1", "command": COMMAND}, False)["done"])
         self.assertEqual(self.written, [])
+
+    def test_takes_too_long(self):
+        self.error = None
+        with unittest.mock.patch.object(suspend, "enter", side_effect=TimeoutError("this takes too long")), \
+                self.assertRaisesRegex(ValueError, "could not hibernate: this takes too long"):
+            suspend.run(HIBERNATE)
+
+    def test_slow_disk(self):
+        """The time limits have to allow writing of the memory to the disk."""
+        self.assertEqual(suspend.write_time(HIBERNATE), 120)
+        for command in (COMMAND, None, {"operation": "reboot"}, {**HIBERNATE, "seconds": "9"}, {**HIBERNATE, "seconds": None}):
+            self.assertEqual(suspend.write_time(command), 0)
+        self.assertEqual(suspend.write_time({**HIBERNATE, "seconds": 10 ** 20}), suspend.MAX_SECONDS)
+
+        for command, extra in ((COMMAND, 0), (HIBERNATE, 120)):
+            request = {"id": "1", "command": command}
+            commands = unittest.mock.Mock()
+            commands.recv.return_value = agent.answer_header(request) + b".{}"
+            self.assertEqual(agent.forward_change(commands, json.dumps(request)), b"{}")
+            commands.settimeout.assert_called_once_with(agent.SUSPEND_TIMEOUT + extra)
+
+            # Nothing is started because this continues as the parent.
+            reader = agent.Reader(io.BytesIO(), "", commands, allow_changes=True)
+            commands.recv.return_value = json.dumps(request).encode()
+            with unittest.mock.patch.object(os, "fork", lambda: 1), unittest.mock.patch.object(signal, "alarm") as alarm:
+                reader.start_change()
+            alarm.assert_called_once_with(agent.LOOP_LIMIT + extra)
 
 
 if __name__ == "__main__":

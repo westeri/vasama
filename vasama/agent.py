@@ -199,6 +199,7 @@ class Reader:
         self.tracing = False
         self.counting = []  # What keeps the driver counting packets
         self.suspending = False
+        self.write_time = 0  # When the host is hibernated
         self.name = name
         self.host = None
         self.changed = True
@@ -404,6 +405,9 @@ class Reader:
                 self.continue_full()
             self.tracing = True
         self.suspending = suspend.is_suspend(request["command"]) and self.allow_changes
+        self.write_time = suspend.write_time(request["command"]) if self.suspending else 0
+        # The processes are stopped almost immediately, so the next round is too late for this.
+        signal.alarm(LOOP_LIMIT + self.write_time)
         # Must not be in the middle of this when the hardware goes to sleep.
         while self.suspending and self.pipe is not None:
             self.continue_full()
@@ -418,7 +422,7 @@ class Reader:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             # This must not just end, otherwise a port can be left in reset.
             signal.signal(signal.SIGALRM, change_takes_too_long)
-            signal.alarm(CHANGE_LIMIT)
+            signal.alarm(CHANGE_LIMIT + self.write_time)
             send_answer(self.commands, answer(request, self.allow_changes, self.allow_writes))
         except BaseException as err:  # Must not continue as the parent
             log(f"Failed to answer to the collector: {err}")
@@ -449,6 +453,7 @@ class Reader:
             return
         self.change = None
         self.suspending = False
+        self.write_time = 0
         self.update_tracing()
         if self.keeps_topology:
             return
@@ -477,7 +482,7 @@ class Reader:
             timeout = POWER_INTERVAL
             # Ends the whole process if it does not get here again, the init script starts it again.
             # This works also when it is stuck in tbtools.
-            signal.alarm(LOOP_LIMIT)
+            signal.alarm(LOOP_LIMIT + self.write_time)
             if self.change is None:
                 # This can be started by others too.
                 self.update_tracing()
@@ -718,7 +723,8 @@ def forward_change(commands, data):
     """Passes the request to the process that runs as root. Returns the result."""
     request = json.loads(data)
     commands.send(json.dumps(request).encode())
-    commands.settimeout(SUSPEND_TIMEOUT if suspend.is_suspend(request["command"]) else CHANGE_TIMEOUT)
+    commands.settimeout(SUSPEND_TIMEOUT + suspend.write_time(request["command"])
+                        if suspend.is_suspend(request["command"]) else CHANGE_TIMEOUT)
     try:
         return receive_answer(commands, request)
     except TimeoutError:
