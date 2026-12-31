@@ -44,6 +44,11 @@ header :focus-visible { outline-color: #ffffff; }
 h1 { margin: 0; }
 .logo { display: block; width: 130px; height: 28px; }
 h2 { font-size: 14px; margin: 0 0 8px; }
+#details h2 { display: flex; gap: 8px; align-items: center; }
+#details h2 svg { flex: none; }
+#details h2 .icon { fill: none; stroke: var(--ink-2); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+#details h2 .error { stroke: var(--bad); }
+#details h2 .warning { stroke: var(--busy); }
 .summary { color: var(--ink-2); }
 .kinds { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 10px 16px; }
 .kinds:empty { display: none; }
@@ -1078,7 +1083,21 @@ function openable(key, run) {
   openers.set(key, open);
   return open;
 }
-function select(what, heading, rows, trace, actions = [], adapters = [], host = null) {
+// What the details are about, drawn like in the map where it has the same.
+const ICONS = {
+  host: "M4 1.5H12V14.5H4ZM6.5 4.5H9.5M6.5 7H9.5M8 11.5V11.6",
+  router: "M4 4H12V12H4ZM6.5 4V1.5M9.5 4V1.5M6.5 14.5V12M9.5 14.5V12M4 6.5H1.5M4 9.5H1.5M14.5 6.5H12M14.5 9.5H12",
+  link: "M1.5 5.5H5V10.5H1.5ZM11 5.5H14.5V10.5H11ZM5 8H11",
+  retimer: "M1 8H5M11 8H15M5 8A3 3 0 1 0 11 8A3 3 0 1 0 5 8",
+  dpIn: "M1.5 4H14.5V9L11.5 12H1.5Z",
+  dpOut: "M1.5 2.5H14.5V10.5H1.5ZM8 10.5V13.5M5 13.5H11",
+  pci: "M1.5 4H14.5V10.5H1.5ZM4 10.5V13M6.5 10.5V13M9 10.5V13",
+  usb: "M8 14.5V1.5M6 3.5L8 1.5L10 3.5M8 11.5L4.5 9V6.5M8 9.5L11.5 7V5",
+  error: "M8 1.5L15 14H1ZM8 6V9.5M8 11.8V11.9",
+  warning: "M8 1.5L15 14H1ZM8 6V9.5M8 11.8V11.9",
+  note: "M1.5 8A6.5 6.5 0 1 0 14.5 8A6.5 6.5 0 1 0 1.5 8M8 7.5V11.5M8 4.6V4.7",
+};
+function select(what, icon, heading, rows, trace, actions = [], adapters = [], host = null) {
   opened = null;
   document.querySelectorAll(".selected, .traced").forEach(e => e.classList.remove("selected", "traced"));
   (parts.get(what) || []).forEach(e => e.classList.add("selected"));
@@ -1087,7 +1106,10 @@ function select(what, heading, rows, trace, actions = [], adapters = [], host = 
   if (trace) (parts.get(what) || []).forEach(e => e.classList.add("traced"));
   const box = $("details");
   box.replaceChildren();
-  add(box, "h2", {}, heading);
+  const title = add(box, "h2");
+  if (typeof icon === "string") add(add(title, "svg", { class: `icon ${icon}`, viewBox: "0 0 16 16", width: 18, height: 18, "aria-hidden": "true" }), "path", { d: ICONS[icon] });
+  else if (icon) sample(title, icon);
+  add(title, "span", {}, heading);
   const list = add(box, "dl");
   for (const [k, v] of rows) {
     if (v === null || v === undefined || v === "") continue;
@@ -2507,7 +2529,7 @@ const agentText = h => !h.online || h.agent_current === undefined ? null
 function selectHost(name, time = null) {
   const h = hosts.find(h => h.name === name);
   if (h) {
-    select(`host ${name}`, name, [
+    select(`host ${name}`, "host", name, [
       ["Kernel", h.kernel], ["Build", h.build], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
       ["Changes", h.changeable === undefined ? null : h.changeable ? "allowed" : "not allowed"],
       ["Tracing", h.tracing ? "on" : null],
@@ -2681,7 +2703,7 @@ function statesCell(found) {
   return text;
 }
 function selectLink(e) {
-  select(e, "Link", [
+  select(e, "link", "Link", [
     ["Between", linkName(e)], ["Connection", isEmbedded(e) ? "embedded, inside the product" : null], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)], ["CL states", clStates(e)],
     ["Lanes", laneText(index.get(e.from).node.ports.find(p => p.adapter === e.node.parent_adapter))],
     ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
@@ -2751,7 +2773,7 @@ function drawRetimers(place) {
     mark(r, g);
     const id = `${hex(r.vendor_id, 4)}:${hex(r.device_id, 4)}`;
     interactive(g, `Retimer ${r.id}`, () => [`Retimer ${r.index}`, r.vendor || id, r.nvm_version ? `NVM ${r.nvm_version}` : ""],
-      openable(`retimer ${place.host.name} ${r.id}`, () => { select(r, "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
+      openable(`retimer ${place.host.name} ${r.id}`, () => { select(r, "retimer", "Retimer", [["Name", r.id], ["Vendor", r.vendor], ["ID", id],
         ["Port", portName(place.node.id, r.adapter)],
         ["Index", isOurs(r) ? r.index : `${r.index}, in the cable or at the other end`], ["NVM", r.nvm_version]],
         null, marginAction(place.host, place.node, r.adapter, r.index));
@@ -2840,7 +2862,7 @@ for (const [key, p] of index) {
   }
   mark(key, g);
   drawPower(p, g);
-  const open = openable(`router ${key}`, () => { select(key, title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
+  const open = openable(`router ${key}`, () => { select(key, n.kind === "router" ? "router" : "host", title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
       ["Managed by", n.route !== 0 || typeof n.firmware_cm !== "boolean" ? null : n.firmware_cm ? "firmware" : "driver"],
@@ -2882,7 +2904,7 @@ function drawDp(place) {
     const use = t ? "in use" : "not in use", plugged = plugText(a);
     interactive(g, `${a.kind} ${n.id} adapter ${a.adapter}, ${plugged || use}`,
       () => [`${a.kind} ${a.adapter}`, plugged, use, ...dromLines(drom)], openable(`adapter ${host.name} ${n.id} ${a.adapter}`, () => {
-        select(a, a.kind, [["Host", host.name], ["Router", `${title(n)} (${n.id})`], ["Adapter", a.adapter],
+        select(a, out ? "dpOut" : "dpIn", a.kind, [["Host", host.name], ["Router", `${title(n)} (${n.id})`], ["Adapter", a.adapter],
           ["State", a.state], ["Monitor", !knowsPlug(a) ? null : a.plugged ? "connected" : "not connected"],
           ["Tunnel", t ? `${t.src} to ${t.dst}` : "none"],
           ["Performance rank", rankText(rank?.performance)], ["Power rank", rankText(rank?.power)],
@@ -2983,7 +3005,7 @@ function detailRows(t) {
     [k[0].toUpperCase() + k.slice(1).replaceAll("_", " "), BANDWIDTHS.test(k) && typeof v === "number" ? `${v} Mb/s` : v]);
 }
 function selectTunnel(t) {
-  select(t, `${t.kind} tunnel`, [["Host", t.host.name], ["From", t.src], ["To", t.dst], ...detailRows(t),
+  select(t, t.kind_, `${t.kind} tunnel`, [["Host", t.host.name], ["From", t.src], ["To", t.dst], ...detailRows(t),
     ...t.paths.map(p => [p.name, p.hops.map(h =>
       `${h.router} ${h.in_adapter}:${h.in_hop} → ${h.out_adapter}:${h.out_hop}`).join(", ")])], t.keys);
   const [device, adapter] = t.src.split(":");
@@ -3284,7 +3306,7 @@ table("links", ["Link", "Host", "Speed", "Mode", "Enabled CL states"], edges.map
   };
 
   const showDevice = (h, d, usb4) => {
-    select(d, nameOf(d), [
+    select(d, isPci(d) ? "pci" : "usb", nameOf(d), [
       ["Host", h.name], [isPci(d) ? "Address" : "Device", d.id], ["Name", isPci(d) ? pciName(d) : d.root ? null : d.name],
       ["Vendor", isPci(d) || d.root ? null : d.vendor], ["ID", id(d)], ["Class", isPci(d) ? hex(d.class, 6) : null],
       ["Driver", drivers(d) || "none"],
@@ -3404,7 +3426,7 @@ function selectProblem(f, tr) {
       openTab("log");
     });
   }
-  select(what, "Problem", [
+  select(what, f.severity, "Problem", [
     ["What", f.message], ["Times", f.count > 1 ? f.count : null], ["Where", `${f.host} ${problemPlace(f)}`], ["Severity", f.severity],
     ["First", f.count > 1 ? bootTime(f.first) : null], [f.count > 1 ? "Last" : "Time", f.time === null ? null : bootTime(f)],
     ["See", f.reference],
@@ -3724,7 +3746,7 @@ $("summary").textContent = starting ? `Waiting for ${count(awaited.length, "host
 function intro() {
   logOf([]);
   registersOf(null);
-  select(null, "Details", []);
+  select(null, null, "Details", []);
   add($("details"), "span", { class: "summary" }, "Select a host, router, link, retimer or tunnel.");
 }
 intro();

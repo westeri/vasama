@@ -666,6 +666,17 @@ class Page(unittest.TestCase):
         self.assertEqual((found["Link rate"], found["Lanes"]), ("8100 Mb/s", "4"))
         self.assertEqual(self.browser.run("return document.querySelectorAll('#map .tunnel.traced').length"), 1)
 
+    def test_icons(self):
+        """The icon of the details tells what is selected."""
+        icon = "return document.querySelector('#details h2 svg')?.getAttribute('class')"
+        self.open()
+        self.assertIsNone(self.browser.run(icon))
+        for what, expected in (("#map .hostbox", "icon host"), ("#map .node.router", "icon router"),
+                               ("#map .node.xdomain", "icon host"), ("#map .edge", "icon link"),
+                               ("#tunnels tbody tr", "key")):
+            self.click(what)
+            self.assertEqual(self.browser.run(icon), expected)
+
     def test_errors(self):
         """What the ports have dropped is in its own tab."""
         self.open()
