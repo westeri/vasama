@@ -182,10 +182,12 @@ class Sleep(unittest.TestCase):
         self.assertEqual(self.check(packets.sleep_ready), (0, 0, []))
         self.trace.now += 0.05
         self.trace.read(HUB, None, "ROUTER_CS_6", **{"Sleep Ready": 0})
-        failed = 1, 1, ["0-3: Sleep Ready was not set in 50 ms"]
-        self.assertEqual(self.check(packets.sleep_ready), failed)
+        self.assertEqual(self.check(packets.sleep_ready), (
+            1, 1, ["0-3: Sleep Ready was not set in 55.0 ms, the limit is 50 ms"]))
         self.trace.read(HUB, None, "ROUTER_CS_6", **{"Sleep Ready": 1})
-        self.assertEqual(self.check(packets.sleep_ready), failed)
+        _, failed, (problem,) = self.check(packets.sleep_ready)
+        self.assertEqual(failed, 1)
+        self.assertRegex(problem, r"^0-3: Sleep Ready was set after 5\d\.\d ms, the limit is 50 ms$")
 
     def test_thunderbolt3(self):
         """These have more time if a link is not USB4."""

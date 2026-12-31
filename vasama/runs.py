@@ -318,11 +318,11 @@ class Run:
             yield
         finally:
             # It must not be left on whatever happened.
-            problems = [p for p in (self.check_trace(name, nodes[name], check) for name in started) if p]
+            problems = [p for p in (self.check_trace(name, nodes[name], check, len(started) > 1) for name in started) if p]
         if problems:
             raise Failure("; ".join(problems))
 
-    def check_trace(self, name, nodes, check):
+    def check_trace(self, name, nodes, check, many):
         """Stops tracing and checks what is there. Returns the reason if that was not possible."""
         end = time.monotonic() + LINK_WAIT
         while True:
@@ -341,6 +341,9 @@ class Run:
         trace = self.collector.database.find_trace(result["trace"])
         # Something that is missing would look like the router did not send it.
         found = [] if trace["lost"] else check(trace, nodes)
+        if many:
+            # The routers have the same names in all of them.
+            found = [{**r, "problems": [f"{name} {p}" for p in r["problems"]]} for r in found]
         with self.lock:
             spec = self.results["spec"]
             if trace["lost"]:

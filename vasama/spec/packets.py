@@ -269,18 +269,22 @@ def sleep_ready(sleep):
     if written is None:
         return
     # What is in the response was read after the request was sent.
-    asked, late = None, False
+    asked, late, ready, last = None, False, False, written
     for p in sleep.packets:
         if p.type == "Read Request":
             asked = p.time
         elif p.type == READ and "Sleep Ready" in p.register("ROUTER_CS_6"):
+            last = p.time
             if p.register("ROUTER_CS_6")["Sleep Ready"]:
+                ready = True
                 break
             late = late or asked is not None and asked - written > sleep.ready_time
     else:
         if not late:
             return  # The driver did not wait for it
-    yield place(sleep.router), f"Sleep Ready was not set in {sleep.ready_time * 1000:.0f} ms" if late else None
+    took = f"set after {(last - written) * 1000:.1f} ms" if ready else f"not set in {(last - written) * 1000:.1f} ms"
+    yield place(sleep.router), (f"Sleep Ready was {took}, the limit is {sleep.ready_time * 1000:.0f} ms"
+                                if late else None)
 
 
 @rule("sleep", "4.5.1", "router")

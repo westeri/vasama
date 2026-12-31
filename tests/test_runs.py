@@ -602,6 +602,17 @@ class Runs(unittest.TestCase):
         self.assertEqual(self.operations(), ["trace", "suspend", "trace"])
         self.assertEqual([r["checked"] for r in run["results"]["spec"]["rules"]], [0] * 4)
 
+    def test_packets_of_many(self):
+        """The routers have the same names in all the hosts."""
+        self.trace = self.packets()
+        self.connect()
+        for hosts, problem in ((["lab1"], "0-0: x"), (["lab1", "lab2"], "lab1 0-0: x")):
+            found = [{"rule": "r", "section": "1", "target": "router", "checked": 1, "failed": 1, "problems": ["0-0: x"]}]
+            with unittest.mock.patch.object(suspend_test.packets, "check_sleep", return_value=found):
+                run = self.suspend(*hosts, count=1, spec=True)
+            self.assertIn(problem, run["results"]["spec"]["rules"][0]["problems"])
+            self.assertEqual(len(run["results"]["spec"]["rules"][0]["problems"]), len(hosts))
+
     # Suspend test
 
     def suspend(self, *hosts, **values):
