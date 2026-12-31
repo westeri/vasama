@@ -12,7 +12,7 @@ status=0
 for port in "$@"; do
 	echo "Switch port $port"
 	python3 -m vasama switch "$switch" "$port" > /dev/null || exit 2
-	sleep 10	# It takes a while before everything is connected
+	sleep 30	# It takes a while before everything is connected and read
 	python3 -m vasama test link "$host" "$link" --quiet || status=1
 done
 
