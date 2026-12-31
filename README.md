@@ -141,12 +141,7 @@ $ make run NOTIFY=~/bin/notify-lab
 ```
 
 It gets `passed`, `failed` or `crash` and a title as arguments, and the details from the
-standard input. This one sends mail, but only about the problems:
-
-```
-#!/bin/sh
-[ "$1" = passed ] || mail -s "$2" me@example.com
-```
+standard input. `examples/notify-mail.sh` sends mail, but only about the problems.
 
 Nothing is sent about tests that were stopped from the page. The details have names of
 the hosts and lines from the kernel log, so take that into account if they are sent
@@ -528,6 +523,13 @@ the test passed, 1 if it failed and 2 if it could not be run or was stopped. The
 when something fails, use `--keep-going` to count the failures instead. A kernel crash
 always fails the test. Warnings, such as the ones from the kernel or data that is much slower
 in one direction, fail it only with `--strict`.
+
+There are some short scripts in `examples` that can be used as a start:
+
+- `nightly.sh` runs tests one after another
+- `every-cable.sh` tests the link with each cable that is connected to a switch
+- `margins.py` writes margins of a link test as CSV
+- `check-state.py` shows problems of a saved state, this does not need the collector
 
 Each test is one file in `vasama/tests`. It tells what can be set and what it does, and the
 page and the command line are made from that. To add one:
