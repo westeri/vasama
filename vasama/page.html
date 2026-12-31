@@ -212,7 +212,13 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 #kernels .lower { color: var(--bad); }
 #kernels th small { display: block; font-weight: 400; }
 #kernels td button { padding: 1px 8px; }
+#trends .chart { max-width: 860px; margin-bottom: 14px; }
+#trends .chart circle { cursor: pointer; }
+#trends tbody tr { cursor: pointer; }
+#trends tbody tr:hover, #trends tbody tr.selected { background: var(--hover); }
+#trends .lower td:last-child { color: var(--bad); }
 .tests-pane .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.tests-pane .bar [aria-pressed=true] { background: var(--hover); border-color: var(--ink-2); font-weight: 600; }
 .compare .differs td { font-weight: 600; color: var(--ink); background: var(--hover); }
 .compare .field td:first-child { padding-left: 16px; color: var(--ink-2); }
 .write-fields { max-height: 40vh; overflow: auto; margin: 10px -4px; padding: 4px 6px 4px 4px; }
@@ -225,18 +231,19 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 dialog input:disabled { opacity: .5; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 dialog .bad { color: var(--bad); }
-#change-margins svg { display: block; width: 100%; height: auto; margin-top: 6px; }
-#change-margins text { font-size: 12px; fill: var(--ink-2); }
-#change-margins text.value { fill: var(--ink); font-weight: 600; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }
-#change-margins .range { fill: var(--line); stroke: var(--link); }
-#change-margins .grid { stroke: var(--line); }
-#change-margins .center { stroke: var(--ink-2); }
+:is(#change-margins, #trends) svg { display: block; width: 100%; height: auto; margin-top: 6px; }
+:is(#change-margins, #trends) text { font-size: 12px; fill: var(--ink-2); }
+:is(#change-margins, #trends) text.value { fill: var(--ink); font-weight: 600; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }
+:is(#change-margins, #trends) .range { fill: var(--line); stroke: var(--link); }
+:is(#change-margins, #trends) .grid { stroke: var(--line); }
+:is(#change-margins, #trends) .center { stroke: var(--ink-2); }
 #change-margins .result { fill: var(--focus); }
 #change-margins .varies { fill: var(--focus); opacity: .4; }
 #change-margins .usual { stroke: var(--ink); stroke-width: 2; }
 #change-margins .earlier { fill: var(--surface); stroke: var(--ink-2); stroke-width: 1.5; }
-#change-margins .point { fill: var(--focus); stroke: var(--surface); stroke-width: 2; }
-#change-margins .over-time { fill: none; stroke: var(--focus); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#trends .spread { stroke: var(--focus); stroke-width: 4; opacity: .3; stroke-linecap: round; }
+:is(#change-margins, #trends) .point { fill: var(--focus); stroke: var(--surface); stroke-width: 2; }
+:is(#change-margins, #trends) .over-time { fill: none; stroke: var(--focus); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 #change-margins .wash { fill: var(--focus); opacity: .1; }
 #change-margins p { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); }
 #change-margins p.lower { color: var(--busy); }
@@ -516,9 +523,10 @@ tr:has(+ .paths) td { border-bottom: 0; }
       <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
       <div class="pane trace" id="trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden></div>
       <div class="pane tests-pane" id="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden>
-        <div class="bar" id="tests-bar" hidden><button type="button" id="compare-kernels">Compare kernels</button></div>
+        <div class="bar" id="tests-bar" hidden><button type="button" id="show-runs" aria-pressed="true">All tests</button><button type="button" id="show-kernels" aria-pressed="false">Compare kernels</button><button type="button" id="show-trends" aria-pressed="false">Over time</button></div>
         <div id="runs"></div>
         <div id="kernels" hidden></div>
+        <div id="trends" hidden></div>
       </div>
       <div class="pane buses" id="buses" role="tabpanel" aria-labelledby="tab-buses" tabindex="0" hidden></div>
       <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
@@ -2120,6 +2128,13 @@ async function showRun(run) {
   action.ends = action.results;
   drawData();
 }
+function valueLines(svg, high, y, left, right) {
+  const step = [1, 2, 5].flatMap(m => [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6].map(e => m * 10 ** e)).sort((a, b) => a - b).find(s => high / s <= 4) || high;
+  for (let v = 0; v <= high; v += step) {
+    add(svg, "line", { class: v ? "grid" : "center", x1: left, x2: right, y1: y(v), y2: y(v) });
+    add(svg, "text", { x: left - 8, y: y(v) + 4, "text-anchor": "end" }, `${+v.toPrecision(3)}`);
+  }
+}
 // Everything that the test measured, each kind in its own chart in the order they were measured.
 function drawValues(values) {
   const box = $("change-margins"), kinds = new Map(), rows = [];
@@ -2132,11 +2147,7 @@ function drawValues(values) {
     const W = 600, LEFT = 44, RIGHT = 24, TOP = 10, BOTTOM = 130, high = sorted.at(-1) * 1.1 || 1;
     const x = i => found.length > 1 ? LEFT + 8 + i / (found.length - 1) * (W - LEFT - RIGHT - 16) : (LEFT + W - RIGHT) / 2, y = v => BOTTOM - v / high * (BOTTOM - TOP);
     const svg = add(box, "svg", { viewBox: `0 0 ${W} ${BOTTOM + 22}`, role: "img", "aria-label": `${label}, the lowest and highest are in the table` });
-    const step = [1, 2, 5].flatMap(m => [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6].map(e => m * 10 ** e)).sort((a, b) => a - b).find(s => high / s <= 4) || high;
-    for (let v = 0; v <= high; v += step) {
-      add(svg, "line", { class: v ? "grid" : "center", x1: LEFT, x2: W - RIGHT, y1: y(v), y2: y(v) });
-      add(svg, "text", { x: LEFT - 8, y: y(v) + 4, "text-anchor": "end" }, `${+v.toPrecision(3)}`);
-    }
+    valueLines(svg, high, y, LEFT, W - RIGHT);
     for (const i of new Set([0, found.length - 1])) add(svg, "text", { x: x(i), y: BOTTOM + 18, "text-anchor": "middle" }, `${i + 1}`);
     if (found.length > 1) add(svg, "path", { class: "over-time", d: `M${found.map((v, i) => `${x(i)} ${y(v.value)}`).join("L")}` });
     found.forEach((v, i) => add(add(svg, "circle", { class: "point", cx: x(i), cy: y(v.value), r: found.length > 60 ? 2 : 4 }), "title", {}, `${i + 1}, ${marginTime(v.time)}: ${text(v.value)}`));
@@ -4615,19 +4626,22 @@ async function showRuns() {
             r.end ? duration(r.end - r.time) : "–"],
   })), "No tests have been run. Select a link or a host to start one.");
   if (!live || !runs.length) return;
-  const button = $("compare-kernels");
-  const show = async on => {
-    button.textContent = on ? "Show all tests" : "Compare kernels";
-    $("runs").hidden = on;
-    $("kernels").hidden = !on;
+  const views = { runs: null, kernels: drawKernels, trends: drawTrends };
+  const show = async view => {
+    for (const name in views) {
+      $(name).hidden = name !== view;
+      $(`show-${name}`).setAttribute("aria-pressed", name === view);
+    }
     // It is the same after the page is loaded again.
-    try { sessionStorage.setItem("kernels", on ? "1" : ""); } catch { }
-    if (!on) return;
-    try { drawKernels(await readJson("/api/kernels")); } catch (err) { $("kernels").textContent = `Could not compare the kernels: ${err.message}`; }
+    try { sessionStorage.setItem("tests-view", view); } catch { }
+    if (!views[view]) return;
+    try { views[view](await readJson(`/api/${view}`)); } catch (err) { $(view).textContent = `Could not get the results: ${err.message}`; }
   };
   $("tests-bar").hidden = false;
-  button.addEventListener("click", () => show($("kernels").hidden));
-  try { if (sessionStorage.getItem("kernels")) show(true); } catch { }
+  for (const name in views) $(`show-${name}`).addEventListener("click", () => show(name));
+  let view = null;
+  try { view = sessionStorage.getItem("tests-view"); } catch { }
+  if (view in views && views[view]) show(view);
 }
 // The build looks like "#12 SMP PREEMPT_DYNAMIC Tue Dec 30 10:00:00 EET 2026".
 function buildText(build) {
@@ -4669,6 +4683,50 @@ function drawKernels({ kernels, tests }) {
     }
   }
   add(box, "p", { class: "summary" }, "The usual value, and the lowest and highest. ⚠ is clearly worse than with the kernel before it, both need at least three measurements.");
+}
+// How the results have changed. The chart has one point for each test, and the selected one is kept.
+function drawTrends(series) {
+  const box = $("trends"), name = s => [s.title, settingsText(s), s.label].filter(Boolean).join(" · ");
+  box.replaceChildren();
+  if (!series.length) { add(box, "span", { class: "summary" }, "Nothing has been measured more than once yet"); return; }
+  const chart = add(box, "div", { class: "chart" }), text = (s, v) => `${v < 100 ? +v.toPrecision(3) : Math.round(v)} ${s.unit}`;
+  add(box, "div", { id: "trend-list" });
+  const select = i => {
+    try { sessionStorage.setItem("trend", name(series[i])); } catch { }
+    [...$("trend-list").querySelectorAll("tbody tr")].forEach((tr, j) => { tr.classList.toggle("selected", i === j); tr.setAttribute("aria-selected", i === j); });
+    drawTrend(chart, series[i], name(series[i]), v => text(series[i], v));
+  };
+  table("trend-list", ["Test", "Measured", "Tests", "First", "Usual", "Last"], series.map((s, i) => {
+    const values = s.points.map(p => p.usual);
+    return { what: s, run: () => select(i), cells: [[s.title, settingsText(s)].filter(Boolean).join(" · "), s.label, `${values.length}`, text(s, values[0]), text(s, usual(values)),
+                                                   `${s.worse ? "⚠ " : ""}${text(s, values.at(-1))}`] };
+  }));
+  [...$("trend-list").querySelectorAll("tbody tr")].forEach((tr, i) => tr.classList.toggle("lower", series[i].worse));
+  add(box, "p", { class: "summary" }, "⚠ is clearly worse than earlier in the last three tests. That needs at least three tests before them.");
+  let last = null;
+  try { last = sessionStorage.getItem("trend"); } catch { }
+  select(Math.max(0, series.findIndex(s => name(s) === last)));
+}
+function drawTrend(box, { points, unit }, name, text) {
+  const W = 860, LEFT = 44, RIGHT = 24, TOP = 10, BOTTOM = 170, high = Math.max(...points.map(p => p.highest)) * 1.1 || 1;
+  const begin = points[0].time, length = points.at(-1).time - begin || 1;
+  const x = p => LEFT + 10 + (p.time - begin) / length * (W - LEFT - RIGHT - 20), y = v => BOTTOM - v / high * (BOTTOM - TOP);
+  box.replaceChildren();
+  add(box, "p", {}, `${name}, ${unit}`);
+  const svg = add(box, "svg", { viewBox: `0 0 ${W} ${BOTTOM + 22}`, role: "img", "aria-label": `${name}, the first, usual and last are in the table` });
+  valueLines(svg, high, y, LEFT, W - RIGHT);
+  add(svg, "text", { x: LEFT, y: BOTTOM + 18 }, marginTime(begin));
+  add(svg, "text", { x: W - RIGHT, y: BOTTOM + 18, "text-anchor": "end" }, marginTime(points.at(-1).time));
+  for (const p of points) if (p.count > 1) add(svg, "line", { class: "spread", x1: x(p), x2: x(p), y1: y(p.lowest), y2: y(p.highest) });
+  add(svg, "path", { class: "over-time", d: `M${points.map(p => `${x(p)} ${y(p.usual)}`).join("L")}` });
+  for (const p of points) {
+    const range = p.count > 1 ? ` (${text(p.lowest)} – ${text(p.highest)}, ${count(p.count, "time")})` : "";
+    const g = add(svg, "g");
+    add(g, "title", {}, [`${marginTime(p.time)}: ${text(p.usual)}${range}`, ...p.kernels.map(k => kernelText(k.release, k.build)), "Click to open the test"].join("\n"));
+    add(g, "circle", { class: "point", cx: x(p), cy: y(p.usual), r: points.length > 100 ? 2 : 4 });
+    add(g, "circle", { cx: x(p), cy: y(p.usual), r: 10, fill: "transparent" });
+    g.addEventListener("click", () => openRun(p.run));
+  }
 }
 // Switches can be anywhere, so they are not part of any host. Only one port can be connected.
 function drawSwitches() {

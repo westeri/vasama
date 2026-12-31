@@ -673,6 +673,21 @@ class Page(unittest.TestCase):
         self.assertEqual(self.texts("#kernels th"), ["Test", "7.4.0+ #12Tue Dec 30 10:00:00 EET 2026", "7.4.0"])
         self.assertEqual(self.texts("#kernels td"), [EVIL, "✓ 1 passed, ✗ 1 failed⚠ Back: 2.5 s (2 – 3)", "–"])
 
+    def test_trends(self):
+        """Everything that has been measured is shown over time."""
+        self.open()
+        points = [{"run": i, "time": 1e9 + i * 86400, "kernels": [{"release": "7.4.0", "build": ""}], "count": 2,
+                   "lowest": 40 - i, "usual": 50 - i, "highest": 60} for i in range(4)]
+        self.browser.run("document.getElementById('trends').hidden = false; drawTrends(arguments[0])", [
+            {"test": "link", "title": EVIL, "settings": {}, "label": label, "unit": "mV", "points": points, "worse": worse}
+            for label, worse in (("Margin", True), ("Other", False))])
+        self.assertEqual(self.texts("#trend-list td")[:6], [EVIL, "Margin", "4", "50 mV", "49 mV", "⚠ 47 mV"])
+        self.assertEqual(len(self.texts("#trends .point")), 4)
+        self.assertIn("Margin, mV", self.texts("#trends .chart p")[0])
+        self.click("#trend-list tbody tr:nth-child(2)")
+        self.assertIn("Other, mV", self.texts("#trends .chart p")[0])
+        self.assertEqual(len(self.texts("#trend-list tr.selected")), 1)
+
     def test_select_adapter(self):
         self.open()
         self.click("#tunnels .adapter")

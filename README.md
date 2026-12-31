@@ -528,6 +528,10 @@ kernels. Two builds of the same release are different kernels. A value is marked
 is clearly worse than with the kernel before it, but only if both were measured at least
 three times.
 
+"Over time" shows how everything that has been measured in the tests has changed, for
+example if the margin of a receiver gets lower week by week. Each point is one test and
+opens it. A value is marked if the last three tests are clearly worse than all the ones before them.
+
 ## Without the collector
 
 Take the state with `tbdump --export` and open it in the browser. This needs the Python

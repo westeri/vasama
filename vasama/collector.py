@@ -31,7 +31,7 @@ import urllib.parse
 
 from . import (certificates, changes, checks, compare, counters, database, disks, expected, export, history, image,
                kernellog, kernels, lab, links, names, notify, page, power, reboot, registers, report, search,
-               states, streams, suspend, switches, tests, traces)
+               states, streams, suspend, switches, tests, traces, trends)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -803,6 +803,9 @@ class Collector:
 
     def compare_kernels(self):
         return kernels.compare(self.database.runs(MAX_RUNS, results=True))
+
+    def find_trends(self):
+        return trends.find(self.database.runs(MAX_RUNS, results=True))
 
     @staticmethod
     def is_read(command):
@@ -1592,6 +1595,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.find_runs(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/kernels":
             self.reply(http.HTTPStatus.OK, json.dumps(collector.compare_kernels()).encode(), "application/json")
+        elif url.path == "/api/trends":
+            self.reply(http.HTTPStatus.OK, json.dumps(collector.find_trends()).encode(), "application/json")
         elif url.path == "/api/crashes":
             self.find_crashes(urllib.parse.parse_qs(url.query))
         elif url.path == "/api/registers":
