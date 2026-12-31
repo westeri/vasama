@@ -50,7 +50,7 @@ except ImportError:
 
 from . import changes, kernellog
 
-VERSION = 7
+VERSION = 8
 SCHEMA = """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, host TEXT NOT NULL, action TEXT NOT NULL,
@@ -117,7 +117,9 @@ CREATE TABLE runs (
     outcome TEXT NOT NULL, reason TEXT NOT NULL, summary TEXT NOT NULL, results TEXT NOT NULL
 );
 """
-ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES, 5: DATA, 6: STATES, 7: RUNS}
+# Added in version 8. Finding the last event of a host that has been away read all of them.
+EVENTS_HOST = "CREATE INDEX events_host ON events (host, time);"
+ADDED = {2: READS, 3: TRACES, 4: TOPOLOGIES, 5: DATA, 6: STATES, 7: RUNS, 8: EVENTS_HOST}
 PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 
 # Around 200 MB
@@ -433,7 +435,7 @@ class Database:
         with self.lock:
             rows = self.connection.execute(
                 "SELECT time, command, margins FROM changes WHERE action = 'done' AND margins != '[]' "
-                "ORDER BY id DESC").fetchall()
+                "AND instr(command, ?) ORDER BY id DESC", (uuid,)).fetchall()
         found = []
         for time, command, margins in rows:
             command, margins = json.loads(command), json.loads(margins)
@@ -615,18 +617,22 @@ class Database:
             return round(m["timestamp"], 6), m["text"]
 
         with self.lock:
-            rows = []
-            for m in messages:
-                row = self.connection.execute(
-                    "SELECT log.boot, boots.boot FROM log JOIN boots ON boots.id = log.boot "
-                    "WHERE host = ? AND log.time BETWEEN ? AND ? AND abs(timestamp - ?) < 1e-6 "
-                    "AND text = ? LIMIT 1", (host, m["time"] - CRASH_TIME, m["time"] + CRASH_TIME,
-                                             m["timestamp"], m["text"])).fetchone()
-                if row:
-                    rows = self.connection.execute(
-                        "SELECT timestamp, text FROM log WHERE boot = ?", (row[0],)).fetchall()
-                    break
-            boot = row[1] if row else f"crash-{round(messages[0]['time'] - messages[0]['timestamp'])}"
+            # One query for all of them because it goes through the whole log of the host.
+            times, timestamps = [m["time"] for m in messages], [m["timestamp"] for m in messages]
+            sent = {}
+            for *row, time, timestamp, text in self.connection.execute(
+                    "SELECT log.boot, boots.boot, log.time, timestamp, text FROM log "
+                    "JOIN boots ON boots.id = log.boot WHERE host = ? AND log.time BETWEEN ? AND ? "
+                    "AND timestamp BETWEEN ? AND ?",
+                    (host, min(times) - CRASH_TIME, max(times) + CRASH_TIME,
+                     min(timestamps) - 1e-6, max(timestamps) + 1e-6)):
+                sent.setdefault((round(timestamp, 6), text), []).append((time, row))
+            number, boot = next(
+                (row for m in messages for time, row in sent.get(key(m), ())
+                 if abs(time - m["time"]) <= CRASH_TIME),
+                (None, f"crash-{round(messages[0]['time'] - messages[0]['timestamp'])}"))
+            rows = self.connection.execute(
+                "SELECT timestamp, text FROM log WHERE boot = ?", (number,)).fetchall()
         there = {(round(timestamp, 6), text) for timestamp, text in rows}
         new = [m for m in messages if key(m) not in there]
         number = self.next_message(host, boot) or 0
@@ -749,7 +755,8 @@ class Database:
             rows = self.connection.execute(
                 "SELECT boots.host, log.time, log.timestamp, log.text FROM log "
                 "JOIN boots ON boots.id = log.boot WHERE log.id > ? AND log.level <= ? "
-                "ORDER BY log.boot, log.seq", (number, kernellog.WARNING)).fetchall()
+                # Without the plus it uses index of these for the order and reads the whole log.
+                "ORDER BY +log.boot, log.seq", (number, kernellog.WARNING)).fetchall()
         found = {}
         for host, *row in rows:
             found.setdefault(host, []).append(dict(zip(("time", "timestamp", "text"), row)))

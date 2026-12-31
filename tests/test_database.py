@@ -136,13 +136,14 @@ class Database(unittest.TestCase):
     def test_upgrade(self):
         self.database.add_events(1, "a", [("added", "x", "")])
         drop = ["DROP TABLE states; DROP TABLE topologies;", "DROP TABLE traces;", "DROP TABLE reads;"]
-        runs = "DROP TABLE runs;"
+        index = "DROP INDEX events_host;"
+        runs = index + "DROP TABLE runs;"
         data = runs + "ALTER TABLE changes DROP COLUMN data;"
         for old in (data + "".join(drop) + "PRAGMA user_version = 1",
                     data + "".join(drop[:2]) + "PRAGMA user_version = 2",
                     data + drop[0] + "PRAGMA user_version = 3", data + "DROP TABLE states; PRAGMA user_version = 4",
                     runs + "DROP TABLE states; PRAGMA user_version = 5",
-                    runs + "PRAGMA user_version = 6", ""):
+                    runs + "PRAGMA user_version = 6", index + "PRAGMA user_version = 7", ""):
             self.database.changes()  # Finds out what the other one changed
             self.database.connection.executescript(old)
             other = database.Database(self.directory / "vasama.db")
@@ -151,6 +152,33 @@ class Database(unittest.TestCase):
             self.assertEqual(other.find_read(1), None)
             self.assertEqual(other.find_trace(1), None)
             self.assertEqual(other.find_topologies(1), {})
+
+    def test_crash(self):
+        def message(seq, time, timestamp, text):
+            return {"seq": seq, "time": time, "timestamp": timestamp, "level": 4, "text": text}
+
+        day = database.CRASH_TIME
+        self.database.add_log("a", "old", [message(0, 100, 5.000001, "same")])
+        self.database.add_log("b", "other", [message(0, 3 * day, 5.000001, "same")])
+        self.database.add_log("a", "new", [message(0, 3 * day, 5.000001, "same")])
+        crash = [message(0, 3 * day, 4, "not sent"), message(1, 3 * day + 1, 5.000001, "same"),
+                 message(2, 3 * day + 2, 6, "panic")]
+        # The first boot is too old and the other one is from another host.
+        self.assertEqual([m["text"] for m in self.database.add_crash("a", crash)], ["not sent", "panic"])
+        self.assertEqual(self.database.next_message("a", "new"), 3)
+        self.assertEqual(self.database.add_crash("a", crash), [])
+        # Nothing from this one was sent before.
+        self.assertEqual(len(self.database.add_crash("c", crash)), 3)
+        self.assertEqual(self.database.next_message("c", f"crash-{3 * day - 4}"), 3)
+
+    def test_warnings_after(self):
+        for boot, first in (("1", 0), ("2", 0), ("1", 2)):
+            self.database.add_log("a", boot, [
+                {"seq": first + i, "time": i, "timestamp": i, "level": 4 + i, "text": f"{boot}-{first + i}"}
+                for i in range(2)])
+        self.assertEqual([m["text"] for m in self.database.warnings_after(0)["a"]], ["1-0", "1-2", "2-0"])
+        self.assertEqual([m["text"] for m in self.database.warnings_after(2)["a"]], ["1-2", "2-0"])
+        self.assertEqual(self.database.warnings_after(self.database.last_message()), {})
 
     def test_old_reads_are_removed(self):
         place = {"host": "a", "device": "0-0", "uuid": "1", "adapter": 0, "space": "config",
