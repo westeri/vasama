@@ -677,6 +677,20 @@ class Page(unittest.TestCase):
             self.click(what)
             self.assertEqual(self.browser.run(icon), expected)
 
+    def test_status(self):
+        """The color of the status tells if the agent is there."""
+        for online, status, color in (True, "online", "good"), (False, "offline since", "bad"):
+            data = lab.combine([{**host(TUNNELS), "online": online, "last_seen": 0}])
+            data |= {"log": [], "checks": [], "registers": [], "names": names.find(data["hosts"])}
+            self.server.pages["/status"] = page.render(data).replace("<head>", ERRORS, 1)
+            self.open("/status")
+            self.click("#map .hostbox")
+            text, same = self.browser.run("""const e = document.querySelector("#details dd .dot");
+                const other = document.createElement("i"); other.style.color = `var(--${arguments[0]})`;
+                document.body.append(other);
+                return [e.textContent, getComputedStyle(e).color === getComputedStyle(other).color];""", color)
+            self.assertTrue(text.startswith(status) and same, text)
+
     def test_errors(self):
         """What the ports have dropped is in its own tab."""
         self.open()

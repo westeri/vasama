@@ -160,14 +160,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .adapters td { padding: 2px 8px 2px 0; }
 .adapters .drom { color: var(--ink-2); font-size: 12px; }
 .adapters td:first-child { text-align: right; color: var(--ink-2); }
-.adapters .dot::before { content: "●"; margin-right: 5px; }
-.adapters .active, .adapters .low, td .low, dd .low { color: var(--good); }
+:is(.adapters, dd) .dot::before { content: "●"; margin-right: 5px; }
+dd .dot.inactive::before { content: "○"; }
+:is(.adapters, dd) .active, .adapters .low, td .low, dd .low { color: var(--good); }
 dd .powered { color: var(--busy); }
 td .low, dd .low, dd .powered { font-weight: 600; }
 .adapters .dot.low::before { content: "◐"; }
 .adapters .training { color: var(--busy); }
 .adapters .disabled, .adapters .none { color: var(--off); }
-.adapters .inactive { color: var(--bad); }
+:is(.adapters, dd) .inactive { color: var(--bad); }
 .history .removed, .history .failed, .history .error { color: var(--bad); }
 .history .warning { color: var(--busy); }
 .actions { margin-top: 14px; border-top: 1px solid var(--line); container-type: inline-size; }
@@ -2526,11 +2527,18 @@ const isOldAgent = h => h.online && h.agent_current === false;
 const agentText = h => !h.online || h.agent_current === undefined ? null
   : h.agent_current ? `${h.agent}, same as in the collector`
   : `${h.agent || "old"}, not the same as in the collector. Copy it to the host again, or restart the collector if that is older.`;
+function statusOf(h) {
+  if (h.online === undefined) return null;  // Not from the collector
+  const status = document.createElement("span");
+  status.className = `dot ${h.online ? "active" : "inactive"}`;
+  status.textContent = h.online ? "online" : `offline since ${marginTime(h.last_seen)}`;
+  return status;
+}
 function selectHost(name, time = null) {
   const h = hosts.find(h => h.name === name);
   if (h) {
     select(`host ${name}`, "host", name, [
-      ["Kernel", h.kernel], ["Build", h.build], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
+      ["Kernel", h.kernel], ["Build", h.build], ["Status", statusOf(h)],
       ["Changes", h.changeable === undefined ? null : h.changeable ? "allowed" : "not allowed"],
       ["Tracing", h.tracing ? "on" : null],
       ["Outlet", h.outlet ? `${h.outlet.outlet} of ${h.outlet.strip}, ${h.outlet.on === null ? "not known if it is on" : h.outlet.on ? "on" : "off"}` : null],
