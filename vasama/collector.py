@@ -29,9 +29,10 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, checks, compare, counters, database, disks, expected, export, history, image,
-               kernellog, kernels, lab, links, names, notify, page, power, reboot, registers, report, search,
-               states, streams, strips, suspend, switches, tests, traces, trends, users)
+from . import (certificates, changes, checks, compare, counters, database, expected, export,
+               history, image, kernellog, kernels, lab, links, names, notify, page, power,
+               registers, report, search, states, streams, strips, suspend, switches, tests, traces,
+               trends, users)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -140,6 +141,19 @@ class Store:
         # The hosts need to be approved again if this changes.
         if not self.image_secret.exists():
             self.write(self.image_secret, secrets.token_hex(32) + "\n")
+
+
+# What the agent must be able to do for each operation. The others work with all of them.
+NEEDED = {
+    "trace": "trace", "count-packets": "count", "clear-counters": "clear", "test-data": "data", "suspend": "suspend",
+    "read-disks": "disks", "reboot": "reboot", "power-off": "power-off",
+}
+# The page uses these to know what can be done on the host.
+CHANGEABLE = {
+    "testable": "data", "suspendable": "suspend", "hibernatable": "hibernate", "rebootable": "reboot",
+    "disk_readable": "disks", "stoppable": "power-off", "traceable": "trace", "countable": "count",
+    "clearable": "clear",
+}
 
 
 class Collector:
@@ -591,27 +605,15 @@ class Collector:
                     raise Refused("writing registers is not allowed on this host")
             elif agent not in self.changeable:
                 raise Refused("changes are not allowed on this host")
-            if changes.is_trace(command) and "trace" not in self.allowed[agent]:
-                raise Refused("the agent is too old for this")
-            if counters.is_command(command) and "count" not in self.allowed[agent]:
-                raise Refused("tbtools, the kernel or the agent of this host is not able to do this")
-            if counters.is_clear(command) and "clear" not in self.allowed[agent]:
-                raise Refused("the agent is too old for this")
-            if streams.is_test(command) and "data" not in self.allowed[agent]:
-                raise Refused("the agent is too old for this")
+            needed = NEEDED.get(command["operation"])
+            if suspend.is_suspend(command) and command["state"] == suspend.HIBERNATE:
+                needed = "hibernate"
+            if needed and needed not in self.allowed[agent]:
+                raise Refused("tbtools, the kernel or the agent of this host is not able to do this"
+                              if needed == "count" else "the agent is too old for this")
             # The test can be looked at while it is running.
             if not changes.is_trace(command):
                 self.check_running([name], run)
-            if suspend.is_suspend(command):
-                needed = "hibernate" if command["state"] == suspend.HIBERNATE else "suspend"
-                if needed not in self.allowed[agent]:
-                    raise Refused("the agent is too old for this")
-            if disks.is_read(command) and "disks" not in self.allowed[agent]:
-                raise Refused("the agent is too old for this")
-            if reboot.is_reboot(command) and "reboot" not in self.allowed[agent]:
-                raise Refused("the agent is too old for this")
-            if reboot.is_power_off(command) and "power-off" not in self.allowed[agent]:
-                raise Refused("the agent is too old for this")
             # It must not fail if somebody reads something at the same time.
             self.wait_previous(agent, only_reads=run is None, limit=RESULT_TIMEOUT if run else READ_WAIT)
             if not changes.is_trace(command):
@@ -1218,18 +1220,10 @@ class Collector:
                 "name": self.agents[i]["name"],
                 "online": online,
                 "readable": i in self.readable,
-                "testable": i in self.changeable and "data" in self.allowed[i],
-                "suspendable": i in self.changeable and "suspend" in self.allowed[i],
-                "hibernatable": i in self.changeable and "hibernate" in self.allowed[i],
-                "rebootable": i in self.changeable and "reboot" in self.allowed[i],
-                "disk_readable": i in self.changeable and "disks" in self.allowed[i],
-                "stoppable": i in self.changeable and "power-off" in self.allowed[i],
-                "refreshable": i in self.readable and "refresh" in self.allowed[i],
                 "changeable": i in self.changeable,
+                **{flag: i in self.changeable and word in self.allowed[i] for flag, word in CHANGEABLE.items()},
+                "refreshable": i in self.readable and "refresh" in self.allowed[i],
                 "saveable": i in self.readable and "state" in self.allowed[i],
-                "traceable": i in self.changeable and "trace" in self.allowed[i],
-                "countable": i in self.changeable and "count" in self.allowed[i],
-                "clearable": i in self.changeable and "clear" in self.allowed[i],
                 "writable": i in self.writable,
                 "outlet": outlets.get(self.agents[i]["name"]),
                 "last_seen": int(self.seen.get(i, 0)),
@@ -1335,6 +1329,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def reply_json(self, data):
+        self.reply(http.HTTPStatus.OK, json.dumps(data).encode(), "application/json")
+
     def refuse(self, status, headers=()):
         # What was sent has not been read so the connection cannot be used after this.
         self.close_connection = True
@@ -1387,21 +1384,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             time.sleep(1)
             self.refuse(http.HTTPStatus.FORBIDDEN)
             return
-        body = self.read_body(MAX_CHANGE)
-        if body is None:
-            return
-        who = self.who()
-        try:
-            request = lab.loads(body)
-            if not lab.matches(request, schema):
-                raise ValueError("unexpected data")
-            result = make(request, who)
-        except (ValueError, RecursionError) as err:
-            self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
-        except Refused as err:
-            self.reply(http.HTTPStatus.CONFLICT, str(err).encode())
-        else:
-            self.reply(http.HTTPStatus.OK, json.dumps(result).encode(), "application/json")
+        self.do_request(schema, make)
 
     def read_host(self, schema, read):
         """Handles request to read something of a host, there is no need to allow changes."""
@@ -1412,6 +1395,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Content-Type") != "application/json":
             self.refuse(http.HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
             return
+        self.do_request(schema, read)
+
+    def do_request(self, schema, make):
         body = self.read_body(MAX_CHANGE)
         if body is None:
             return
@@ -1419,13 +1405,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             request = lab.loads(body)
             if not lab.matches(request, schema):
                 raise ValueError("unexpected data")
-            result = read(**{"name": request.pop("host"), **request})
+            result = make(self.server.collector, request, self.who())
         except (ValueError, RecursionError) as err:
             self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
         except Refused as err:
             self.reply(http.HTTPStatus.CONFLICT, str(err).encode())
         else:
-            self.reply(http.HTTPStatus.OK, json.dumps(result).encode(), "application/json")
+            self.reply_json(result)
 
     def find_reads(self, query):
         """Finds what has been read earlier, either one of them or all from the same place."""
@@ -1454,7 +1440,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if found is None:
             self.reply(http.HTTPStatus.NOT_FOUND)
         else:
-            self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+            self.reply_json(found)
 
     def find_latency(self, query):
         """Finds the latest latencies of a link."""
@@ -1464,7 +1450,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.BAD_REQUEST)
             return
         found = self.server.collector.database.latencies(*place)
-        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+        self.reply_json(found)
 
     def find_speeds(self, query):
         """Finds speeds of the latest data tests of a link."""
@@ -1474,7 +1460,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.BAD_REQUEST)
             return
         found = self.server.collector.database.speeds(*place, query.get("both") == ["1"])
-        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+        self.reply_json(found)
 
     def find_margins(self, query):
         """Finds the latest margins of a receiver."""
@@ -1484,7 +1470,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         found = self.server.collector.database.margins(uuid, int(adapter),
                                                        int(retimer) if retimer else None)
-        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+        self.reply_json(found)
 
     def download(self, contents, host, created, suffix, content_type):
         name = f"{host}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(created))}.{suffix}"
@@ -1495,7 +1481,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Lists the saved states of a host, or gives one as a file for tbdump --input."""
         if "host" in query:
             found = self.server.collector.database.states(query["host"][0])
-            self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+            self.reply_json(found)
             return
         number = query.get("id", [""])[0]
         if not re.fullmatch("[0-9]{1,18}", number):
@@ -1541,7 +1527,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError as err:
             self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode())
             return
-        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+        self.reply_json(found)
 
     def compare_states(self, query):
         numbers = [query.get(k, [""])[0] for k in ("before", "after")]
@@ -1556,7 +1542,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if found is None:
             self.reply(http.HTTPStatus.NOT_FOUND)
         else:
-            self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+            self.reply_json(found)
 
     def find_traces(self, query):
         """Finds the traces of a host, or contents of one of them."""
@@ -1605,8 +1591,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if found is None:
             self.reply(http.HTTPStatus.NOT_FOUND)
         else:
-            self.reply(http.HTTPStatus.OK, json.dumps(found, separators=(",", ":")).encode(),
-                       "application/json")
+            self.reply_json(found)
 
     def find_events(self, query):
         """Returns more of the history than what is in the page."""
@@ -1626,7 +1611,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         events, count = self.server.collector.database, min(int(float(numbers["count"])), MAX_EVENTS)
         found = (events.events_around(float(numbers["around"]), count, show, text) if "around" in numbers
                  else events.events(count, show, place("before"), place("newer"), text))
-        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+        self.reply_json(found)
 
     def find_log(self, query):
         def value(name, convert):
@@ -1654,8 +1639,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError as err:
             self.reply(http.HTTPStatus.BAD_REQUEST, str(err).encode(errors="replace"))
             return
-        self.reply(http.HTTPStatus.OK, json.dumps({"messages": messages, "last": last}).encode(),
-                   "application/json")
+        self.reply_json({"messages": messages, "last": last})
 
     def find_runs(self, query):
         try:
@@ -1667,8 +1651,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if number is not None and not found:
             self.reply(http.HTTPStatus.NOT_FOUND)
             return
-        self.reply(http.HTTPStatus.OK, json.dumps(found if number is None else found[0]).encode(),
-                   "application/json")
+        self.reply_json(found if number is None else found[0])
 
     def find_crashes(self, query):
         after = query.get("after", [None])[0]
@@ -1676,11 +1659,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.BAD_REQUEST, b"invalid ID")
             return
         found = self.server.collector.crashes(None if after is None else int(after))
-        self.reply(http.HTTPStatus.OK, json.dumps(found).encode(), "application/json")
+        self.reply_json(found)
 
-    def show_lab(self, query, convert, content_type):
-        """Shows how it is now, or how it was if there is time."""
-        when = urllib.parse.parse_qs(query).get("time", [None])[0]
+    def wait_changes(self, query):
+        changed = self.server.collector.wait(query.get("after", [""])[0])
+        self.reply(http.HTTPStatus.OK if changed else http.HTTPStatus.NO_CONTENT)
+
+    def show_page(self, query):
+        data = self.find_lab(query)
+        if data:
+            self.reply(http.HTTPStatus.OK, page.render(data).encode(), "text/html; charset=utf-8")
+
+    def show_lab(self, query):
+        data = self.find_lab(query)
+        if data:
+            self.reply_json(data)
+
+    def find_lab(self, query):
+        """Returns how it is now, or how it was if there is time. None if the time is not valid."""
+        when = query.get("time", [None])[0]
         collector = self.server.collector
         if when is None:
             data = collector.lab()
@@ -1688,13 +1685,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = collector.past_lab(float(when))
         else:
             self.reply(http.HTTPStatus.BAD_REQUEST, b"invalid time")
-            return
+            return None
         if not self.may_change:
             # There is no use to show buttons that do not work. The requests are checked too.
             for host in data["hosts"]:
                 host.update({k: False for k in CHANGES if k in host})
             data = {**data, "available": {}, "view_only": True}
-        self.reply(http.HTTPStatus.OK, convert(data), content_type)
+        return data
 
     def do_GET(self):
         if self.path == "/collector.crt":
@@ -1706,88 +1703,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         [("WWW-Authenticate", 'Basic realm="vasama", charset="UTF-8"')])
             return
         url = urllib.parse.urlsplit(self.path)
-        collector = self.server.collector
-        if url.path == "/":
-            self.show_lab(url.query, lambda data: page.render(data).encode(),
-                          "text/html; charset=utf-8")
-        elif url.path == "/api/lab":
-            self.show_lab(url.query, lambda data: json.dumps(data).encode(), "application/json")
-        elif url.path == "/api/changes":
-            after = urllib.parse.parse_qs(url.query).get("after", [""])[0]
-            changed = collector.wait(after)
-            self.reply(http.HTTPStatus.OK if changed else http.HTTPStatus.NO_CONTENT)
-        elif url.path == "/api/power":
-            self.reply(http.HTTPStatus.OK, json.dumps(collector.current_power()).encode(), "application/json")
-        elif url.path == "/api/log":
-            self.find_log(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/events":
-            self.find_events(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/runs":
-            self.find_runs(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/kernels":
-            self.reply(http.HTTPStatus.OK, json.dumps(collector.compare_kernels()).encode(), "application/json")
-        elif url.path == "/api/trends":
-            self.reply(http.HTTPStatus.OK, json.dumps(collector.find_trends()).encode(), "application/json")
-        elif url.path == "/api/crashes":
-            self.find_crashes(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/registers":
-            self.find_reads(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/state":
-            self.find_state(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/search":
-            self.search_registers(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/compare":
-            self.compare_states(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/report":
-            self.create_report(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/latency":
-            self.find_latency(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/speeds":
-            self.find_speeds(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/margins":
-            self.find_margins(urllib.parse.parse_qs(url.query))
-        elif url.path == "/api/trace":
-            self.find_traces(urllib.parse.parse_qs(url.query))
+        show = VIEWS.get(url.path)
+        if show:
+            show(self, urllib.parse.parse_qs(url.query))
         else:
             self.reply(http.HTTPStatus.NOT_FOUND)
 
     def do_POST(self):
-        if self.path == "/api/change":
-            self.change({"host": str, "command": None}, lambda request, who:
-                        self.server.collector.change(request["host"], request["command"], who))
+        if self.path in CHANGERS:
+            self.change(*CHANGERS[self.path])
             return
-        if self.path == "/api/run":
-            self.change(tests.SPEC, self.server.collector.start_run)
-            return
-        if self.path == "/api/switch":
-            self.change({"name": str, "port": (str, type(None))}, lambda request, who:
-                        self.server.collector.set_switch(request["name"], request["port"], who))
-            return
-        if self.path == "/api/outlet":
-            self.change({"name": str, "outlet": str, "action": str}, lambda request, who:
-                        self.server.collector.set_outlet(request["name"], request["outlet"], request["action"], who))
-            return
-        if self.path == "/api/stop":
-            self.change({"id": int}, lambda request, who:
-                        self.server.collector.stop_run(request["id"]))
-            return
-        if self.path == "/api/registers":
-            self.read_host({"host": str, "command": None}, self.server.collector.read_registers)
-            return
-        if self.path == "/api/state":
-            self.read_host({"host": str, "sideband": bool, "trace": bool, "log": bool},
-                           lambda **values: self.server.collector.save_state(who=self.who(), **values))
-            return
-        if self.path == "/api/note":
-            self.read_host({"host": str, "text": str},
-                           lambda **values: self.server.collector.add_note(who=self.who(), **values))
-            return
-        if self.path == "/api/expected":
-            self.read_host({"host": str, "save": bool},
-                           lambda **values: self.server.collector.set_expected(who=self.who(), **values))
-            return
-        if self.path == "/api/refresh":
-            self.read_host({"host": str}, self.server.collector.read_topology)
+        if self.path in READERS:
+            self.read_host(*READERS[self.path])
             return
         scheme, _, key = self.headers.get("Authorization", "").partition(" ")
         if scheme != "Bearer" or not re.fullmatch("[0-9a-f]{64}", key):
@@ -1815,71 +1742,96 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/agent/ping":
             has_state = collector.has_state(agent)
             self.reply(http.HTTPStatus.NO_CONTENT if has_state else http.HTTPStatus.CONFLICT)
-        elif self.path == "/agent/state":
-            try:
-                age = float(self.headers.get("X-Age", 0))
-                if not 0 <= age <= 7 * 24 * 3600:
-                    raise ValueError("invalid age")
-                collector.update(agent, lab.loads(body), age, offset)
-            except (ValueError, RecursionError) as err:
-                print(f"Invalid state from {agent[:16]}: {err}", file=sys.stderr)
-                self.reply(http.HTTPStatus.BAD_REQUEST)
-                return
-            self.reply(http.HTTPStatus.NO_CONTENT)
-        elif self.path == "/agent/power":
-            try:
-                collector.update_power(agent, lab.loads(body))
-            except (ValueError, RecursionError) as err:
-                print(f"Invalid power status from {agent[:16]}: {err}", file=sys.stderr)
-                self.reply(http.HTTPStatus.BAD_REQUEST)
-                return
-            self.reply(http.HTTPStatus.NO_CONTENT)
-        elif self.path == "/agent/full-state":
-            try:
-                age = float(self.headers.get("X-Age", 0))
-                if not 0 <= age <= 7 * 24 * 3600:
-                    raise ValueError("invalid age")
-                collector.add_state(agent, body, age)
-            except (ValueError, RecursionError) as err:
-                print(f"Invalid full state from {agent[:16]}: {err}", file=sys.stderr)
-                self.reply(http.HTTPStatus.BAD_REQUEST)
-                return
-            self.reply(http.HTTPStatus.NO_CONTENT)
-        elif self.path == "/agent/log":
-            try:
-                needed = collector.add_log(agent, lab.loads(body))
-            except (ValueError, RecursionError) as err:
-                print(f"Invalid log from {agent[:16]}: {err}", file=sys.stderr)
-                self.reply(http.HTTPStatus.BAD_REQUEST)
-                return
-            self.reply(http.HTTPStatus.OK, json.dumps({"next": needed}).encode(),
-                       "application/json")
-        elif self.path == "/agent/crash":
-            try:
-                collector.add_crash(agent, lab.loads(body))
-            except (ValueError, RecursionError) as err:
-                print(f"Invalid crash from {agent[:16]}: {err}", file=sys.stderr)
-                self.reply(http.HTTPStatus.BAD_REQUEST)
-                return
-            self.reply(http.HTTPStatus.NO_CONTENT)
         elif self.path == "/agent/command":
             # Earlier agents only ask if changes are allowed.
-            allowed = self.headers.get("X-Allow", "changes").split(", ")
-            request = collector.take_request(agent, allowed)
+            request = collector.take_request(agent, self.headers.get("X-Allow", "changes").split(", "))
             if request:
-                self.reply(http.HTTPStatus.OK, json.dumps(request).encode(), "application/json")
+                self.reply_json(request)
             else:
                 self.reply(http.HTTPStatus.NO_CONTENT)
-        elif self.path == "/agent/result":
+        elif self.path in MESSAGES:
+            what, add = MESSAGES[self.path]
             try:
-                collector.set_result(agent, lab.loads(body), offset)
+                answer = add(self, agent, body, offset)
             except (ValueError, RecursionError) as err:
-                print(f"Invalid result from {agent[:16]}: {err}", file=sys.stderr)
+                print(f"Invalid {what} from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
                 return
-            self.reply(http.HTTPStatus.NO_CONTENT)
+            if answer is None:
+                self.reply(http.HTTPStatus.NO_CONTENT)
+            else:
+                self.reply_json(answer)
         else:
             self.reply(http.HTTPStatus.NOT_FOUND)
+
+    def age(self):
+        """Returns how many seconds ago the agent read what it sent."""
+        age = float(self.headers.get("X-Age", 0))
+        if not 0 <= age <= 7 * 24 * 3600:
+            raise ValueError("invalid age")
+        return age
+
+
+# What can be asked. To add something new add it to one of these.
+VIEWS = {
+    "/": Handler.show_page,
+    "/api/lab": Handler.show_lab,
+    "/api/changes": Handler.wait_changes,
+    "/api/power": lambda self, query: self.reply_json(self.server.collector.current_power()),
+    "/api/log": Handler.find_log,
+    "/api/events": Handler.find_events,
+    "/api/runs": Handler.find_runs,
+    "/api/kernels": lambda self, query: self.reply_json(self.server.collector.compare_kernels()),
+    "/api/trends": lambda self, query: self.reply_json(self.server.collector.find_trends()),
+    "/api/crashes": Handler.find_crashes,
+    "/api/registers": Handler.find_reads,
+    "/api/state": Handler.find_state,
+    "/api/search": Handler.search_registers,
+    "/api/compare": Handler.compare_states,
+    "/api/report": Handler.create_report,
+    "/api/latency": Handler.find_latency,
+    "/api/speeds": Handler.find_speeds,
+    "/api/margins": Handler.find_margins,
+    "/api/trace": Handler.find_traces,
+}
+# These need the password for changes. What the request must have, and what is done with it.
+CHANGERS = {
+    "/api/change": ({"host": str, "command": None}, lambda collector, request, who:
+                    collector.change(request["host"], request["command"], who)),
+    "/api/run": (tests.SPEC, lambda collector, request, who: collector.start_run(request, who)),
+    "/api/switch": ({"name": str, "port": (str, type(None))}, lambda collector, request, who:
+                    collector.set_switch(request["name"], request["port"], who)),
+    "/api/outlet": ({"name": str, "outlet": str, "action": str}, lambda collector, request, who:
+                    collector.set_outlet(request["name"], request["outlet"], request["action"], who)),
+    "/api/stop": ({"id": int}, lambda collector, request, who: collector.stop_run(request["id"])),
+}
+# These do not.
+READERS = {
+    "/api/registers": ({"host": str, "command": None}, lambda collector, request, who:
+                       collector.read_registers(request["host"], request["command"])),
+    "/api/state": ({"host": str, "sideband": bool, "trace": bool, "log": bool}, lambda collector, request, who:
+                   collector.save_state(request.pop("host"), who, **request)),
+    "/api/note": ({"host": str, "text": str}, lambda collector, request, who:
+                  collector.add_note(request["host"], request["text"], who)),
+    "/api/expected": ({"host": str, "save": bool}, lambda collector, request, who:
+                      collector.set_expected(request["host"], request["save"], who)),
+    "/api/refresh": ({"host": str}, lambda collector, request, who: collector.read_topology(request["host"])),
+}
+# What the agents send. Offset is between the clocks.
+MESSAGES = {
+    "/agent/state": ("state", lambda self, agent, body, offset:
+                     self.server.collector.update(agent, lab.loads(body), self.age(), offset)),
+    "/agent/power": ("power status", lambda self, agent, body, offset:
+                     self.server.collector.update_power(agent, lab.loads(body))),
+    "/agent/full-state": ("full state", lambda self, agent, body, offset:
+                          self.server.collector.add_state(agent, body, self.age())),
+    "/agent/log": ("log", lambda self, agent, body, offset:
+                   {"next": self.server.collector.add_log(agent, lab.loads(body))}),
+    "/agent/crash": ("crash", lambda self, agent, body, offset:
+                     self.server.collector.add_crash(agent, lab.loads(body))),
+    "/agent/result": ("result", lambda self, agent, body, offset:
+                      self.server.collector.set_result(agent, lab.loads(body), offset)),
+}
 
 
 class Server(http.server.ThreadingHTTPServer):
