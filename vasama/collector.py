@@ -639,15 +639,18 @@ class Collector:
                     result = {**result, "message": f"could not read the trace: {err}"}
             now = self.log_change(name, "done" if result["done"] else "failed", command, who,
                                   result["message"][:200], result["margins"], result.get("data", []), run)
+            contents = None
             if request["result"] and self.is_failure(command, result) and "state" in self.allowed[agent]:
                 # Before the next step of the test changes anything.
                 try:
                     contents = self.read_state(agent, states.PLAIN)
-                    self.database.add_state(now, name, self.topology_of(agent, name), "failed", contents)
-                    if run:
-                        run.saved_hosts.add(name)
+                    topology = self.topology_of(agent, name)
                 except Refused as err:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
+        if contents:
+            self.database.add_state(now, name, topology, "failed", contents)
+            if run:
+                run.saved_hosts.add(name)
         kept = ("done", "message", "margins", "data", "sleep", "disks")
         return {**{k: result[k] for k in kept if k in result}, "time": now, "trace": trace}
 
@@ -894,7 +897,8 @@ class Collector:
             except Refused as err:
                 print(f"Could not save state of {name}: {err}", file=sys.stderr)
                 return
-            self.database.add_state(time.time(), name, self.topology_of(agent, name), "failed", contents)
+            now, topology = time.time(), self.topology_of(agent, name)
+        self.database.add_state(now, name, topology, "failed", contents)
 
     def find_running(self, number):
         with self.changed:
@@ -975,32 +979,33 @@ class Collector:
             self.polled[agent] = time.time()
             self.changed.notify_all()
 
-    def read_trace(self, agent, name, stopped):
-        """Gets what was traced and adds it to the database. Returns ID of it. Needs the lock.
-
-        The hosts are stopped at the same time but reading takes longer on some of them.
-        """
-        self.wait_previous(agent)
-        request = self.add_request(agent, traces.READ)
-        self.wait_result(agent, request)
-        result = request["result"] or {"done": False, "message": "the host did not answer"}
-        if not result["done"]:
-            raise Refused(result["message"][:200])
-        return self.database.add_trace(stopped, name, result["trace"])
-
-    def topology_of(self, agent, name):
-        """Returns ID of the current one in the database. Needs the lock."""
-        return self.saved.get((agent, name), (None,))[0]
-
-    def read_state(self, agent, command):
-        """Returns contents of the state. Needs the lock."""
+    def ask(self, agent, command):
+        """Asks something from the host and returns the result. Needs the lock."""
         self.wait_previous(agent)
         request = self.add_request(agent, command)
         self.wait_result(agent, request)
         result = request["result"] or {"done": False, "message": "the host did not answer"}
         if not result["done"]:
             raise Refused(result["message"][:200])
-        return result["state"].encode()
+        return result
+
+    def read_trace(self, agent, name, stopped):
+        """Gets what was traced and adds it to the database. Returns ID of it. Needs the lock.
+
+        The hosts are stopped at the same time but reading takes longer on some of them.
+        """
+        return self.database.add_trace(stopped, name, self.ask(agent, traces.READ)["trace"])
+
+    def topology_of(self, agent, name):
+        """Returns ID of the current one in the database. Needs the lock."""
+        return self.saved.get((agent, name), (None,))[0]
+
+    def read_state(self, agent, command):
+        """Returns contents of the state. Needs the lock.
+
+        Save it without the lock because compressing takes a while.
+        """
+        return self.ask(agent, command)["state"].encode()
 
     def save_state(self, name, who, **contents):
         """Reads everything from the host and saves it. Returns ID of it."""
@@ -1010,8 +1015,9 @@ class Collector:
             if agent not in self.readable or "state" not in self.allowed[agent]:
                 raise Refused("state of this host cannot be saved now")
             state = self.read_state(agent, {"operation": "state", **contents})
-            now = time.time()
-            number = self.database.add_state(now, name, self.topology_of(agent, name), "saved", state)
+            now, topology = time.time(), self.topology_of(agent, name)
+        number = self.database.add_state(now, name, topology, "saved", state)
+        with self.changed:
             self.database.add_events(now, name, [("saved", "State", f"by {who}")])
             self.version += 1
             self.changed.notify_all()
@@ -1094,14 +1100,7 @@ class Collector:
             agent = self.find_agent(name)
             if agent not in self.readable:
                 raise Refused("registers of this host cannot be read now")
-            self.wait_previous(agent)
-            request = self.add_request(agent, command)
-            self.wait_result(agent, request)
-        result = request["result"]
-        if not result:
-            raise Refused("the host did not answer")
-        if not result["done"]:
-            raise Refused(result["message"][:200])
+            result = self.ask(agent, command)
         place = {"host": name, **{k: v for k, v in command.items() if k != "operation"}}
         return self.database.find_read(
             self.database.add_read(time.time(), place, result["registers"]))
@@ -1113,13 +1112,7 @@ class Collector:
             agent = self.find_agent(name)
             if agent not in self.readable or "refresh" not in self.allowed[agent]:
                 raise Refused("this host cannot be read now")
-            self.wait_previous(agent)
-            request = self.add_request(agent, lab.REFRESH)
-            self.wait_result(agent, request)
-        if not request["result"]:
-            raise Refused("the host did not answer")
-        if not request["result"]["done"]:
-            raise Refused(request["result"]["message"][:200])
+            self.ask(agent, lab.REFRESH)
         return {}
 
     def add_log(self, agent, data):
@@ -1220,8 +1213,8 @@ class Collector:
                    for s in self.current_strips() for o in s["outlets"]}
         hosts = [
             {
-                # This is shared by the threads and combine() adds to these.
-                **json.loads(json.dumps(self.hosts[i])),
+                # This is shared by the threads and combine() adds to the nodes.
+                **self.hosts[i], "nodes": [dict(n) for n in self.hosts[i]["nodes"]],
                 "name": self.agents[i]["name"],
                 "online": online,
                 "readable": i in self.readable,
