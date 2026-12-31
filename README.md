@@ -310,6 +310,7 @@ By default nothing can be changed from the page. Start the agent with
   Everything must be on the disk before the clock wakes it up, so use a longer time if
   the disk is slow
 - Reboot of the host. It must start the same system and the agent without anybody there
+- Power off. The host cannot be turned on again from the page
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/link-test-dark.png">

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Reboots the host."""
+"""Reboots the host or powers it off."""
 
 import os
 import shutil
@@ -14,11 +14,16 @@ def is_reboot(command):
     return isinstance(command, dict) and command.get("operation") == "reboot"
 
 
-def run():
+def is_power_off(command):
+    return isinstance(command, dict) and command.get("operation") == "power-off"
+
+
+def run(command):
     """Returns before the host goes down. Needs root."""
-    program = shutil.which("reboot", path=os.pathsep.join(PATHS))
+    name = "poweroff" if is_power_off(command) else "reboot"
+    program = shutil.which(name, path=os.pathsep.join(PATHS))
     if not program:
-        raise ValueError("this host does not have the reboot command")
+        raise ValueError(f"this host does not have the {name} command")
     # This must continue after the process that started it has ended.
     subprocess.Popen(["/bin/sh", "-c", f'sleep {DELAY}; exec "$0"', program], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

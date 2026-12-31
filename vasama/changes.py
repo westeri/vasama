@@ -26,6 +26,7 @@ COMMANDS = {
     "test-data": streams.COMMAND,
     "suspend": suspend.COMMAND,
     "reboot": reboot.COMMAND,
+    "power-off": reboot.COMMAND,
 }
 # Limit is the largest one the receiver can measure, speed is generation of the link and ber is the
 # bit error ratio the hardware used.
@@ -60,7 +61,7 @@ def check(command):
         raise ValueError("no such operation")
     if not lab.matches(command, COMMANDS[operation]):
         raise ValueError("unexpected data")
-    if operation in ("trace", "count-packets", "clear-counters", "reboot"):
+    if operation in ("trace", "count-packets", "clear-counters", "reboot", "power-off"):
         return
     if operation == "write-register":
         registers.check_write(command)
@@ -106,6 +107,8 @@ def describe(command):
         return suspend.describe(command)
     if reboot.is_reboot(command):
         return "Reboot"
+    if reboot.is_power_off(command):
+        return "Power off"
     if command["operation"] == "reset-port":
         return f"Reset {command['device']} port {command['adapter']}"
     if command["operation"] == "retrain":

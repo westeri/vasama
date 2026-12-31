@@ -628,8 +628,8 @@ def make_change(request, allow_changes=True, allow_writes=False, run=None):
             result["data"] = streams.run(request["command"])
         elif suspend.is_suspend(request["command"]):
             result["sleep"] = suspend.run(request["command"])
-        elif reboot.is_reboot(request["command"]):
-            reboot.run()
+        elif reboot.is_reboot(request["command"]) or reboot.is_power_off(request["command"]):
+            reboot.run(request["command"])
         else:
             result["margins"] = (run or changes.run)(request["command"])
         result["done"] = True
@@ -734,7 +734,7 @@ def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
     allowed = ["registers", "refresh", "state"]
     if allow_changes:
-        allowed += ["changes", "trace", "data", "suspend", "hibernate", "reboot", "clear"]
+        allowed += ["changes", "trace", "data", "suspend", "hibernate", "reboot", "power-off", "clear"]
         if counters.is_supported():
             allowed.append("count")
     if allow_writes:

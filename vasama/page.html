@@ -167,6 +167,8 @@ td .low, dd .low, dd .powered { font-weight: 600; }
 .actions > div:last-child { border-bottom: 0; }
 .actions span { margin-right: auto; }
 .actions button { min-width: 70px; }
+.actions button.icon { min-width: 0; padding: 5px 9px; line-height: 0; }
+.actions .icon path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 /* The buttons stay together, below the name if there is no room next to it. */
 .actions .group { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 @container (max-width: 320px) {
@@ -1027,8 +1029,13 @@ function showActions(box, actions) {
     add(row, "span", {}, !device ? where.trim() : devices.size > 1 ? `${device} ${where.slice(device.length + 1)}` : where.slice(device.length + 1).replace(/^p/, "P"));
     const buttons = add(row, "div", { class: "group" });
     for (const a of group) {
-      add(buttons, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.button || a.ok)
-        .addEventListener("click", () => a.go ? a.go() : change(a));
+      const button = add(buttons, "button", { type: "button", class: a.danger ? "danger" : "", "aria-label": a.title }, a.icon ? "" : a.button || a.ok);
+      if (a.icon) {
+        button.classList.add("icon");
+        button.title = a.title;
+        add(add(button, "svg", { viewBox: "0 0 16 16", width: 16, height: 16, "aria-hidden": "true" }), "path", { d: a.icon });
+      }
+      button.addEventListener("click", () => a.go ? a.go() : change(a));
     }
   }
 }
@@ -1191,6 +1198,21 @@ function countAction(hosts, enabled) {
   };
 }
 const countActions = h => live && past === null && h.online && h.countable ? [countAction([h], !h.counting)] : [];
+const REBOOT_ICON = "M13.5 8A5.5 5.5 0 1 1 11.9 4.1L13.5 5.5M13.5 1.8V5.5H9.8";
+const POWER_ICON = "M8 1.5V8M4.6 3.7A5.5 5.5 0 1 0 11.4 3.7";
+// Both of these are asked first.
+function powerActions(h) {
+  if (!live || past !== null || !h.online) return [];
+  const lost = "Everything that is not saved is lost, and so are the files if the system runs from RAM.";
+  const action = (title, icon, text, operation) => ({
+    where: "Reboot or power off", title: `${title} ${h.name}`, ok: title, icon, danger: true, host: h.name,
+    text: `${text} ${lost}`, command: { operation },
+  });
+  return [
+    ...(h.rebootable ? [action("Reboot", REBOOT_ICON, "The host must start the same system and the agent without anybody there.", "reboot")] : []),
+    ...(h.stoppable ? [action("Power off", POWER_ICON, "The host cannot be turned on from this page, somebody has to go there.", "power-off")] : []),
+  ];
+}
 
 function stateActions(h) {
   const saved = !h.state ? [] : [compareAction(h), { where: stateRow(h), title: `Download state of ${h.name}`, button: "Download",
@@ -2350,7 +2372,7 @@ function selectHost(name, time = null) {
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
       ["Problems", h.errors.join("; ")],
       ["State", live && past !== null && !h.state ? "not saved" : null],
-    ], null, [...hostTests(h), ...countActions(h), ...expectedActions(h), ...stateActions(h)]);
+    ], null, [...hostTests(h), ...countActions(h), ...expectedActions(h), ...stateActions(h), ...powerActions(h)]);
     opened = `host ${name}`;
   }
   registersOf(null);

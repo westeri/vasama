@@ -739,6 +739,9 @@ class Runs(unittest.TestCase):
             self.start("reboot", hosts=["lab2"])
         with self.assertRaisesRegex(links.Refused, "too old"):
             self.collector.change("lab2", {"operation": "reboot"}, "me")
+        # The agents here do not tell that they can do this.
+        with self.assertRaisesRegex(links.Refused, "too old"):
+            self.collector.change("lab2", {"operation": "power-off"}, "me")
 
     # Plug test
 

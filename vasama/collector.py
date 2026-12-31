@@ -583,6 +583,8 @@ class Collector:
                     raise Refused("the agent is too old for this")
             if reboot.is_reboot(command) and "reboot" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
+            if reboot.is_power_off(command) and "power-off" not in self.allowed[agent]:
+                raise Refused("the agent is too old for this")
             self.wait_previous(agent, only_reads=run is None)
             if not changes.is_trace(command):
                 self.check_running([name], run)  # It can have been started when this was waiting
@@ -1097,6 +1099,7 @@ class Collector:
                 "suspendable": i in self.changeable and "suspend" in self.allowed[i],
                 "hibernatable": i in self.changeable and "hibernate" in self.allowed[i],
                 "rebootable": i in self.changeable and "reboot" in self.allowed[i],
+                "stoppable": i in self.changeable and "power-off" in self.allowed[i],
                 "refreshable": i in self.readable and "refresh" in self.allowed[i],
                 "changeable": i in self.changeable,
                 "saveable": i in self.readable and "state" in self.allowed[i],

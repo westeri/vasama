@@ -553,6 +553,34 @@ class Page(unittest.TestCase):
         self.open()  # The live one asks for changes all the time
         self.server.asked.clear()
 
+    def test_power(self):
+        """Reboot and power off are asked first, and only shown if the host is able to do them."""
+        def show(**values):
+            data = lab.combine([{**host(TUNNELS), "online": True, "last_seen": 0, **values}])
+            data["sequence"] = "x-1"
+            self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+            self.open("/live")
+            self.click("#map .hostbox")
+            return self.browser.run("return [...document.querySelectorAll('#details .actions button.icon')].map(b => b.title)")
+
+        self.assertEqual(show(), [])
+        self.assertEqual(show(rebootable=True, stoppable=True, online=False), [])
+        self.assertEqual(show(rebootable=True), ["Reboot alpha"])
+        self.assertEqual(show(rebootable=True, stoppable=True), ["Reboot alpha", "Power off alpha"])
+        for title, command, text in (("Reboot", "reboot", "runs from RAM"), ("Power off", "power-off", "somebody has to go there")):
+            self.click(f"#details .actions button[aria-label='{title} alpha']")
+            self.assertEqual(self.texts("#change-title"), [f"{title} alpha"])
+            self.assertIn(text, self.texts("#change-text")[0])
+            # Only the scripts of the page see what is sent.
+            self.browser.run("""const script = document.createElement("script");
+                script.textContent = "window.sent = [current.host, current.command]";
+                document.body.append(script)""")
+            self.assertEqual(self.browser.run("return [document.getElementById('change').open, ...window.sent]"),
+                             [True, "alpha", {"operation": command}])
+            self.click("#change-cancel")
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
+
     def test_found(self):
         """Registers that were found from the saved states."""
         self.open()
