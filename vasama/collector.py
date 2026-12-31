@@ -37,6 +37,7 @@ from .links import Refused
 MAX_STATE = 4 << 20
 MAX_RESULT = 16 << 20
 MAX_PENDING = 100
+MAX_SAME_ADDRESS = 10  # Of the pending ones, so that one system cannot prevent the others
 PENDING_TIMEOUT = 600
 OFFLINE = 75  # Agents send something at least every 30 s
 SWITCH_TIME = 30  # How long it can take until the devices behind a switch are there
@@ -62,6 +63,7 @@ READ_WAIT = 10  # For the previous one to complete
 POLL_TIMEOUT = 10  # Agents that allow changes wait for them all the time
 START_TIMEOUT = 5  # Never do these late, something else can be connected then
 RESULT_TIMEOUT = 45
+SAVE_TRIES, SAVE_PAUSE = 5, 5
 
 MAX_MESSAGES = 500
 MAX_HOSTS = 100
@@ -260,7 +262,8 @@ class Collector:
             if agent in self.agents:
                 self.seen[agent] = time.time()
                 return True
-            if agent in self.pending or len(self.pending) < MAX_PENDING:
+            same = sum(p["address"] == address for p in self.pending.values())
+            if agent in self.pending or len(self.pending) < MAX_PENDING and same < MAX_SAME_ADDRESS:
                 new = agent not in self.pending
                 self.pending[agent] = {
                     "host": name, "address": address, "last_seen": int(time.time())
@@ -589,11 +592,13 @@ class Collector:
                 raise Refused("the agent is too old for this")
             if reboot.is_power_off(command) and "power-off" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
-            self.wait_previous(agent, only_reads=run is None)
+            # It must not fail if somebody reads something at the same time.
+            self.wait_previous(agent, only_reads=run is None, limit=RESULT_TIMEOUT if run else READ_WAIT)
             if not changes.is_trace(command):
                 self.check_running([name], run)  # It can have been started when this was waiting
-            request = self.add_request(agent, command)
+            # If this fails, for example because the disk is full, nothing is done.
             self.log_change(name, "requested", command, who, run=run)
+            request = self.add_request(agent, command)
             requested = time.time()
             self.wait_result(agent, request, suspend.time_limit(command) if suspend.is_suspend(command) else 0)
             result = request["result"]
@@ -619,6 +624,8 @@ class Collector:
                 try:
                     contents = self.read_state(agent, states.PLAIN)
                     self.database.add_state(now, name, self.topology_of(agent, name), "failed", contents)
+                    if run:
+                        run.saved_hosts.add(name)
                 except Refused as err:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
         kept = ("done", "message", "margins", "data", "sleep", "disks")
@@ -765,11 +772,10 @@ class Collector:
 
     def do_run(self, run):
         run.run()
+        self.save_run(run.contents())
         with self.changed:
             for name in run.hosts:
                 del self.running[name]
-            contents = run.contents()
-            self.database.update_run(contents)
             action = "done" if run.outcome in ("passed", "stopped") else "failed"
             details = "; ".join(filter(None, (
                 "stopped" if run.outcome == "stopped" else "", run.reason, run.summary)))
@@ -779,6 +785,30 @@ class Collector:
         if run.outcome != "stopped":  # Somebody is there if it was stopped
             text = [run.reason, run.summary, f"Started by {run.who} {time.ctime(run.time)}"]
             self.notifier.send(run.outcome, f"{run.title} {run.outcome}", "\n".join(filter(None, text)))
+
+    def save_run(self, contents):
+        """It would look like the test is still running if this is not done."""
+        for left in reversed(range(SAVE_TRIES)):
+            try:
+                self.database.update_run(contents)
+                return
+            except sqlite3.Error as err:
+                print(f"Could not save results of {contents['title']}: {err}", file=sys.stderr)
+                if left:
+                    time.sleep(SAVE_PAUSE)
+
+    def save_failed(self, name):
+        """Saves state of the host after a test has failed there."""
+        with self.changed:
+            agent = self.find_agent(name)
+            if agent not in self.readable or "state" not in self.allowed[agent] or agent not in self.hosts:
+                return
+            try:
+                contents = self.read_state(agent, states.PLAIN)
+            except Refused as err:
+                print(f"Could not save state of {name}: {err}", file=sys.stderr)
+                return
+            self.database.add_state(time.time(), name, self.topology_of(agent, name), "failed", contents)
 
     def find_running(self, number):
         with self.changed:
@@ -828,9 +858,9 @@ class Collector:
     def find_agent(self, name):
         return next((i for i, a in self.agents.items() if a["name"] == name), None)
 
-    def wait_previous(self, agent, only_reads=False):
+    def wait_previous(self, agent, only_reads=False, limit=READ_WAIT):
         """Agents do one thing at a time."""
-        end = time.monotonic() + READ_WAIT
+        end = time.monotonic() + limit
         while agent in self.requests:
             left = end - time.monotonic()
             if left <= 0 or (only_reads and not self.is_read(self.requests[agent]["command"])):
@@ -1749,7 +1779,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     def __init__(self, address, store, notifier=None):
-        self.collector = Collector(store, notifier)
         self.certificate = store.certificate.read_bytes()
         self.password = store.password.read_bytes().strip()
         store.create_change_password()
@@ -1758,6 +1787,12 @@ class Server(http.server.ThreadingHTTPServer):
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         context.load_cert_chain(store.server_certificate)
         super().__init__(address, Handler)
+        # The collector changes the files, so it must not be started if another one uses the port.
+        try:
+            self.collector = Collector(store, notifier)
+        except BaseException:
+            self.server_close()
+            raise
         self.socket = context.wrap_socket(
             self.socket, server_side=True, do_handshake_on_connect=False
         )

@@ -51,7 +51,10 @@ def compare(before, after, everything=False):
         raise ValueError("the collector needs the Python module of tbtools for this") from None
     places, routers = [], []
     for contents in (before, after):
-        state = tbtools.State.parse(contents.decode())
+        try:
+            state = tbtools.State.parse(contents.decode())
+        except OSError as err:
+            raise ValueError(f"could not read the state: {err}") from None
         places.append({tuple(r[k] for k in ("device", "uuid", "adapter", "retimer", "space")):
                        keyed(r["registers"]) for r in registers.from_state("", state)})
         routers.append({(d.kernel_name, d.unique_id): d.device_name or ""

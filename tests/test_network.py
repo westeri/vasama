@@ -237,6 +237,19 @@ class Network(unittest.TestCase):
             run(collector.untrust, other)
             self.assertEqual(trusted(), [])
 
+    def test_port_is_in_use(self):
+        """The one that is running must not notice anything."""
+        with (unittest.mock.patch.object(collector, "Collector") as started, self.assertRaises(OSError)):
+            collector.Server(("127.0.0.1", self.port), self.store)
+        started.assert_not_called()
+
+    def test_many_pending(self):
+        for i in range(collector.MAX_SAME_ADDRESS + 3):
+            self.server.collector.is_approved(f"{i}", "x", "192.0.2.1")
+        self.assertEqual(len(self.server.collector.pending), collector.MAX_SAME_ADDRESS)
+        self.server.collector.is_approved("other", "y", "192.0.2.2")
+        self.assertIn("other", self.server.collector.pending)
+
     def test_first_run(self):
         directory = self.directory / "new"
         args = types.SimpleNamespace(directory=directory, address="127.0.0.1", port=0, notify=None)

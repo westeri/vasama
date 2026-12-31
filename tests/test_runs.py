@@ -2,8 +2,11 @@
 """Runs the tests of the collector on two hosts that are not real."""
 
 import argparse
+import contextlib
+import io
 import json
 import pathlib
+import sqlite3
 import tempfile
 import threading
 import time
@@ -391,6 +394,57 @@ class Runs(unittest.TestCase):
         self.assertEqual(self.start_collector().database.interrupt_runs(), [])
         go.set()
         self.wait(number)
+
+        self.assertIsNotNone(run["end"])
+
+    def test_database_fails(self):
+        """Nothing is done if it cannot be saved, and the host can be used after that."""
+        self.connect()
+        reset = {"operation": "reset-port", "device": "0-0", "uuid": HOST_UUID, "adapter": 1}
+        with (unittest.mock.patch.object(self.collector.database, "add_change", side_effect=sqlite3.OperationalError("full")),
+              self.assertRaises(sqlite3.Error)):
+            self.collector.change("lab1", reset, "me")
+        self.assertEqual(self.commands, [])
+        self.assertTrue(self.collector.change("lab1", reset, "me")["done"])
+        # The results are saved when that is possible again.
+        real, tries = self.collector.database.update_run, []
+
+        def update(contents):
+            tries.append(contents)
+            if len(tries) < 3:
+                raise sqlite3.OperationalError("locked")
+            real(contents)
+        with (unittest.mock.patch.object(self.collector.database, "update_run", update),
+              unittest.mock.patch.object(collector, "SAVE_PAUSE", 0), contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(self.run_test(trainings=1)["outcome"], "passed")
+        self.assertEqual(self.collector.database.runs(1)[0]["outcome"], "passed")
+
+    def test_state_is_saved(self):
+        self.connect()
+        self.now["b"] = host(PEER_UUID, adapter=3)
+        with unittest.mock.patch.object(self.collector, "save_failed") as save:
+            self.assertEqual(self.suspend()["outcome"], "failed")
+        self.assertEqual(sorted(c.args[0] for c in save.call_args_list), ["lab1", "lab2"])
+
+    def test_trace_is_stopped_later(self):
+        """The host may not have connected yet after it resumed."""
+        self.trace = self.packets()
+        self.connect()
+        self.sleep = {"seconds": 21.5, "resume": 1.5, "hardware": 90, "woken": None}
+        stops = []
+
+        def answer(name, command):
+            if command == {"operation": "trace", "enabled": False}:
+                stops.append(name)
+                if len(stops) < 3:
+                    return {"done": False, "message": "not yet"}
+            return {"sleep": self.sleep} if command["operation"] == "suspend" else {}
+        self.answer = answer
+        with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3, SETTLE=0),
+              unittest.mock.patch.object(suspend_test, "SETTLE", 0)):
+            run = self.run_test("suspend", hosts=["lab1"], count=1, pause=0, spec=True)
+        self.assertEqual(stops, ["lab1"] * 3)
+        self.assertNotIn("could not stop tracing", run["reason"])
 
     def test_collector_fails(self):
         self.connect()

@@ -31,6 +31,19 @@ class Database(unittest.TestCase):
     def seqs(self, **kwargs):
         return [int(m["timestamp"]) for m in self.database.find_log(**kwargs)[0]]
 
+    def test_same_name(self):
+        """USB devices and routers can have the same name."""
+        for action, find in (("removed", self.database.removed), ("added", self.database.added_at)):
+            self.database.add_events(5, "a", [(action, "Mouse (1-1)", "USB"), (action, "Hub (1-1)", "USB, 2 more behind it")])
+            self.assertFalse(find("a", "1-1", 1))
+            self.database.add_events(6, "a", [(action, "Dock (1-1)", "20 Gb/s x2")])
+            self.assertTrue(find("a", "1-1", 1))
+
+    def test_expected_when_offline(self):
+        self.database.add_events(5, "a", [("removed", "Agent", "")])
+        self.database.add_events(6, "a", [("changed", "Expected topology", "removed")])
+        self.assertEqual(self.database.offline_since("a", 7), 5)
+
     def test_private(self):
         self.database.add_events(1, "a", [("added", "x", "")])
         for path in self.directory.iterdir():

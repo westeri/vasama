@@ -333,7 +333,12 @@ class States(test_network.Network):
         with unittest.mock.patch.object(database, "MAX_STATES", 2):
             for reason in ("change", "saved", "failed", "change", "change", "change"):
                 found.add_state(1, "a", None, reason, b"{}")
-        self.assertEqual([r[1] for r in self.database_rows()], ["saved", "failed", "change", "change"])
+            self.assertEqual([r[1] for r in self.database_rows()], ["saved", "failed", "change", "change"])
+            # The last one of a quiet host is kept.
+            quiet = found.add_state(1, "b", None, "change", b"{}")
+            for _ in range(5):
+                found.add_state(1, "a", None, "change", b"{}")
+        self.assertIsNotNone(found.find_state(quiet))
 
     def test_without_lzma(self):
         with unittest.mock.patch.object(database, "lzma", None):

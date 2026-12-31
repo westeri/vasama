@@ -28,7 +28,7 @@ def read_state(database, host):
     found = database.find_state(host["state"]["id"])
     try:
         return found and tbtools.State.parse(found[2].decode())
-    except ValueError:
+    except (OSError, ValueError):
         return None  # The problems tell about this
 
 

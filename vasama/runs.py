@@ -21,6 +21,7 @@ INTERVAL = 0.5
 MIDDLE = 0.5  # Part of the sleep when something is done during it
 LOG_WAIT = 1  # Until the last messages from the kernel are here
 SAVE = 10
+MAX_SAVES = 10
 
 
 class Failure(Exception):
@@ -205,6 +206,8 @@ class Run:
                         "builds": {name: hosts[name].get("build") for name in self.hosts}}
         if settings.get("spec"):
             self.results["spec"] = {"rules": [], "skipped": 0, "untraced": {}}
+        self.saved_hosts = set()  # State of these was saved when a change failed
+        self.saves = 0
         self.disconnects = 0  # How many times this has disconnected the link
         self.uuids = {(h["name"], n["id"]): n["uuid"] for h in data["hosts"] for n in h["nodes"]}
         self.errors = {}  # In the hardware when this started
@@ -321,10 +324,16 @@ class Run:
 
     def check_trace(self, name, nodes, check):
         """Stops tracing and checks what is there. Returns the reason if that was not possible."""
-        try:
-            result = self.collector.make_change(name, {"operation": "trace", "enabled": False}, self.who, self)
-        except Refused as err:
-            result = {"done": False, "message": str(err)}
+        end = time.monotonic() + LINK_WAIT
+        while True:
+            try:
+                result = self.collector.make_change(name, {"operation": "trace", "enabled": False}, self.who, self)
+            except Refused as err:
+                result = {"done": False, "message": str(err)}
+            # The host may not have connected again yet.
+            if result["done"] or time.monotonic() > end:
+                break
+            time.sleep(INTERVAL)
         if not result["done"]:
             return f"could not stop tracing {name}: {result['message']}"
         if not result["trace"]:
@@ -376,8 +385,19 @@ class Run:
     def crashed(self):
         return sorted({f["host"] for f in self.results["kernel"] if f["severity"] == "error"})
 
+    def save_states(self):
+        """Saves how the hosts are after a failure. It is likely the same if there are many."""
+        if self.saves < MAX_SAVES:
+            self.saves += 1
+            left = [h for h in self.hosts if h not in self.saved_hosts]
+            if left:
+                with concurrent.futures.ThreadPoolExecutor(len(left)) as pool:
+                    list(pool.map(self.collector.save_failed, left))
+        self.saved_hosts.clear()
+
     def fail(self, where, reason):
         """Returns only if it is fine to continue."""
+        self.save_states()
         with self.lock:
             self.results["failures"].append({"time": time.time(), "where": where, "reason": reason})
         if not self.settings["keep_going"]:
@@ -472,6 +492,8 @@ class Run:
             stopped = True
         except Failure as err:
             reasons = [str(err)]
+            if not self.results["failures"]:
+                self.save_states()
         except Exception as err:  # Must not be left running
             traceback.print_exc()
             reasons = [f"the collector failed: {err}"]

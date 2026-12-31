@@ -61,7 +61,10 @@ def find(database, text):
         state = database.find_state(number)
         if state is None:
             continue
-        parsed = tbtools.State.parse(state[2].decode())
+        try:
+            parsed = tbtools.State.parse(state[2].decode())
+        except (OSError, ValueError):
+            continue  # It can be from another version of tbtools
         devices = {router_key(name, d.kernel_name, d.route, d.unique_id): d
                    for d in parsed.find_devices() if d.is_router}
         devices = {k: d for k, d in devices.items() if tries.get(k, 0) < MAX_TRIES}

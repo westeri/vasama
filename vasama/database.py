@@ -92,6 +92,8 @@ PLACE = ("host", "device", "uuid", "adapter", "space", "retimer")
 # Around 200 MB
 MAX_LOG = 1000000
 MAX_ID = (1 << 63) - 1
+# A USB device can have the same name as a router. See history.bus_changes().
+NOT_BUS = "details NOT IN ('USB', 'PCIe') AND details NOT LIKE 'USB, %' AND details NOT LIKE 'PCIe, %'"
 RUN = ("id", "time", "end", "test", "who", "title", "link", "hosts", "settings", "outcome", "reason",
        "summary", "results")
 RUN_JSON = ("link", "hosts", "settings", "results")
@@ -253,6 +255,7 @@ class Database:
             row = self.connection.execute(
                 "SELECT time, action, what FROM events WHERE host = ? AND time <= ? "
                 "AND action NOT IN ('note', 'error', 'warning', 'requested', 'done', 'failed') "
+                "AND what != 'Expected topology' "
                 "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
         return row[0] if row and row[1:] == ("removed", "Agent") else None
 
@@ -307,7 +310,9 @@ class Database:
                 "INSERT INTO states (time, host, topology, reason, state) VALUES (?, ?, ?, ?, ?)",
                 (round(time, 1), host, topology, reason, data)).lastrowid
             db.execute("DELETE FROM states WHERE reason = 'change' AND id <= (SELECT id FROM states "
-                       "WHERE reason = 'change' ORDER BY id DESC LIMIT 1 OFFSET ?)", (MAX_STATES,))
+                       "WHERE reason = 'change' ORDER BY id DESC LIMIT 1 OFFSET ?) "
+                       # The others can change so often that there would be nothing from a quiet host.
+                       "AND id NOT IN (SELECT MAX(id) FROM states GROUP BY host)", (MAX_STATES,))
         return number
 
     def state_at(self, host, time):
@@ -667,6 +672,9 @@ class Database:
             rows = db.execute("SELECT id, time, title, hosts FROM runs WHERE outcome = 'running'").fetchall()
             db.execute("UPDATE runs SET outcome = 'interrupted', reason = ? WHERE outcome = 'running'",
                        (INTERRUPTED,))
+            # Nothing tells when the collector ended, so this is the last thing that it did.
+            db.execute("UPDATE runs SET end = MAX(time, COALESCE((SELECT MAX(events.time) FROM events), time)) "
+                       "WHERE outcome = 'interrupted' AND end IS NULL")
         return [{"id": number, "time": time, "title": title, "hosts": json.loads(hosts)}
                 for number, time, title, hosts in rows]
 
@@ -675,7 +683,7 @@ class Database:
         with self.lock:
             return self.connection.execute(
                 "SELECT COUNT(*) FROM events WHERE host = ? AND action = 'removed' AND time >= ? "
-                "AND substr(what, -length(?)) = ?",
+                f"AND substr(what, -length(?)) = ? AND {NOT_BUS}",
                 (host, round(after, 1), *[f"({device})"] * 2)).fetchone()[0]
 
     def added_at(self, host, device, after):
@@ -683,7 +691,7 @@ class Database:
         with self.lock:
             return self.connection.execute(
                 "SELECT MAX(time) FROM events WHERE host = ? AND action = 'added' AND time >= ? "
-                "AND substr(what, -length(?)) = ?",
+                f"AND substr(what, -length(?)) = ? AND {NOT_BUS}",
                 (host, round(after, 1), *[f"({device})"] * 2)).fetchone()[0]
 
     def warnings(self, host, time):
