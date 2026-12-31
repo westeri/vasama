@@ -4,6 +4,9 @@
 Older routers were made before the specification so only what the driver uses is checked for them.
 MST Upstream of the DPTX ranking is not checked because it can be a number of the connector too. Types
 that are not known are fine because there can be new ones.
+
+To add a new entry add it to ENTRIES with the name it has in tbtools. This is enough for the length and
+the reserved bits. To check the values add a method with the same name to the Checker.
 """
 
 # What the entry is called, its length and the reserved bits after the first two bytes. The length is
@@ -29,6 +32,9 @@ ENTRIES = {
 MANDATORY = ("AsciiVendorName", "AsciiModelName", "Tmu", "ProductDescriptor")
 ONLY_ONE = (*MANDATORY, "SerialNumber", "Usb3PortMapping", "SingleDataPath")
 GENERIC_RESERVED = 1 << 6
+TBT3_VERSIONS = (1, 2)
+# These are only in the TBT3-compatible DROM, and there each of these adapters has one.
+TBT3_ONLY = {"LaneAdapter": "Lane", "PcieUpAdapter": "PCIe Up", "PcieDownAdapter": "PCIe Down"}
 
 
 def is_bcd(value):
@@ -67,6 +73,8 @@ class Checker:
         is_usb4 = self.router.usb4_version is not None
         if is_usb4:
             self.header()
+        elif self.router.generation == 3 and self.drom.version not in TBT3_VERSIONS:
+            self.problem(f"version is {self.drom.version} but it is 1 or 2 in TBT3 products")
         for entry in self.entries:
             self.offset = entry.offset
             if entry.kind == "Unknown":
@@ -102,11 +110,20 @@ class Checker:
 
     def header(self):
         header = self.drom.header
-        if self.drom.version not in (1, 3):
-            self.problem(f"version is {self.drom.version} but it is 1 or 3 in USB4 routers")
+        if self.drom.version not in (*TBT3_VERSIONS, 3):
+            self.problem(f"version is {self.drom.version} but it is 3, or 1 or 2 if the product is TBT3-compatible")
         if header[15] & 0xf0 or not self.drom.is_tb3_compatible and any(header[:9]):
             self.problem("reserved bits of the header are not zero", severity="note")
-        if self.drom.is_tb3_compatible:
+        if not self.drom.is_tb3_compatible:
+            # There is no other way to know that the product supports this.
+            up = next((a for a in self.adapters.values() if a.is_lane0 and a.is_upstream), None)
+            try:
+                is_tbt3 = up and up.register("PORT_CS_18")["TBT3-Compatible Mode"]
+            except LookupError:
+                return
+            if is_tbt3:
+                self.problem(f"version is {self.drom.version} but it is 1 or 2 in TBT3-compatible products and the link is TBT3")
+        else:
             try:
                 high, low = (self.router.register(f"ROUTER_CS_{i}").value for i in (7, 8))
             except LookupError:
@@ -249,11 +266,27 @@ class Checker:
         for kind in MANDATORY:
             if (kind, None) not in seen:
                 self.problem(f"{ENTRIES[kind][0]} entry is missing")
+        self.tbt3_entries()
         # It is optional for peripheral devices and for host routers that are part of the platform.
         is_hub = not self.router.is_host_router and any(
             a.is_lane0 and not a.is_upstream and a.number not in self.unused for a in self.adapters.values())
         if is_hub and ("Usb3PortMapping", None) not in seen:
             self.problem("USB port mapping entry is missing but this is a hub")
+
+    def tbt3_entries(self):
+        if not self.drom.is_tb3_compatible:
+            for entry in self.entries:
+                if entry.kind in TBT3_ONLY:
+                    self.offset = entry.offset
+                    self.problem(f"{ENTRIES[entry.kind][0]} entry is only for TBT3-compatible products",
+                                 entry.fields()["adapter_num"], severity="note")
+            self.offset = 0
+            return
+        found = {e.fields()["adapter_num"] for e in self.entries if e.is_adapter}
+        for kind, adapter_kind in TBT3_ONLY.items():
+            missing = [n for n, a in sorted(self.adapters.items()) if a.kind == adapter_kind and n not in found]
+            if missing:
+                self.problem(f"{ENTRIES[kind][0]} entry is missing for {', '.join(map(str, missing))}")
 
 
 def problems(router):

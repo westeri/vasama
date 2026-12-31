@@ -30,6 +30,9 @@ ANSWER_TIME = 2.5
 TRAINING_TIME = 0.5
 STATE_TRAINING = 1
 
+# First kernel that has the DROM in debugfs.
+DROM_KERNEL = (6, 14)
+
 # Inter-Domain Discovery Protocol, the others have their own rules.
 DISCOVERY = (0x0ed738b6, 0xbb40ff42, 0xe290c297, 0x07ffb2c0)
 # The other host may not be ready yet so it is normal that some of the requests are not answered.
@@ -397,12 +400,30 @@ def check_sleep(data):
     return [f for f in (s.finding(end) for s in sleeps.ended + sleeps.sleeping) if f]
 
 
+def kernel_version(state):
+    found = re.match(r"(\d+)\.(\d+)", state.kernel or "")
+    return tuple(map(int, found.groups())) if found else (0, 0)
+
+
+def is_answering(router):
+    """If the registers could not be read either, there is something else wrong."""
+    try:
+        return bool(router.registers)
+    except OSError:
+        return False
+
+
 def check_drom(data):
     for (domain, route), router in data.routers.items():
         try:
             found = drom.problems(router)
         except OSError:
-            continue  # Not all routers have it
+            # It is optional for host routers. The older drivers do not show it.
+            if (router.usb4_version and not router.is_host_router and is_answering(router)
+                    and kernel_version(data.state) >= DROM_KERNEL):
+                yield finding("warning", "The driver could not read the DROM but it is mandatory for USB4 devices",
+                              domain, route)
+            continue
         for severity, message, adapter, offset in found:
             yield {**finding(severity, f"DROM is not right: {message}", domain, route, adapter), "drom": offset}
 

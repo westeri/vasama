@@ -24,6 +24,7 @@ PORTS = bytes.fromhex("080b 01818a 02828b")
 MANDATORY = (VENDOR, MODEL, TMU, PRODUCT, PORTS)
 LANES = tuple(bytes.fromhex(x) for x in (
     "0881800200000000", "0882900100000000", "0883800400000000", "0884900300000000"))
+PCIE = (bytes.fromhex("0b87200000000000000000"), bytes.fromhex("038840"))
 UUID = 0x8087123456789a00
 
 
@@ -51,25 +52,25 @@ def tb3_header():
 
 
 class Drom(unittest.TestCase):
-    def router(self, entries, route=1, version=1, usb4=True, ids=bytes(9), crc=0, reserved=0, kinds=KINDS):
-        """Returns hub if the route is not zero. Upstream adapter is always 1."""
+    def router(self, entries, route=1, version=3, usb4=True, ids=None, link=0, crc=0, reserved=0, kinds=KINDS):
+        """Returns hub if the route is not zero. Upstream adapter is always 1 and link is its PORT_CS_18."""
         body = b"".join(entries)
         if version < 3:
             body = bytes(6) + body  # Vendor, model and the revisions
         body = bytes([version]) + (len(body) + 3 | reserved << 12).to_bytes(2, "little") + body
-        contents = (ids or tb3_header()) + (crc32(body) ^ crc).to_bytes(4, "little") + body
+        contents = (ids or (tb3_header() if version < 3 else bytes(9))) + (crc32(body) ^ crc).to_bytes(4, "little") + body
         registers = [register(i, i, 0, v) for i, v in ((1, 1 << 8), (7, UUID >> 32), (8, UUID & 0xffffffff))]
         return state(device(
             f"0-{route:x}", "device", route, usb4_version={"major": 1, "minor": 0} if usb4 else None,
-            registers=registers, drom=contents.hex(),
-            adapters=[{"adapter": n, "registers": [register(2, 2, 0, kind)]} for n, kind in kinds.items()])).find_devices()[0]
+            generation=4 if usb4 else 3, registers=registers, drom=contents.hex(),
+            adapters=[{"adapter": n, "registers": [register(2, 2, 0, kind)] + (
+                [register(0xd2, 0x12, 6, link)] if kind == LANE and n % 2 else [])} for n, kind in kinds.items()])).find_devices()[0]
 
     def check(self, *entries, **values):
         """Checks a DROM that has the mandatory entries too."""
         return self.check_all(*MANDATORY, *entries, **values)
 
     def check_all(self, *entries, **values):
-        values = {"ids": None, **values}
         found = drom.problems(self.router(entries, **values))
         return [(message, adapter) for _, message, adapter, _ in found]
 
@@ -77,30 +78,34 @@ class Drom(unittest.TestCase):
         return [message for message, _ in self.check(*entries, **values)]
 
     def test_good(self):
-        everything = (
-            *LANES, bytes.fromhex("0585000041"), bytes.fromhex("0586000000"), bytes.fromhex("0b872000000000000000 00"),
-            bytes.fromhex("038840"), bytes.fromhex("02cd"), bytes.fromhex("060a09043100"), bytes.fromhex("060c09045600"),
-            bytes.fromhex("060c07045600"), bytes.fromhex("030e01"), bytes.fromhex("070f05220020 41"),
-            bytes.fromhex("060f06112260"), bytes.fromhex("031003"), bytes.fromhex("04300157"), bytes.fromhex("032500"))
-        self.assertEqual(self.check(*everything), [])
-        self.assertEqual(self.check(*everything[4:], version=3, ids=bytes(9)), [])
+        entries = (
+            bytes.fromhex("0585000041"), bytes.fromhex("0586000000"), bytes.fromhex("02cd"),
+            bytes.fromhex("060a09043100"), bytes.fromhex("060c09045600"), bytes.fromhex("060c07045600"),
+            bytes.fromhex("030e01"), bytes.fromhex("070f0522002041"), bytes.fromhex("060f06112260"),
+            bytes.fromhex("031003"), bytes.fromhex("04300157"), bytes.fromhex("032500"))
+        self.assertEqual(self.check(*entries), [])
+        self.assertEqual(self.check(*LANES, *PCIE, *entries, version=1), [])
         # Host router does not need the USB port mapping.
-        self.assertEqual(self.check_all(*MANDATORY[:-1], version=3, ids=bytes(9), route=0), [])
+        self.assertEqual(self.check_all(*MANDATORY[:-1], route=0), [])
 
     def test_header(self):
         self.assertEqual(self.check(crc=1), [("CRC32 of the contents does not match", None)])
-        self.assertEqual(self.check(ids=bytes([tb3_header()[0] ^ 1]) + tb3_header()[1:]),
+        self.assertEqual(self.check(*LANES, *PCIE, version=1, ids=bytes([tb3_header()[0] ^ 1]) + tb3_header()[1:]),
                          [("CRC8 of the UUID does not match", None)])
         other = (UUID + 0x100).to_bytes(8, "little")
-        self.assertEqual(self.messages(ids=bytes([crc8(other)]) + other),
+        self.assertEqual(self.messages(*LANES, *PCIE, version=1, ids=bytes([crc8(other)]) + other),
                          ["UUID is 0x8087123456789b00 but the router has 0x8087123456789a00"])
-        self.assertEqual(self.messages(version=2), ["version is 2 but it is 1 or 3 in USB4 routers"])
-        self.assertEqual(self.messages(version=4, ids=bytes(9)), ["version is 4 but it is 1 or 3 in USB4 routers"])
-        self.assertEqual(self.messages(version=3, ids=b"\x01" + bytes(8)), ["reserved bits of the header are not zero"])
+        for version in (1, 2):
+            self.assertEqual(self.messages(*LANES, *PCIE, version=version), [])
+        self.assertEqual(self.messages(version=4),
+                         ["version is 4 but it is 3, or 1 or 2 if the product is TBT3-compatible"])
+        self.assertEqual(self.messages(ids=b"\x01" + bytes(8)), ["reserved bits of the header are not zero"])
 
     def test_older(self):
         """Routers before USB4 have their own rules."""
-        self.assertEqual(self.check_all(bytes.fromhex("0588504000"), version=2, usb4=False, ids=None), [])
+        for version in (1, 2):
+            self.assertEqual(self.check_all(bytes.fromhex("0588504000"), version=version, usb4=False), [])
+        self.assertEqual(self.check_all(version=3, usb4=False), [("version is 3 but it is 1 or 2 in TBT3 products", None)])
         self.assertEqual(self.check_all(bytes.fromhex("0881800500000000"), version=2, usb4=False),
                          [("the other lane of adapter 1 is 5 but that is not a lane adapter", 1)])
 
@@ -109,7 +114,7 @@ class Drom(unittest.TestCase):
             ("it has adapter 13 but the router does not", 13), ("it has adapter 32 but the router does not", None)])
         self.assertEqual(self.check(bytes.fromhex("0585000048")),
                          [("the preferred lane of adapter 5 is 8 but that is not a lane adapter", 5)])
-        self.assertEqual(self.check(*LANES, LANES[0]), [("it has adapter 1 many times", 1)])
+        self.assertEqual(self.check(bytes.fromhex("02cd"), bytes.fromhex("02cd")), [("it has adapter 13 many times", 13)])
 
     def test_lanes(self):
         for entry, message in (
@@ -117,10 +122,10 @@ class Drom(unittest.TestCase):
             ("0881000200000000", "adapter 1 is not dual-lane capable"),
             ("0881800300000000", "the other lane of adapter 1 is 3 but that is not in the same USB4 port"),
         ):
-            self.assertEqual(self.check(bytes.fromhex(entry)), [(message, 1)])
+            self.assertEqual(self.check(bytes.fromhex(entry), *LANES[1:], *PCIE, version=1), [(message, 1)])
 
     def test_dptx_ranking(self):
-        start = "DPTX ranking entry at 0x41"
+        start = "DPTX ranking entry at 0x3b"
         for entry, message, adapter in (
             ("060f01210020", "it has DPTX ranking for adapter 1 but that is not a DisplayPort IN adapter", 1),
             ("060f0c210020", "it has DPTX ranking for adapter 12 but that is not a DisplayPort IN adapter", 12),
@@ -135,7 +140,7 @@ class Drom(unittest.TestCase):
         self.assertEqual(self.check(bytes.fromhex("060f05210020"), bytes.fromhex("060f05210020")),
                          [("it has DPTX ranking for adapter 5 many times", 5)])
         self.assertEqual(self.check(bytes.fromhex("02c5"), bytes.fromhex("060f05210020")),
-                         [("DPTX ranking entry at 0x43 is for adapter 5 but that is marked as unused", 5)])
+                         [("DPTX ranking entry at 0x3d is for adapter 5 but that is marked as unused", 5)])
 
     def test_embedded_link(self):
         for number, message, adapter in (
@@ -155,7 +160,7 @@ class Drom(unittest.TestCase):
         self.assertEqual(self.ports("050b018189"),
                          [("USB3 port 1 is connected to adapter 9 but that is not a USB3 downstream adapter", 9)])
         self.assertEqual(self.ports("050b018109"), [])  # Not connected to an adapter
-        start = "USB port mapping entry at 0x39"
+        start = "USB port mapping entry at 0x33"
         self.assertEqual(self.ports("080b01818a01828b"), [(f"{start} has USB3 port 1 many times", None)])
         self.assertEqual(self.ports("080b01818a02828a"), [(f"{start} has adapter 10 many times", 10)])
         self.assertEqual(self.ports("060b01818a00"), [(f"{start} has 6 bytes but it should have 5", None)])
@@ -168,13 +173,13 @@ class Drom(unittest.TestCase):
 
     def test_values(self):
         for i, entry, message in (
-            (0, "030100", "ASCII vendor name entry at 0x16 is empty"),
-            (2, "03080b", "TMU mode of the TMU minimum requested mode entry at 0x27 is reserved"),
-            (2, "030801", "TMU refresh rate of the TMU minimum requested mode entry at 0x27 is reserved"),
-            (2, "030819", "reserved bits of the TMU minimum requested mode entry at 0x27 are not zero"),
-            (2, "034809", "reserved bits of the TMU minimum requested mode entry at 0x27 are not zero"),
-            (2, "04080900", "TMU minimum requested mode entry at 0x27 has 4 bytes but it should have 3"),
-            (3, "0f09100434127856 4a000000000001", "bcdProductFWRevision of the product descriptor entry at 0x2a is 004a "
+            (0, "030100", "ASCII vendor name entry at 0x10 is empty"),
+            (2, "03080b", "TMU mode of the TMU minimum requested mode entry at 0x21 is reserved"),
+            (2, "030801", "TMU refresh rate of the TMU minimum requested mode entry at 0x21 is reserved"),
+            (2, "030819", "reserved bits of the TMU minimum requested mode entry at 0x21 are not zero"),
+            (2, "034809", "reserved bits of the TMU minimum requested mode entry at 0x21 are not zero"),
+            (2, "04080900", "TMU minimum requested mode entry at 0x21 has 4 bytes but it should have 3"),
+            (3, "0f09100434127856 4a000000000001", "bcdProductFWRevision of the product descriptor entry at 0x24 is 004a "
              "but that is not binary-coded decimal"),
         ):
             entries = list(MANDATORY)
@@ -182,7 +187,7 @@ class Drom(unittest.TestCase):
             with self.subTest(entry):
                 self.assertEqual(self.check_all(*entries), [(message, None)])
         self.assertEqual(self.messages(bytes.fromhex("030e02")),
-                         ["value of the preferred single data path entry at 0x41 is reserved"])
+                         ["value of the preferred single data path entry at 0x3b is reserved"])
 
     def test_missing(self):
         names = ("ASCII vendor name", "ASCII model name", "TMU minimum requested mode", "product descriptor")
@@ -193,12 +198,36 @@ class Drom(unittest.TestCase):
         # Peripheral device does not use its other USB4 port.
         self.assertEqual(self.check_all(*MANDATORY[:-1], bytes.fromhex("02c3"), bytes.fromhex("02c4")), [])
         # The rest cannot be read so it is not known what is missing.
-        self.assertEqual(self.check_all(VENDOR, bytes.fromhex("ff020000")), [("entry at 0x1f is not valid", None)])
+        self.assertEqual(self.check_all(VENDOR, bytes.fromhex("ff020000")), [("entry at 0x19 is not valid", None)])
+
+    def test_tbt3(self):
+        # One of the lanes and the PCIe downstream adapter are not used.
+        self.assertEqual(self.check(*LANES[:3], bytes.fromhex("02c4"), PCIE[0], bytes.fromhex("02c8"), version=1), [])
+        self.assertEqual(self.check(*LANES[:2], PCIE[1], version=1), [
+            ("lane adapter entry is missing for 3, 4", None), ("PCIe upstream adapter entry is missing for 7", None)])
+        self.assertEqual(self.check(PCIE[1]),
+                         [("PCIe downstream adapter entry is only for TBT3-compatible products", 8)])
+        # The link tells that the product supports it.
+        self.assertEqual(self.check(link=1 << 9),
+                         [("version is 3 but it is 1 or 2 in TBT3-compatible products and the link is TBT3", None)])
+        self.assertEqual(self.check(*LANES, *PCIE, version=1, link=1 << 9), [])
+
+    def test_no_drom(self):
+        for host, usb4, kernel, registers, count in (
+            (False, "1.0", "7.4.0-rc2+", [1], 1), (True, "1.0", "7.4.0", [1], 0), (False, None, "7.4.0", [1], 0),
+            (False, "1.0", "6.13.5", [1], 0), (False, "1.0", "6.14.0", [1], 1), (False, "1.0", "unknown", [1], 0),
+            (False, "1.0", "7.4.0", [], 0),  # Does not answer
+        ):
+            router = mock.Mock(is_host_router=host, usb4_version=usb4, registers=registers)
+            router.read_drom.side_effect = FileNotFoundError
+            found = list(checks.check_drom(mock.Mock(routers={(0, 1): router}, state=mock.Mock(kernel=kernel))))
+            self.assertEqual([(f["message"], f["drom"]) for f in found],
+                             [("The driver could not read the DROM but it is mandatory for USB4 devices", None)] * count)
 
     def test_offsets(self):
         """The page shows the entry, or the header if there is no entry."""
-        for entries, offset in ((MANDATORY[1:], 0), ((*MANDATORY, bytes.fromhex("02c3"), TMU), 0x43)):
-            self.assertEqual([p[3] for p in drom.problems(self.router(entries, ids=None))], [offset])
+        for entries, offset in ((MANDATORY[1:], 0), ((*MANDATORY, bytes.fromhex("02c3"), TMU), 0x3d)):
+            self.assertEqual([p[3] for p in drom.problems(self.router(entries))], [offset])
 
     def test_many(self):
         self.assertEqual(self.check(TMU), [("it has TMU minimum requested mode entry many times", None)])
@@ -206,12 +235,12 @@ class Drom(unittest.TestCase):
         self.assertEqual(self.check(name, name), [("it has UTF16 vendor name for language 0x0409 many times", None)])
 
     def test_findings(self):
-        router = self.router([*MANDATORY, bytes.fromhex("031004"), bytes.fromhex("030e04")], ids=None)
-        missing = mock.Mock()
+        router = self.router([*MANDATORY, bytes.fromhex("031004"), bytes.fromhex("030e04")])
+        missing = mock.Mock(is_host_router=True)
         missing.read_drom.side_effect = FileNotFoundError
         found = list(checks.check_drom(mock.Mock(routers={(0, 0): missing, (0, 1): router})))
         self.assertEqual([(f["severity"], f["domain"], f["route"], f["adapter"], f["drom"]) for f in found],
-                         [("warning", 0, 1, 4, 0x41), ("note", 0, 1, None, 0x44)])
+                         [("warning", 0, 1, 4, 0x3b), ("note", 0, 1, None, 0x3e)])
         self.assertEqual(found[0]["message"], "DROM is not right: it has embedded link for adapter 4 but that is not a lane 0 adapter")
 
 

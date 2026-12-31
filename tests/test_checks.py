@@ -40,8 +40,9 @@ def register(offset, relative_offset, cap_id, value):
 
 
 def check(devices, **values):
+    # This kernel does not show the DROM, the routers here do not have it.
     state = tbtools.State.parse(json.dumps({
-        "format": 1, "tbtools": "0.8.0", "kernel": "7.4.0", "time": 1, "boot_time": 1000,
+        "format": 1, "tbtools": "0.8.0", "kernel": "6.13.0", "time": 1, "boot_time": 1000,
         "errors": [], "devices": devices, **values,
     }))
     return checks.from_state("host", state)
