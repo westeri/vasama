@@ -189,6 +189,21 @@ again, for images see below.
 Anyone who has the password can see everything on the page. Changes need another
 password, and have to be allowed in the agent.
 
+If there are more people, each of them can have their own password. Then the history tells
+who did what, and one of them can be removed without telling a new password to the others:
+
+```
+$ python3 -m vasama collector add-user alice --allow-changes
+$ python3 -m vasama collector add-user bob
+$ python3 -m vasama collector users
+$ python3 -m vasama collector remove-user alice
+```
+
+Bob cannot change anything on the hosts. The password is shown once, and Alice gives the same one for the
+changes too. Use `add-user` again to get a new one. The shared passwords are replaced when
+the first user is added, and after that they are for the command line on this system. There
+is no need to restart the collector.
+
 ## Topology
 
 Topology is read again when something is connected, disconnected or changed. The

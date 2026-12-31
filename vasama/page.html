@@ -4754,6 +4754,7 @@ function drawSwitches() {
                                           title: !s.known ? "Not known if this is connected. Click to connect" : on ? "Connected. Click to disconnect" : "Not connected. Click to connect" });
       add(toggle, "i");
       toggle.append(name);
+      toggle.disabled = !!lab.view_only;
       toggle.addEventListener("click", () => useSwitch(s, on ? null : port, name, toggles, text));
       return toggle;
     });

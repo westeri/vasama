@@ -31,11 +31,14 @@ import urllib.parse
 
 from . import (certificates, changes, checks, compare, counters, database, disks, expected, export, history, image,
                kernellog, kernels, lab, links, names, notify, page, power, reboot, registers, report, search,
-               states, streams, suspend, switches, tests, traces, trends)
+               states, streams, suspend, switches, tests, traces, trends, users)
 from .links import Refused
 
 MAX_STATE = 4 << 20
 MAX_RESULT = 16 << 20
+# What the page can do with the hosts and what needs the password for changes.
+CHANGES = ("changeable", "testable", "suspendable", "hibernatable", "rebootable", "stoppable", "disk_readable",
+           "traceable", "countable", "clearable", "writable")
 MAX_PENDING = 100
 MAX_SAME_ADDRESS = 10  # Of the pending ones, so that one system cannot prevent the others
 PENDING_TIMEOUT = 600
@@ -82,6 +85,7 @@ class Store:
         self.server_certificate = self.directory / "server.pem"  # Has the private key too
         self.password = self.directory / "password"
         self.change_password = self.directory / "change-password"
+        self.users = self.directory / "users.json"
         self.database = self.directory / "vasama.db"
         self.events = self.directory / "history.jsonl"  # Moved to the database
         self.changes = self.directory / "changes.jsonl"
@@ -120,6 +124,10 @@ class Store:
         self.write(self.server_certificate, server)
         self.write(self.certificate, authority)
         self.write(self.password, secrets.token_urlsafe(16) + "\n")
+
+    def replace_passwords(self):
+        for path in (self.password, self.change_password):
+            self.write(path, secrets.token_urlsafe(16) + "\n")
 
     def create_change_password(self):
         if not self.change_password.exists():
@@ -1258,7 +1266,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(status, headers=[("Connection", "close"), *headers])
 
     def is_viewer(self):
-        """The user name can be anything, it is only for the log."""
+        """If the shared password is used the name can be anything, it is only for the log."""
+        self.may_change = True
         scheme, _, value = self.headers.get("Authorization", "").partition(" ")
         if scheme.lower() != "basic":
             return False
@@ -1267,7 +1276,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except binascii.Error:
             return False
         self.user = re.sub(r"[^\w.@-]", "_", user.decode(errors="replace"))[:32]
-        return hmac.compare_digest(password, self.server.password)
+        if hmac.compare_digest(password, self.server.password):
+            return True
+        # These can be changed when the collector is running.
+        known = self.server.store.read(self.server.store.users)
+        self.may_change = users.can_change(known, self.user)
+        return users.is_right(known, self.user, password)
+
+    def is_changer(self):
+        """The password is asked again for the changes, a user has only one."""
+        if not self.may_change:
+            return False
+        password = urllib.parse.unquote_to_bytes(self.headers.get("X-Change-Password", ""))
+        return (hmac.compare_digest(password, self.server.change_password)
+                or users.is_right(self.server.store.read(self.server.store.users), self.user, password))
 
     def who(self):
         return f"{self.user or 'unknown'} ({self.client_address[0]})"
@@ -1285,8 +1307,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(http.HTTPStatus.UNAUTHORIZED)
             return
         # Other sites cannot send this header, so they cannot make the browser do changes.
-        password = urllib.parse.unquote_to_bytes(self.headers.get("X-Change-Password", ""))
-        if not hmac.compare_digest(password, self.server.change_password):
+        if not self.is_changer():
             print(f"Wrong password for changes from {self.client_address[0]}", file=sys.stderr)
             time.sleep(1)
             self.refuse(http.HTTPStatus.FORBIDDEN)
@@ -1593,6 +1614,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.reply(http.HTTPStatus.BAD_REQUEST, b"invalid time")
             return
+        if not self.may_change:
+            # There is no use to show buttons that do not work. The requests are checked too.
+            for host in data["hosts"]:
+                host.update({k: False for k in CHANGES if k in host})
+            data = {**data, "available": {}, "view_only": True}
         self.reply(http.HTTPStatus.OK, convert(data), content_type)
 
     def do_GET(self):
@@ -1779,10 +1805,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     def __init__(self, address, store, notifier=None):
+        self.store = store
         self.certificate = store.certificate.read_bytes()
-        self.password = store.password.read_bytes().strip()
         store.create_change_password()
-        self.change_password = store.change_password.read_bytes().strip()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         context.load_cert_chain(store.server_certificate)
@@ -1796,6 +1821,15 @@ class Server(http.server.ThreadingHTTPServer):
         self.socket = context.wrap_socket(
             self.socket, server_side=True, do_handshake_on_connect=False
         )
+
+    # These are replaced when the first user is added.
+    @property
+    def password(self):
+        return self.store.password.read_bytes().strip()
+
+    @property
+    def change_password(self):
+        return self.store.change_password.read_bytes().strip()
 
     def handle_error(self, request, client_address):
         err = sys.exc_info()[1]
@@ -1906,6 +1940,40 @@ def remove(args):
     approved = store.read(store.agents)
     del approved[find(approved, args.id)]
     store.write(store.agents, approved)
+
+
+def add_user(args):
+    store = Store(args.directory)
+    if not store.certificate.exists():
+        sys.exit("Error: use 'vasama collector init' first")
+    known = store.read(store.users)
+    is_first = not known
+    try:
+        password = users.create(known, args.name, args.allow_changes)
+    except ValueError as err:
+        sys.exit(f"Error: {err}")
+    store.write(store.users, known)
+    if is_first:
+        # Somebody may know the shared ones.
+        store.replace_passwords()
+        print("The shared passwords were replaced, the new ones are only for this system", file=sys.stderr)
+    print(f"Password of {args.name}, it is not shown again:", file=sys.stderr)
+    print(password)
+
+
+def remove_user(args):
+    store = Store(args.directory)
+    known = store.read(store.users)
+    if args.name not in known:
+        sys.exit(f"Error: there is no user called {args.name}")
+    del known[args.name]
+    store.write(store.users, known)
+
+
+def list_users(args):
+    store = Store(args.directory)
+    for name, user in sorted(store.read(store.users).items()):
+        print(f"{name}  {'changes' if user['changes'] else 'view only'}")
 
 
 def install(args):

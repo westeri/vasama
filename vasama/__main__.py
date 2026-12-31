@@ -108,6 +108,19 @@ def add_collector(commands):
     command.add_argument("id")
     command.set_defaults(run=collector("remove"))
 
+    command = commands.add_parser("users", help="list the users")
+    command.set_defaults(run=collector("list_users"))
+
+    command = commands.add_parser("add-user", help="add a user, or change the password of one")
+    command.add_argument("name")
+    command.add_argument("--allow-changes", action="store_true",
+                         help="allow running tests and changing things on the hosts, not only looking")
+    command.set_defaults(run=collector("add_user"))
+
+    command = commands.add_parser("remove-user", help="remove a user")
+    command.add_argument("name")
+    command.set_defaults(run=collector("remove_user"))
+
     command = commands.add_parser("trust", help="add the certificate to your browsers")
     command.set_defaults(run=collector("trust"))
 

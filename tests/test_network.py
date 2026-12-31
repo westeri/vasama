@@ -250,6 +250,58 @@ class Network(unittest.TestCase):
         self.server.collector.is_approved("other", "y", "192.0.2.2")
         self.assertIn("other", self.server.collector.pending)
 
+    def test_users(self):
+        def command(function, **values):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                function(types.SimpleNamespace(directory=self.store.directory, **values))
+            return output.getvalue().strip().encode()
+
+        def request(user, password, body=None, change=b""):
+            context = ssl.create_default_context(cafile=self.store.certificate)
+            connection = http.client.HTTPSConnection("127.0.0.1", self.port, context=context)
+            with contextlib.closing(connection), unittest.mock.patch.object(collector.time, "sleep"):
+                auth = base64.b64encode(user.encode() + b":" + password).decode()
+                connection.request("GET" if body is None else "POST", "/api/lab" if body is None else "/api/change",
+                                   body, {"Authorization": f"Basic {auth}", "X-Change-Password": change.decode()})
+                response = connection.getresponse()
+                return response.status, response.read()
+
+        self.start_agent(lambda request, *_: {"id": request["id"], "done": True, "message": "", "margins": []})
+        shared, body = self.server.password, json.dumps({"host": "lab2", "command": RESET})
+        alice = command(collector.add_user, name="alice", allow_changes=True)
+        bob = command(collector.add_user, name="bob", allow_changes=False)
+        self.assertEqual(command(collector.list_users), b"alice  changes\nbob  view only")
+        self.assertNotIn(alice, self.store.users.read_bytes())
+        self.assertEqual(self.store.users.stat().st_mode & 0o077, 0)
+        # The old one does not work any more, but the one on this system does.
+        self.assertEqual(request("alice", shared)[0], 401)
+        self.assertEqual(request("x", self.server.password)[0], 200)
+        for user, password in (("alice", bob), ("bob", alice), ("eve", alice), ("alice", b""), ("eve", b"")):
+            self.assertEqual(request(user, password)[0], 401)
+
+        status, data = request("alice", alice)
+        self.assertEqual((status, json.loads(data)["hosts"][0]["changeable"]), (200, True))
+        self.assertNotIn("view_only", json.loads(data))
+        self.assertEqual(request("alice", alice, body, bob)[0], 403)
+        self.assertEqual(request("alice", alice, body, alice)[0], 200)
+        self.assertIn("by alice (127.0.0.1)", [e["details"] for e in self.server.collector.database.events(5)])
+
+        status, data = request("bob", bob)
+        data = json.loads(data)
+        self.assertEqual((status, data["view_only"], data["available"]), (200, True, {}))
+        self.assertFalse(any(data["hosts"][0][k] for k in collector.CHANGES))
+        for password in (bob, alice, self.server.change_password):
+            self.assertEqual(request("bob", bob, body, password)[0], 403)
+
+        again = command(collector.add_user, name="alice", allow_changes=True)
+        self.assertEqual((request("alice", alice)[0], request("alice", again)[0]), (401, 200))
+        command(collector.remove_user, name="alice")
+        self.assertEqual(request("alice", again)[0], 401)
+        for name in ("", "a:b", "a b", "x" * 33):
+            with self.assertRaises(SystemExit):
+                command(collector.add_user, name=name, allow_changes=False)
+
     def test_first_run(self):
         directory = self.directory / "new"
         args = types.SimpleNamespace(directory=directory, address="127.0.0.1", port=0, notify=None)
