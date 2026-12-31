@@ -2873,7 +2873,7 @@ for (const [key, p] of index) {
   const open = openable(`router ${key}`, () => { select(key, n.kind === "router" ? "router" : "host", title(n), [["Host", p.host.name], ["Name", n.id], ["Vendor", n.vendor],
       ["ID", `${hex(n.vendor_id, 4)}:${hex(n.device_id, 4)}`], ["UUID", n.uuid], ["Type", usb4(n)],
       ["Route", hex(n.route)], ["NVM", n.nvm_version],
-      ["Managed by", n.route !== 0 || typeof n.firmware_cm !== "boolean" ? null : n.firmware_cm ? "firmware" : "driver"],
+      ["Managed by", n.route !== 0 || typeof n.firmware_cm !== "boolean" ? null : n.firmware_cm ? "firmware connection manager" : "Thunderbolt driver"],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
       ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null], ["TMU", n.tmu],
       ["Preferred tunnel", dromOf(p.host, n)?.single_path],
