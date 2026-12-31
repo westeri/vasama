@@ -31,19 +31,21 @@ import urllib.parse
 
 from . import (certificates, changes, checks, compare, counters, database, disks, expected, export, history, image,
                kernellog, kernels, lab, links, names, notify, page, power, reboot, registers, report, search,
-               states, streams, suspend, switches, tests, traces, trends, users)
+               states, streams, strips, suspend, switches, tests, traces, trends, users)
 from .links import Refused
 
 MAX_STATE = 4 << 20
 MAX_RESULT = 16 << 20
 # What the page can do with the hosts and what needs the password for changes.
 CHANGES = ("changeable", "testable", "suspendable", "hibernatable", "rebootable", "stoppable", "disk_readable",
-           "traceable", "countable", "clearable", "writable")
+           "traceable", "countable", "clearable", "writable", "outlet")
 MAX_PENDING = 100
 MAX_SAME_ADDRESS = 10  # Of the pending ones, so that one system cannot prevent the others
 PENDING_TIMEOUT = 600
 OFFLINE = 75  # Agents send something at least every 30 s
 SWITCH_TIME = 30  # How long it can take until the devices behind a switch are there
+CUT_TIME = 10  # Power supplies can keep the host running for a while
+OUTLET_TIME = 10  # How often it is checked which outlets are on
 LONG_POLL = 25
 SHOWN_EVENTS = 200
 MAX_EVENTS = 2000
@@ -93,6 +95,7 @@ class Store:
         self.agents = self.directory / "agents.json"
         self.pending = self.directory / "pending.json"
         self.switches = self.directory / "switches.json"  # Written by the user
+        self.strips = self.directory / "strips.json"  # This too
         self.positions = self.directory / "switch-positions.json"
         self.places = self.directory / "switch-places.json"
         self.identities = self.directory / "switch-identities.json"
@@ -191,6 +194,15 @@ class Collector:
             self.database.add_events(time.time(), run["hosts"][0],
                                      [("failed", run["title"], database.INTERRUPTED)])
             self.notifier.send("failed", f"{run['title']} failed", database.INTERRUPTED)
+        self.strips = {}
+        try:
+            self.strips = strips.load(store.strips)
+        except (OSError, ValueError) as err:
+            print(f"Could not use {store.strips}: {err}", file=sys.stderr)
+        self.outlets = {}  # Which of the outlets are on in each power strip, or why that is not known
+        self.turning = set()  # Outlets that are used now
+        if self.strips:
+            threading.Thread(target=self.follow_outlets, daemon=True).start()
         self.checking = threading.Lock()
         self.checked = {}  # What was found from each state and trace
         self.problems = {}  # What is shown now
@@ -755,6 +767,72 @@ class Collector:
                 self.changed.notify_all()
         return {"name": name, "port": port}
 
+    def follow_outlets(self):
+        while True:
+            self.read_outlets()
+            time.sleep(OUTLET_TIME)
+
+    def read_outlets(self):
+        """Somebody can use the buttons of the power strip too."""
+        for name, strip in self.strips.items():
+            try:
+                found = strip.read()
+            except strips.Error as err:
+                found = str(err)
+            with self.changed:
+                if found != self.outlets.get(name):
+                    self.outlets[name] = found
+                    self.version += 1
+                    self.changed.notify_all()
+
+    def current_strips(self):
+        """Needs the lock."""
+        found = []
+        for name, strip in self.strips.items():
+            state = self.outlets.get(name, "not known yet")
+            error = state if isinstance(state, str) else ""
+            found.append({"name": name, "error": error, "outlets": [
+                {"outlet": outlet, "name": what, "on": None if error else state[outlet]}
+                for outlet, what in sorted(strip.outlets.items())]})
+        return found
+
+    def set_outlet(self, name, outlet, action, who, run=None):
+        """Turns an outlet on or off. The action can be cycle too, that is off and then on."""
+        with self.changed:
+            strip = self.strips.get(name)
+            if not strip or outlet not in strip.outlets:
+                raise Refused(f"there is no outlet {outlet} in {name}" if strip
+                              else f"there is no power strip called {name}")
+            if action not in ("on", "off", "cycle"):
+                raise ValueError("no such action")
+            target = strip.outlets[outlet]
+            known = target in {a["name"] for a in self.agents.values()}
+            # It can be something that any of them needs.
+            self.check_running([target] if known else list(self.running), run)
+            if (name, outlet) in self.turning:
+                raise Refused(f"outlet {outlet} of {name} is in use")
+            self.turning.add((name, outlet))
+        what = f"{ {'on': 'Turn on', 'off': 'Turn off', 'cycle': 'Power cycle'}[action] } {target}"
+        result, details = "failed", "the collector failed"
+        try:
+            if action != "on":
+                strip.set(outlet, False)
+            if action == "cycle":
+                time.sleep(CUT_TIME)
+            if action != "off":
+                strip.set(outlet, True)
+            result, details = "done", f"by {who}"
+        except strips.Error as err:
+            details = str(err)
+            raise Refused(details) from None
+        finally:
+            with self.changed:
+                self.turning.remove((name, outlet))
+                if not run:
+                    self.database.add_events(time.time(), target if known else "", [(result, what, details)])
+            self.read_outlets()
+        return {"name": name, "outlet": outlet}
+
     def check_running(self, names, run=None):
         """Raises Refused if another test uses any of the hosts. Needs the lock."""
         for name in names:
@@ -1138,6 +1216,8 @@ class Collector:
     def current_hosts(self):
         """Needs the lock."""
         self.refresh()
+        outlets = {o["name"]: {"strip": s["name"], "outlet": o["outlet"], "on": o["on"]}
+                   for s in self.current_strips() for o in s["outlets"]}
         hosts = [
             {
                 # This is shared by the threads and combine() adds to these.
@@ -1158,6 +1238,7 @@ class Collector:
                 "countable": i in self.changeable and "count" in self.allowed[i],
                 "clearable": i in self.changeable and "clear" in self.allowed[i],
                 "writable": i in self.writable,
+                "outlet": outlets.get(self.agents[i]["name"]),
                 "last_seen": int(self.seen.get(i, 0)),
                 "power": self.power.get(i, []) if online else [],
                 "agent": self.version_of.get(i),
@@ -1187,6 +1268,7 @@ class Collector:
             events = self.database.events(SHOWN_EVENTS)
             combined = lab.combine(hosts)
             combined["switches"] = self.current_switches(combined)
+            combined["strips"] = self.current_strips()
         return {**combined, "checks": self.add_expected(self.current_problems([h["name"] for h in hosts]), hosts),
                 "sequence": sequence, "history": events, "awaited": awaited, "names": names.find(hosts),
                 "pending": pending,
@@ -1687,6 +1769,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/switch":
             self.change({"name": str, "port": (str, type(None))}, lambda request, who:
                         self.server.collector.set_switch(request["name"], request["port"], who))
+            return
+        if self.path == "/api/outlet":
+            self.change({"name": str, "outlet": str, "action": str}, lambda request, who:
+                        self.server.collector.set_outlet(request["name"], request["outlet"], request["action"], who))
             return
         if self.path == "/api/stop":
             self.change({"id": int}, lambda request, who:

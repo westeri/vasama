@@ -212,6 +212,33 @@ def switch(args):
             for s in found)]))
 
 
+def outlet(args):
+    """Turns an outlet of a power strip on or off, or shows all of them."""
+    try:
+        collector = Collector(args.directory, args.url)
+        found = collector.get("/api/lab").get("strips", [])
+        if args.name is not None:
+            place = next(((s["name"], o["outlet"]) for s in found for o in s["outlets"] if o["name"] == args.name), None)
+            if not place:
+                raise Error(f"{args.name} is not in any outlet")
+            collector.connect("POST", "/api/outlet", {"name": place[0], "outlet": place[1], "action": args.action})
+            found = collector.get("/api/lab").get("strips", [])
+    except Error as err:
+        print(f"Error: {err}", file=sys.stderr)
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(found, indent=2))
+    elif not found:
+        print("There are no power strips")
+    else:
+        print(table([("NAME", "POWER", "STRIP", "OUTLET"), *(
+            (o["name"], {True: "on", False: "off", None: "unknown"}[o["on"]], s["name"], o["outlet"])
+            for s in found for o in s["outlets"])]))
+        for s in found:
+            if s["error"]:
+                print(f"{s['name']}: {s['error']}", file=sys.stderr)
+
+
 def run(args):
     shown = None
 

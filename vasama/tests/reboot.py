@@ -17,6 +17,8 @@ class RebootTest(HostRun):
             "anybody there. PCIe tunnels may need to be authorized again after this.")
     danger = True
     same_boot = False
+    what = "Reboot"
+    back = "rebootable"  # What the host can do again when the agent has started
     settings = (
         Number("count", "Times", 5, ("-n", "--count"), "how many times, 5 by default", 1, 10000,
                [(1, "Once"), *((n, f"{n} times") for n in (5, 10, 20, 50, 100))]),
@@ -41,11 +43,11 @@ class RebootTest(HostRun):
         for number in self.repeat(count):
             if number > 1:
                 self.wait(self.settings["pause"])
-            text = f"Reboot {number} of {count}, "
+            text = f"{self.what} {number} of {count}, "
             self.show(f"{text}waiting for {' and '.join(self.names)}…", (number - 1) / count)
-            with self.attempt(f"reboot {number} of {count}"):
+            with self.attempt(f"{self.what.lower()} {number} of {count}"):
                 begin = time.time()
-                self.reboot(begin)
+                self.restart()
                 self.show(f"{text}checking the devices…", (number - .5) / count)
                 self.read_again(time.time())
                 self.wait_back(self.expected)
@@ -53,21 +55,26 @@ class RebootTest(HostRun):
                 with self.lock:
                     self.results["done"] += 1
 
-    def reboot(self, begin):
+    def restart(self):
         """Returns when all the hosts have started again."""
+        begin = time.time()
         results = self.change_all({name: {"operation": "reboot"} for name in self.names})
         problems = [f"{name}: {r['message']}" for name, r in results.items() if not r["done"]]
-        waiting = {name for name, r in results.items() if r["done"]}
+        self.wait_started([name for name, r in results.items() if r["done"]], begin, problems)
+
+    def wait_started(self, names, begin, problems=()):
+        """Waits until these have started after the given time."""
+        waiting, problems = set(names), list(problems)
         end = time.monotonic() + self.settings["limit"]
         while waiting:
             hosts = {h["name"]: h for h in self.collector.topology()["hosts"]}
             now = time.time()
             for name in sorted(waiting):
                 # It can look like it is online for a while after it went down.
-                if (hosts[name]["online"] and hosts[name]["rebootable"]
+                if (hosts[name]["online"] and hosts[name][self.back]
                         and self.collector.database.boot_time(name, now) > begin):
                     waiting.remove(name)
-                    self.add_value(f"Reboot of {name}", round(now - begin, 1), "s")
+                    self.add_value(f"{self.what} of {name}", round(now - begin, 1), "s")
             if waiting and time.monotonic() > end:
                 problems.append(f"{' and '.join(sorted(waiting))} did not start again in "
                                 f"{self.settings['limit']} seconds")
@@ -78,6 +85,6 @@ class RebootTest(HostRun):
             raise Failure("; ".join(problems))
 
     def summarize(self):
-        text = f"{self.results['done']} of {self.settings['count']} reboots"
-        values = [v["value"] for v in self.results["values"] if v["label"].startswith("Reboot of ")]
+        text = f"{self.results['done']} of {self.settings['count']} {self.what.lower()}s"
+        values = [v["value"] for v in self.results["values"] if v["label"].startswith(f"{self.what} of ")]
         return f"{text}, started in {min(values):.0f} – {max(values):.0f} s" if values else text

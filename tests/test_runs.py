@@ -13,8 +13,8 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import client, collector, lab, links, runs, streams, switches, tests, traces
-from vasama.tests import link as link_test, plug as plug_test, reset as reset_test
+from vasama import client, collector, lab, links, runs, streams, strips, switches, tests, traces
+from vasama.tests import link as link_test, plug as plug_test, powercut, reset as reset_test
 from vasama.tests import reboot as reboot_test, suspend as suspend_test, swap as swap_test
 
 from . import test_packets
@@ -852,6 +852,104 @@ class Runs(unittest.TestCase):
             self.start("disk", hosts=["lab1"])
         with self.assertRaisesRegex(links.Refused, "too old"):
             self.collector.change("lab1", {"operation": "read-disks", "seconds": 1}, "me")
+
+    # Power strips
+
+    def add_strip(self, starts=True):
+        """Both hosts start when they get power."""
+        test = self
+
+        class Strip(strips.Strip):
+            numbers = ("1", "2", "3")
+
+            def is_on(self, outlet):
+                if test.strip_error:
+                    raise strips.Error(test.strip_error)
+                return test.on[outlet]
+
+            def turn(self, outlet, on):
+                test.turned.append((outlet, on))
+                if on and not test.on[outlet] and starts and outlet in "12":
+                    threading.Timer(0.05, test.boot, ("ab"[int(outlet) - 1],)).start()
+                test.on[outlet] = on
+
+        self.on, self.turned, self.strip_error = {"1": True, "2": True, "3": False}, [], ""
+        self.collector.strips = {"s": Strip({"name": "s", "outlets": {"1": "lab1", "2": "lab2", "3": "hub"}})}
+        self.collector.read_outlets()
+        for target, values in ((collector, {"CUT_TIME": 0}), (runs, {"INTERVAL": 0.01, "BACK_TIME": 0.3}),
+                               (reboot_test, {"INTERVAL": 0.01})):
+            patch = unittest.mock.patch.multiple(target, **values)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def cut(self, **values):
+        with unittest.mock.patch.object(powercut.PowerCutTest.settings[-1], "low", 0):
+            return self.run_test("power-cut", **{"hosts": ["lab1"], "pause": 0, "count": 2, "off": 0, **values})
+
+    def test_outlets(self):
+        self.connect()
+        self.assertEqual([h["outlet"] for h in self.collector.lab()["hosts"]], [None, None])
+        self.add_strip()
+        states = lambda: [o["on"] for o in self.collector.lab()["strips"][0]["outlets"]]
+        self.assertEqual(states(), [True, True, False])
+        self.assertEqual(self.collector.lab()["hosts"][1]["outlet"], {"strip": "s", "outlet": "2", "on": True})
+        self.assertIn("power-cut", self.collector.lab()["available"]["lab1"])
+        self.collector.set_outlet("s", "3", "on", "me")
+        self.collector.set_outlet("s", "1", "cycle", "me")
+        self.assertEqual(self.turned, [("3", True), ("1", False), ("1", True)])
+        self.collector.set_outlet("s", "2", "off", "me")
+        self.assertEqual(states(), [True, False, True])
+        self.strip_error = "broken"
+        with self.assertRaisesRegex(links.Refused, "broken"):
+            self.collector.set_outlet("s", "2", "on", "me")
+        found = self.collector.lab()
+        self.assertEqual((found["strips"][0]["error"], states()), ("broken", [None] * 3))
+        self.assertEqual([(e["host"], e["action"], e["what"], e["details"]) for e in found["history"]
+                          if e["what"].startswith(("Turn", "Power"))], [
+            ("lab2", "failed", "Turn on lab2", "broken"), ("lab2", "done", "Turn off lab2", "by me"),
+            ("lab1", "done", "Power cycle lab1", "by me"), ("", "done", "Turn on hub", "by me")])
+        for name, outlet in (("x", "1"), ("s", "4")):
+            with self.assertRaisesRegex(links.Refused, "there is no"):
+                self.collector.set_outlet(name, outlet, "on", "me")
+        with self.assertRaisesRegex(ValueError, "no such action"):
+            self.collector.set_outlet("s", "1", "x", "me")
+
+    def test_power_cut(self):
+        self.connect()
+        self.log("a", "hello")
+        self.add_strip()
+        run = self.cut()
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(run["summary"], "2 of 2 power cuts, started in 0 – 0 s")
+        self.assertEqual(self.turned, [("1", False), ("1", True)] * 2)
+        self.assertNotIn("reboot", self.operations())
+        self.turned.clear()
+        self.assertEqual(self.cut(hosts=["lab1", "lab2"], count=1)["outcome"], "passed")
+        self.assertEqual(self.turned, [("1", False), ("2", False), ("1", True), ("2", True)])
+
+    def test_power_cut_stopped(self):
+        self.connect()
+        self.add_strip()
+        number = self.start("power-cut", hosts=["lab1"], off=60)
+        while self.on["1"]:
+            time.sleep(0.01)
+        for outlet in ("1", "3"):  # The hub can be in the test
+            with self.assertRaisesRegex(links.Refused, "running a test"):
+                self.collector.set_outlet("s", outlet, "off", "me")
+        self.collector.stop_run(number)
+        self.assertEqual(self.wait(number)["outcome"], "stopped")
+        self.assertTrue(self.on["1"])
+
+    def test_power_cut_problems(self):
+        self.connect()
+        with self.assertRaisesRegex(links.Refused, "not in any outlet"):
+            self.start("power-cut", hosts=["lab1"])
+        self.log("a", "hello")
+        self.add_strip(starts=False)
+        with unittest.mock.patch.object(powercut.PowerCutTest.settings[1], "low", 0):
+            self.assertEqual(self.cut(limit=0)["reason"], "lab1 did not start again in 0 seconds (power cut 1 of 2)")
+        self.strip_error = "broken"
+        self.assertEqual(self.cut()["reason"], "lab1: broken (power cut 1 of 2)")
 
     def add_switch(self, port="1"):
         """The hosts are connected through the switch."""

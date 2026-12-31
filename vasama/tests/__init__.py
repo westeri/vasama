@@ -8,13 +8,15 @@ from .disk import DiskTest
 from .hibernate import HibernateTest
 from .link import LinkTest
 from .plug import PlugTest
+from .powercut import PowerCutTest
 from .reboot import RebootTest
 from .reset import ResetTest
 from .suspend import SuspendTest
 from .swap import SwapTest
 
 TESTS = {t.name: t for t in (
-    LinkTest, DataTest, DiskTest, ResetTest, SuspendTest, HibernateTest, RebootTest, PlugTest, SwapTest)}
+    LinkTest, DataTest, DiskTest, ResetTest, SuspendTest, HibernateTest, RebootTest, PowerCutTest,
+    PlugTest, SwapTest)}
 LINK_SPEC = {"test": str, "host": str, "device": str, "adapter": lab.OPTIONAL_INT, "settings": None}
 HOST_SPEC = {"test": str, "hosts": [str], "settings": None}
 SWITCH_SPEC = {"test": str, "switch": str, "settings": None}

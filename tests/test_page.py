@@ -649,6 +649,36 @@ class Page(unittest.TestCase):
         self.open()  # The live one asks for changes all the time
         self.server.asked.clear()
 
+    def test_outlets(self):
+        """The power can be cut also when the host does not answer."""
+        def show(on, error="", **values):
+            data = lab.combine([{**host(TUNNELS), "online": False, "last_seen": 0,
+                                 "outlet": {"strip": "s", "outlet": "1", "on": on}, **values}])
+            outlets = [{"outlet": "1", "name": "alpha", "on": on}, {"outlet": "2", "name": EVIL, "on": on and False}]
+            data.update(sequence="x-1", strips=[{"name": "strip", "error": error, "outlets": outlets}])
+            data.update({"view_only": True} if not values.get("outlet", True) else {})
+            self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+            self.open("/live")
+            toggles = self.browser.run("return [...document.querySelectorAll('#switches .toggle')]"
+                                       ".map(b => [b.innerText.trim(), b.getAttribute('aria-checked'), b.disabled])")
+            self.click("#map .hostbox")
+            wanted = ("Turn on", "Cut power", "Power cycle")
+            return toggles, [b for b in self.texts("#details .actions button") if b.startswith(wanted)]
+
+        self.assertEqual(show(True), ([["alpha", "true", False], [EVIL, "false", False]], ["Power cycle", "Cut power"]))
+        self.click("#switches .toggle")
+        self.assertEqual(self.texts("#change-title"), ["Cut power alpha"])
+        self.assertIn("Nothing is shut down first", self.texts("#change-text")[0])
+        self.click("#change-cancel")
+        self.assertEqual(show(False)[1], ["Turn on"])
+        toggles, buttons = show(None, "It is not there")
+        self.assertEqual(([t[2] for t in toggles], len(buttons)), ([True, True], 3))
+        self.assertIn("It is not there", self.texts("#switches .place"))
+        toggles, buttons = show(True, outlet=False)
+        self.assertEqual(([t[2] for t in toggles], buttons), ([True, True], []))
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
+
     def test_found(self):
         """Registers that were found from the saved states."""
         self.open()

@@ -757,6 +757,11 @@ class Network(unittest.TestCase):
         self.assertEqual(post("/api/switch", {"name": "one", "port": 1})[0], 400)
         self.assertEqual(post("/api/switch", {"name": "one", "port": None}, "wrong")[0], 403)
 
+        outlet = {"name": "one", "outlet": "1", "action": "off"}
+        self.assertEqual(post("/api/outlet", outlet), (409, b"there is no power strip called one"))
+        self.assertEqual(post("/api/outlet", {**outlet, "outlet": 1})[0], 400)
+        self.assertEqual(post("/api/outlet", outlet, "wrong")[0], 403)
+
         self.assertEqual(self.get("/api/runs"), (200, b"[]"))
         self.assertEqual(self.get("/api/kernels"), (200, b'{"kernels": [], "tests": []}'))
         self.assertEqual(self.get("/api/runs?id=1")[0], 404)

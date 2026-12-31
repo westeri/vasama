@@ -453,7 +453,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
       <button type="button" id="past-play">Play</button>
       <button type="button" class="main" id="past-now">Back to now</button>
     </div>
-    <div class="card switches" id="switches" role="group" aria-label="Switches" hidden></div>
+    <div class="card switches" id="switches" role="group" aria-label="Switches and power strips" hidden></div>
     <div class="card map" id="map"><div class="kinds" id="kinds"></div></div>
     <div id="split" role="separator" aria-orientation="horizontal" aria-label="Height of the topology" tabindex="0" title="Drag to resize, double click to reset"></div>
     <div class="card panel">
@@ -1210,6 +1210,25 @@ function countAction(hosts, enabled) {
 const countActions = h => live && past === null && h.online && h.countable ? [countAction([h], !h.counting)] : [];
 const REBOOT_ICON = "M13.5 8A5.5 5.5 0 1 1 11.9 4.1L13.5 5.5M13.5 1.8V5.5H9.8";
 const POWER_ICON = "M8 1.5V8M4.6 3.7A5.5 5.5 0 1 0 11.4 3.7";
+// The host does not know about these, so they work also when it does not answer.
+const OUTLET_ACTIONS = {
+  on: ["Turn on", "If this is a host, it starts if the firmware has been set to do that when the power comes back."],
+  off: ["Cut power", "Nothing is shut down first. Everything that is not saved is lost, and files can be damaged."],
+  cycle: ["Power cycle", "Turns the power off for 10 seconds. Nothing is shut down first. Everything that is not saved is lost, and files can " +
+                         "be damaged. A host starts again only if the firmware has been set to do that when the power comes back."],
+};
+function outletAction(strip, outlet, name, action) {
+  const [title, text] = OUTLET_ACTIONS[action];
+  return {
+    where: "Outlet", title: `${title} ${name}`, ok: title, button: title, danger: action !== "on", text, command: {},
+    run: async () => {
+      const { again = false, message = "" } = await askRun("/api/outlet", { name: strip, outlet, action }, $("change-password").value);
+      return { again, done: !message, message, margins: [] };
+    },
+  };
+}
+const outletActions = h => !live || past !== null || !h.outlet ? []
+  : (h.outlet.on === false ? ["on"] : h.outlet.on ? ["cycle", "off"] : ["on", "cycle", "off"]).map(a => outletAction(h.outlet.strip, h.outlet.outlet, h.name, a));
 // Both of these are asked first.
 function powerActions(h) {
   if (!live || past !== null || !h.online) return [];
@@ -1220,7 +1239,7 @@ function powerActions(h) {
   });
   return [
     ...(h.rebootable ? [action("Reboot", REBOOT_ICON, "The host must start the same system and the agent without anybody there.", "reboot")] : []),
-    ...(h.stoppable ? [action("Power off", POWER_ICON, "The host cannot be turned on from this page, somebody has to go there.", "power-off")] : []),
+    ...(h.stoppable ? [action("Power off", POWER_ICON, h.outlet ? "To turn it on again, power cycle the outlet." : "The host cannot be turned on from this page, somebody has to go there.", "power-off")] : []),
   ];
 }
 
@@ -2383,6 +2402,7 @@ function selectHost(name, time = null) {
       ["Kernel", h.kernel], ["Build", h.build], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
       ["Changes", h.changeable === undefined ? null : h.changeable ? "allowed" : "not allowed"],
       ["Tracing", h.tracing ? "on" : null],
+      ["Outlet", h.outlet ? `${h.outlet.outlet} of ${h.outlet.strip}, ${h.outlet.on === null ? "not known if it is on" : h.outlet.on ? "on" : "off"}` : null],
       ["Hibernation", h.hibernation ? `${h.hibernation.possible ? "possible" : "not possible"}, ${h.hibernation.details}` : null],
       ["Agent", agentText(h)],
       ["Read", h.time ? new Date(h.time * 1000).toLocaleString() : null],
@@ -2390,7 +2410,7 @@ function selectHost(name, time = null) {
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
       ["Problems", h.errors.join("; ")],
       ["State", live && past !== null && !h.state ? "not saved" : null],
-    ], null, [...hostTests(h), ...countActions(h), ...expectedActions(h), ...stateActions(h), ...powerActions(h)]);
+    ], null, [...hostTests(h), ...countActions(h), ...expectedActions(h), ...stateActions(h), ...powerActions(h), ...outletActions(h)]);
     opened = `host ${name}`;
   }
   registersOf(null);
@@ -4770,6 +4790,23 @@ function drawSwitches() {
     box.hidden = false;
   }
 }
+function drawStrips() {
+  const box = $("switches");
+  for (const s of live && lab.strips || []) {
+    const row = add(box, "div", s.error ? { class: "unknown" } : {});
+    add(row, "b", {}, s.name);
+    for (const o of s.outlets) {
+      const toggle = add(row, "button", { type: "button", class: "toggle", role: "switch", "aria-checked": !!o.on, "aria-label": `Power of ${o.name}`,
+                                          title: o.on === null ? "Not known if this is on" : `Outlet ${o.outlet} is ${o.on ? "on. Click to turn off" : "off. Click to turn on"}` });
+      add(toggle, "i");
+      toggle.append(o.name);
+      toggle.disabled = !!lab.view_only || o.on === null;
+      toggle.addEventListener("click", () => change(outletAction(s.name, o.outlet, o.name, o.on ? "off" : "on")));
+    }
+    add(row, "span", { class: "summary place" }, s.error);
+    box.hidden = false;
+  }
+}
 function switchTest(t, s) {
   const ports = t.settings.find(p => p.kind === "ports"), action = testAction(t, s.name, t.settings.filter(p => p !== ports));
   let inputs = [];
@@ -4813,6 +4850,7 @@ async function useSwitch(s, port, name, toggles, text) {
   reading--;
 }
 drawSwitches();
+drawStrips();
 if (live) {
   $("tab-tests").hidden = false;
   if ((lab.running || []).length) $("tab-tests").textContent = `Tests (${lab.running.length} running)`;

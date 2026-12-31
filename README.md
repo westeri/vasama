@@ -20,9 +20,10 @@ devices, or to each other.
 - Common problems are found from the registers and the trace, for example a link that is
   slower than it could be. Crashes and warnings of the kernel are there too
 - Tests of the links: receiver margining, retraining, port reset and sending data between hosts.
-  Tests of the hosts: suspend, hibernation, reboot and disks behind tunnels. Tests of the switches: unplug and
+  Tests of the hosts: suspend, hibernation, reboot, power cut and disks behind tunnels. Tests of the switches: unplug and
   plug, and other devices during suspend
-- Cables can be changed from the page if there is a switch for them
+- Cables can be changed from the page if there is a switch for them, and the power of a host
+  can be cut if it is in a power strip that is controlled through USB
 - PCIe and USB devices of the hosts, which of them are behind a USB4 tunnel, and which do
   not have a driver
 - Report of a problem as one page that can be given to others
@@ -431,6 +432,42 @@ class MySwitch(Switch):
 Then add it to `TYPES` in `vasama/switches/__init__.py`. Everything is always disconnected
 between two ports, so `select()` does not need to do that. If there is a way to tell that the
 switch has been without power, add `identity()` too.
+
+## Power strips
+
+A host that does not answer any more can be started again from the page if it is in a power
+strip that can be controlled. Connect the strip to the system with the collector, and tell
+what is in each outlet in `~/.local/share/vasama/strips.json`:
+
+```json
+[{
+  "type": "sispm", "name": "strip1", "serial": "",
+  "outlets": {"1": "lab1", "2": "lab2", "3": "hub"}
+}]
+```
+
+If the name is the same as the name of a host, the buttons are in the details of the host
+too. It can be anything else that needs power. **Do not put the system with the collector there.**
+
+`sispm` is for the ones with four outlets from Energenie and Gembird, such as EG-PMS2 and
+SIS-PM. The serial number is needed only if there are many of them, the collector tells what
+they have if it is wrong. They need permission to use the USB device, for example with this
+in `/etc/udev/rules.d/60-sispm.rules`:
+
+```
+SUBSYSTEM=="usb", ATTR{idVendor}=="04b4", ATTR{idProduct}=="fd1[135]", GROUP="plugdev", MODE="0660"
+```
+
+Set the firmware of the hosts to start when the power comes back. It is often called
+"Restore on AC power loss". Then start the collector again. The same from the command line:
+
+```
+$ python3 -m vasama outlet lab1 cycle
+$ python3 -m vasama test power-cut lab1 --count 20
+```
+
+Each type is one file in `vasama/strips`, and it is added to `TYPES` in
+`vasama/strips/__init__.py`. It needs `is_on(outlet)` and `turn(outlet, on)`.
 
 ## USB4 specification
 

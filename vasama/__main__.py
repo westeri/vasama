@@ -158,6 +158,14 @@ def switch(args):
     client.switch(args)
 
 
+def outlet(args):
+    from . import client
+
+    if args.name and not args.action:
+        args.parser.error("what to do is missing")
+    client.outlet(args)
+
+
 def add_common(command):
     command.add_argument("--json", action="store_true", help="write everything as JSON")
     command.add_argument("-d", "--directory", default=data_directory(),
@@ -172,6 +180,15 @@ def add_switch(commands):
     parser.add_argument("port", nargs="?", help="port to connect, or off")
     add_common(parser)
     parser.set_defaults(run=switch, parser=parser)
+
+
+def add_outlet(commands):
+    parser = commands.add_parser(
+        "outlet", help="turn an outlet of a power strip on or off, the collector must be running on this system")
+    parser.add_argument("name", nargs="?", help="host or device in the outlet, shows all of them if not given")
+    parser.add_argument("action", nargs="?", choices=("on", "off", "cycle"), help="cycle is off and then on")
+    add_common(parser)
+    parser.set_defaults(run=outlet, parser=parser)
 
 
 def add_test(commands):
@@ -250,6 +267,7 @@ def main():
     if importlib.util.find_spec(".tests", __package__):
         add_test(commands)
         add_switch(commands)
+        add_outlet(commands)
 
     args = parser.parse_args()
     args.run(args)
