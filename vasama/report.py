@@ -6,6 +6,7 @@ import re
 import time
 
 from . import lab, page, registers, tests, traces
+from .names import find as find_names
 
 AFTER = 60  # Seconds after the moment, the kernel log can tell more then
 BEFORE_TEST = 60
@@ -105,7 +106,7 @@ def collect(collector, names, when=None, before=600, number=None):
             node.pop("peer", None)
     messages, log_since = read_log(database, [h["name"] for h in hosts], since, when, until)
     return {
-        **lab.combine(hosts), "checks": checks, "past": when, "names": data["names"],
+        **lab.combine(hosts), "checks": checks, "past": when, "names": find_names(hosts),
         "report": {"title": title or ", ".join(h["name"] for h in hosts), "since": since,
                    "test": number is not None,
                    "log_since": log_since},

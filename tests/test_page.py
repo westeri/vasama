@@ -688,6 +688,31 @@ class Page(unittest.TestCase):
         self.assertIn("Other, mV", self.texts("#trends .chart p")[0])
         self.assertEqual(len(self.texts("#trend-list tr.selected")), 1)
 
+    def press(self, key, selector):
+        self.browser.run("document.querySelector(arguments[1]).dispatchEvent(new KeyboardEvent('keydown', "
+                         "{ key: arguments[0], bubbles: true }))", key, selector)
+
+    def test_escape(self):
+        self.open()
+        self.click("#map .hostbox")
+        self.assertEqual(self.texts("#details h2"), ["alpha"])
+        self.browser.run("document.getElementById('buses-text').value = 'x'")
+        self.press("Escape", "#buses-text")  # Only clears the text
+        self.assertEqual(self.texts("#details h2"), ["alpha"])
+        self.browser.run("document.getElementById('change').showModal()")
+        self.press("Escape", "body")
+        self.assertEqual(self.texts("#details h2"), ["alpha"])
+        self.browser.run("document.getElementById('change').close()")
+        self.press("Escape", "body")
+        self.assertEqual(self.texts("#details h2"), ["Details"])
+
+    def test_tunnel_units(self):
+        self.open()
+        self.assertEqual(self.browser.run("return detailRows({ details: arguments[0] })", {
+            "allocated_up": 900, "link_rate": 8100, "estimated": 5, "lanes": 4, "port_number": 3, "tx_rate": "Gen 2"}),
+            [["Allocated up", "900 Mb/s"], ["Link rate", "8100 Mb/s"], ["Estimated", "5 Mb/s"], ["Lanes", 4],
+             ["Port number", 3], ["Tx rate", "Gen 2"]])
+
     def test_select_adapter(self):
         self.open()
         self.click("#tunnels .adapter")

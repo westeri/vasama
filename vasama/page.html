@@ -1145,6 +1145,7 @@ function reportAction(query, name, peers = []) {
         const label = add(box, "label", { class: "check" });
         add(label, "input", { type: "checkbox", id: "report-peers" }).checked = true;
         label.append(`Also ${peers.join(" and ")}`);
+        add(box, "p", { class: "what" }, "Tests between the hosts are there even without this.");
       }
       add(box, "p", { class: "what" }, "Nothing is hidden. This has names of the hosts and users, UUIDs, network addresses and serial numbers, and the kernel log can have anything. Check it before giving it to anyone else.");
     },
@@ -1540,6 +1541,7 @@ function reportText(findings) {
 $("change").querySelector("form").addEventListener("submit", async ev => {
   ev.preventDefault();
   if (following !== null) { $("change").close(); return; }  // It continues in the collector
+  if ($("change-ok").hidden) return;  // Enter does this even if there is nothing to send
   const status = $("change-status");
   const show = (text, bad) => { status.textContent = text; status.className = bad ? "bad" : ""; };
   const showStep = (text, ...progress) => { if (status.textContent !== text) show(text); showProgress(...progress); };
@@ -2189,7 +2191,10 @@ function drawNotes(box) {
 }
 async function openRun(id) {
   let run;
-  try { run = live ? await readJson(`/api/runs?id=${id}`) : lab.runs.find(r => r.id === id); } catch { return; }
+  try { run = live ? await readJson(`/api/runs?id=${id}`) : lab.runs.find(r => r.id === id); } catch (err) {
+    change({ title: "Test", ok: "Close", text: `Could not get the test: ${err.message}`, noLogin: true, form: () => { $("change-ok").hidden = true; $("change-cancel").textContent = "Close"; } });
+    return;
+  }
   const { settings, results, time, who } = run;
   const kernels = Object.entries(results.kernels).map(([host, kernel]) => `${host} ${kernelText(kernel, results.builds?.[host])}`).join(", ");
   change({ title: run.title, ok: "Close", margining: true, device: "", where: " Link", command: {}, tests: settings.margins, draw: () => {},
@@ -2838,10 +2843,11 @@ function showChanges() {
 }
 if (live) showChanges();
 
+const BANDWIDTHS = /^(link_rate|(max|allocated|consumed|estimated|requested)(_.*)?|.*bandwidth.*)$/;
 function detailRows(t) {
   if (typeof t.details === "string") return [["Details", t.details]];
   return Object.entries(t.details || {}).map(([k, v]) =>
-    [k[0].toUpperCase() + k.slice(1).replaceAll("_", " "), ["group", "lanes"].includes(k) ? v : `${v} Mb/s`]);
+    [k[0].toUpperCase() + k.slice(1).replaceAll("_", " "), BANDWIDTHS.test(k) && typeof v === "number" ? `${v} Mb/s` : v]);
 }
 function selectTunnel(t) {
   select(t, `${t.kind} tunnel`, [["Host", t.host.name], ["From", t.src], ["To", t.dst], ...detailRows(t),
@@ -3241,7 +3247,7 @@ const problemTime = f => {  // The last one if there are many
   if (f.time === null) return "";
   const time = new Date(f.time * 1000), today = time.toDateString() === new Date().toDateString();
   const clock = `${time.toLocaleTimeString([], { hour12: false })}.${String(time.getMilliseconds()).padStart(3, "0")}`;
-  return live && !today ? `${time.toLocaleDateString()} ${clock}` : clock;
+  return !today ? `${time.toLocaleDateString()} ${clock}` : clock;
 };
 const bootTime = f => `${new Date(f.time * 1000).toLocaleString()}, ${f.timestamp.toFixed(6)} from boot`;
 const problemPlace = f => f.node === null ? "Kernel" : f.node + (f.retimer !== null ? ` port ${f.adapter} retimer ${f.retimer}` : f.adapter !== null ? ` port ${f.adapter}` : "");
@@ -3452,7 +3458,7 @@ if (lab.history) {
 
 if (hasSaved) {
   const local = time => new Date(time * 1000 - new Date(time * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 19);
-  $("history-time").value = local(past === null ? Date.now() / 1000 : past);
+  $("history-time").value = $("history-time").defaultValue = local(past === null ? Date.now() / 1000 : past);
   $("history-tools").addEventListener("submit", ev => {
     ev.preventDefault();
     goTo(new Date($("history-time").value).getTime() / 1000);
@@ -3490,6 +3496,8 @@ if (past !== null) {
     $("past-text").textContent = `Report of ${title.replace(/^T/, test ? "t" : "T")}, ${clock(past)}`;
     add($("past-text"), "span", { class: "what" }, (log_since ? `History starts from ${clock(since)}, and the kernel log has only the start of the boot and what is after ${clock(log_since)} because it is long`
       : `History starts from ${clock(since)}, and the kernel log from the boot`));
+    const zone = new Date(past * 1000).toLocaleTimeString([], { timeZoneName: "longOffset" }).split(" ").at(-1);
+    add($("past-text"), "span", { class: "what" }, `All times are in the time zone of this browser, ${zone}`);
     for (const button of $("past").querySelectorAll("button")) button.hidden = true;
   }
   // What happened then. The devices are more interesting than the tunnels through them.
@@ -3587,8 +3595,9 @@ intro();
 document.addEventListener("keydown", ev => {
   if (ev.key !== "Escape") return;
   // It closes the dialog and clears the filter too.
-  if (!expanded) intro();
-  else if (!document.querySelector("dialog[open]") && !ev.target.value) expand(false);
+  if (document.querySelector("dialog[open]") || ev.target.value) return;
+  if (expanded) expand(false);
+  else intro();
 });
 function setTheme(theme) { document.documentElement.dataset.theme = theme; }
 $("theme").addEventListener("click", () => {
@@ -3706,6 +3715,11 @@ async function followLog() {
       lastId = found.last;
       if (!found.messages.length) continue;
       const end = atEnd();
+      if (found.messages.length >= LOG_COUNT) {  // There can be more between these and what is shown
+        if (end) showLog();
+        else hasNewer = true;
+        continue;
+      }
       if (!logBox.firstChild || !logBox.firstChild.message) logBox.replaceChildren();
       logBox.append(...logLines(found.messages));
       // Do not move or remove what is being looked at.
@@ -4784,18 +4798,18 @@ async function useSwitch(s, port, name, toggles, text) {
   let password = null;
   try { password = sessionStorage.getItem("change-password"); } catch { }
   if (!password) { ask(); return; }
-  busy = true;
+  reading++;  // A dialog can be opened and closed during this
   toggles.forEach(t => { t.disabled = true; });
   text.textContent = port === null ? "Disconnecting…" : "Connecting…";
   const { again, message } = await send(password);
-  if (again) { toggles.forEach(t => { t.disabled = false; }); ask(); return; }
+  if (again) { reading--; toggles.forEach(t => { t.disabled = false; }); ask(); return; }
   if (message) {
     text.textContent = message;
     text.classList.add("bad");
     toggles.forEach(t => { t.disabled = false; });
     await wait(5000);  // The page can be loaded again after this
   }
-  busy = false;
+  reading--;
 }
 drawSwitches();
 if (live) {
@@ -4877,6 +4891,25 @@ function divider(id, { box, variable, unit, limits, now, move, keys }) {
   expand(saved === "true");
 }
 
+// Somebody can be typing when the page is loaded again.
+if (live) {
+  addEventListener("pagehide", () => {
+    const e = document.activeElement, time = $("history-time");
+    try {
+      sessionStorage.setItem("focus", JSON.stringify(e && e.id ? { id: e.id, start: e.selectionStart, end: e.selectionEnd } : null));
+      sessionStorage.setItem("history-time", !leaving && time.value !== time.defaultValue ? time.value : "");
+    } catch { }
+  });
+  try {
+    if (hasSaved && sessionStorage.getItem("history-time")) $("history-time").value = sessionStorage.getItem("history-time");
+    const { id, start, end } = JSON.parse(sessionStorage.getItem("focus")) || {}, e = id && $(id);
+    if (e) {
+      e.focus({ preventScroll: true });
+      if (typeof start === "number") e.setSelectionRange(start, end);
+    }
+  } catch { }
+}
+
 // These stay where they are when the page is loaded again.
 const SCROLLED = ["map", "details", "tunnels", "links", "counters", "history", "problems"];
 if (live) {
@@ -4894,8 +4927,14 @@ if (live) {
 async function closeGaps() {
   const last = Math.max(...[...ghosts.values()].map(g => g.time));
   await new Promise(done => setTimeout(done, last + SHOWN_TIME - Date.now() + 50));
-  while (busy || reading) await new Promise(done => setTimeout(done, 200));
-  location.reload();
+  // The browser would show only an error if the collector is not there.
+  for (;;) {
+    while (busy || reading) await wait(200);
+    try { if ((await fetch("/api/crashes")).ok) break; } catch { }
+    await wait(5000);
+  }
+  if (!busy && !reading) location.reload();
+  else closeGaps();
 }
 if (ghosts.size) closeGaps();
 

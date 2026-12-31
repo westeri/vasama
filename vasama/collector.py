@@ -1266,7 +1266,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         who = self.who()
         try:
-            request = json.loads(body)
+            request = lab.loads(body)
             if not lab.matches(request, schema):
                 raise ValueError("unexpected data")
             result = make(request, who)
@@ -1290,7 +1290,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if body is None:
             return
         try:
-            request = json.loads(body)
+            request = lab.loads(body)
             if not lab.matches(request, schema):
                 raise ValueError("unexpected data")
             result = read(**{"name": request.pop("host"), **request})
@@ -1685,7 +1685,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 age = float(self.headers.get("X-Age", 0))
                 if not 0 <= age <= 7 * 24 * 3600:
                     raise ValueError("invalid age")
-                collector.update(agent, json.loads(body), age, offset)
+                collector.update(agent, lab.loads(body), age, offset)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid state from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
@@ -1693,7 +1693,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.NO_CONTENT)
         elif self.path == "/agent/power":
             try:
-                collector.update_power(agent, json.loads(body))
+                collector.update_power(agent, lab.loads(body))
             except (ValueError, RecursionError) as err:
                 print(f"Invalid power status from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
@@ -1712,7 +1712,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(http.HTTPStatus.NO_CONTENT)
         elif self.path == "/agent/log":
             try:
-                needed = collector.add_log(agent, json.loads(body))
+                needed = collector.add_log(agent, lab.loads(body))
             except (ValueError, RecursionError) as err:
                 print(f"Invalid log from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
@@ -1721,7 +1721,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                        "application/json")
         elif self.path == "/agent/crash":
             try:
-                collector.add_crash(agent, json.loads(body))
+                collector.add_crash(agent, lab.loads(body))
             except (ValueError, RecursionError) as err:
                 print(f"Invalid crash from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)
@@ -1737,7 +1737,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.reply(http.HTTPStatus.NO_CONTENT)
         elif self.path == "/agent/result":
             try:
-                collector.set_result(agent, json.loads(body), offset)
+                collector.set_result(agent, lab.loads(body), offset)
             except (ValueError, RecursionError) as err:
                 print(f"Invalid result from {agent[:16]}: {err}", file=sys.stderr)
                 self.reply(http.HTTPStatus.BAD_REQUEST)

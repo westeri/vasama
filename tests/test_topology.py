@@ -39,7 +39,8 @@ def state(*devices):
 
 
 def node(kind, uuid, route=0):
-    return {"id": f"0-{route:x}", "kind": kind, "uuid": uuid, "route": route, "domain": 0}
+    return {"id": f"0-{route:x}", "kind": kind, "uuid": uuid, "route": route, "domain": 0,
+            "parent": "0-0" if route else None}
 
 
 def two_hosts():
@@ -64,6 +65,26 @@ class Topology(unittest.TestCase):
         hosts = two_hosts()
         hosts[1]["nodes"].pop()
         self.assertEqual(lab.connections(hosts), [[{"host": "a", "node": "0-1"}]])
+
+        # Two cables are not one from the host to itself.
+        hosts[0]["nodes"].append(node("xdomain", PEER_UUID, 3))
+        self.assertEqual(lab.connections(hosts), [[{"host": "a", "node": "0-1"}], [{"host": "a", "node": "0-3"}]])
+
+    def test_loop(self):
+        hosts = two_hosts()[:1]
+        hosts[0]["nodes"] = [node("router", HOST_UUID), node("xdomain", HOST_UUID, 1), node("xdomain", HOST_UUID, 3)]
+        self.assertEqual(lab.connections(hosts), [[{"host": "a", "node": "0-1"}, {"host": "a", "node": "0-3"}]])
+
+    def test_parent_is_missing(self):
+        hosts = two_hosts()
+        hosts[0]["nodes"][1]["parent"] = "0-701"
+        self.assertEqual(lab.connections(hosts), [[{"host": "b", "node": "0-3"}]])
+
+    def test_numbers(self):
+        self.assertEqual(lab.loads(b'[1, 1.5, null]'), [1, 1.5, None])
+        for text in ("NaN", "[-Infinity]", '{"a": 1e999}'):
+            with self.assertRaises(ValueError):
+                lab.loads(text)
 
     def test_unknown_peer(self):
         self.assertEqual(lab.connections(two_hosts()[:1]), [])

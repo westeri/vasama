@@ -5,6 +5,8 @@ This does not need tbtools so it can be used on a system without it.
 """
 
 import hashlib
+import json
+import math
 import pathlib
 
 VERSION = 3
@@ -124,6 +126,18 @@ MISSING = {
 }
 
 
+def loads(data):
+    """Reads JSON from the network. Python takes numbers that the browsers do not."""
+    def invalid(text):
+        raise ValueError(f"invalid number {text}")
+
+    def number(text):
+        value = float(text)
+        return value if math.isfinite(value) else invalid(text)
+
+    return json.loads(data, parse_constant=invalid, parse_float=number)
+
+
 def add_missing(host):
     """Makes data from an earlier agent look like the current one. This does not check anything."""
     if isinstance(host, dict):
@@ -178,6 +192,8 @@ def check_host(host):
         parent = next((p for p in host["nodes"] if p["id"] == n["parent"]), None)
         if parent and parent["route"] >= n["route"]:
             raise ValueError("invalid parent")
+        if any(p["lanes"] not in (None, 0, 1, 2) for p in n["ports"]):
+            raise ValueError("invalid lanes")
     if host["buses"]:
         check_buses(host["buses"])
 
@@ -215,6 +231,8 @@ def connections(hosts):
         for n in h["nodes"]:
             if n["kind"] != "xdomain" or n["uuid"] not in owners:
                 continue
+            if not any(p["id"] == n["parent"] for p in h["nodes"]):
+                continue  # The host has not told everything yet
             peer_host, peer_router = owners[n["uuid"]]
             # Our domain is identified by its host router too.
             local = next(
@@ -228,10 +246,16 @@ def connections(hosts):
             if local is None:
                 continue
             key = frozenset((n["uuid"], local["uuid"]))
-            end = {"host": h["name"], "node": n["id"]}
+            end = {"host": h["name"], "node": n["id"], "uuid": n["uuid"]}
             found.setdefault(key, []).append(end)
             n["peer"] = {"host": peer_host["name"], "node": peer_router["id"]}
-    return [ends for ends in found.values()]
+    connections = []
+    for key, ends in found.items():
+        # Two cables to a host that does not see us look the same as a cable back to the host itself.
+        seen = {(e["host"], e["uuid"]) for e in ends}
+        parts = [ends] if len(seen) == len(key) else [[e] for e in ends]
+        connections += [[{"host": e["host"], "node": e["node"]} for e in part] for part in parts]
+    return connections
 
 
 def combine(hosts):
