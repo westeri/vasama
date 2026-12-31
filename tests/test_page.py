@@ -736,6 +736,24 @@ class Page(unittest.TestCase):
         self.open()  # The live one asks for changes all the time
         self.server.asked.clear()
 
+    def test_log_fails(self):
+        """The requests end when the page is loaded again, that is not told."""
+        data = lab.combine([{**host(TUNNELS), "online": True, "last_seen": 0}])
+        data |= {"sequence": "x-1", "log": [], "checks": [], "registers": [], "names": names.find(data["hosts"])}
+        self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+        self.open("/live")
+        self.click("#map .hostbox")
+        for event, found in ("beforeunload", "waiting"), ("other", "Failed to get the kernel log"):
+            text = self.browser.run("""const script = document.createElement("script");
+                script.textContent = `dispatchEvent(new Event("${arguments[0]}")); logBox.replaceChildren("waiting");
+                    window.fetch = async () => { throw new Error(); }; window.shown = showLog().then(() => logBox.textContent);`;
+                if (arguments[0] === "other") script.textContent = "unloading = false;" + script.textContent;
+                document.body.append(script);
+                return window.shown""", event)
+            self.assertEqual(text, found)
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
+
     def test_power(self):
         """Reboot and power off are asked first, and only shown if the host is able to do them."""
         def show(**values):

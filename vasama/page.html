@@ -970,6 +970,12 @@ const traceStart = live ? past : null;  // There are not that many in a report
 let traceTime = traceStart;  // Shows what was traced then if none of them is selected, null is the newest
 let logHosts = [], logTime = null;  // Where to open the log
 const hasSaved = live && typeof lab.saved_since === "number";
+// The browser ends the requests when the page is loaded again, that is not a failure.
+let unloading = false;
+addEventListener("beforeunload", () => {
+  unloading = true;
+  setTimeout(() => { unloading = false; }, 2000);  // Downloads do this too
+});
 let leaving = false;
 // Shows how it was at the given time, null is now. The log is opened from the same place.
 function goTo(time, names = logHosts, replace = false) {
@@ -3560,7 +3566,7 @@ async function showHistory(count = HISTORY_COUNT, top = 0) {
     if (past === null) historyBox.scrollTop = top;
     else showNow();
   } catch {
-    if (mine === historyAsked) historyBox.replaceChildren("Failed to get the history");
+    if (mine === historyAsked && !unloading) historyBox.replaceChildren("Failed to get the history");
   }
 }
 // Gets more when either end is close.
@@ -3842,7 +3848,7 @@ async function showLog(time = null) {
     } else logBox.scrollTop = logBox.scrollHeight;
     $("log-latest").hidden = atEnd();
   } catch {
-    if (mine === asked) logBox.replaceChildren("Failed to get the kernel log");
+    if (mine === asked && !unloading) logBox.replaceChildren("Failed to get the kernel log");
   }
 }
 // Gets more when either end is close.
@@ -4331,11 +4337,6 @@ let tracePackets = [], traceShown = [], traceRows = 0, traceAsked = 0, traceNote
 // Places in tracePackets: the one that was selected last, and the ones that are open.
 let tracePicked = null, traceOpen = new Set();
 const traceBox = $("trace");
-let unloading = false;
-addEventListener("beforeunload", () => {
-  unloading = true;
-  setTimeout(() => { unloading = false; }, 2000);  // Downloads do this too
-});
 async function traceRequest(query) {
   const response = await fetch(`/api/trace?${query}`);
   if (response.status !== 200) throw new Error(`error ${response.status}`);
