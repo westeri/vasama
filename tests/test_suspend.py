@@ -23,6 +23,7 @@ class Suspend(unittest.TestCase):
         for path, text in ((self.power / "state", "freeze mem disk\n"), (self.power / "mem_sleep", "[s2idle] deep\n"),
                            (self.power / "resume", "8:3\n"), (self.power / "image_size", "1000\n"),
                            (root / "swaps", "Filename Type\n/dev/sda3 partition\n"),
+                           (root / "mounts", "/dev/sda2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n"),
                            (self.power / "suspend_stats/total_hw_sleep", "1000000\n"),
                            (self.power / "suspend_stats/max_hw_sleep", "500000000\n"),
                            (self.power / "suspend_stats/last_failed_dev", "\n0000:00:01.0\n"),
@@ -46,7 +47,7 @@ class Suspend(unittest.TestCase):
                 return None
             return write(path, text, **values)
         for patch in (unittest.mock.patch.multiple(suspend, POWER=self.power, RTC=root / "rtc", IRQ=root / "irq",
-                                                        SWAPS=root / "swaps"),
+                                                        SWAPS=root / "swaps", MOUNTS=root / "mounts"),
                       unittest.mock.patch.object(time, "clock_gettime", lambda clock: self.now),
                       unittest.mock.patch.object(pathlib.Path, "write_text", write_text)):
             patch.start()
@@ -81,6 +82,14 @@ class Suspend(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could not hibernate: No space left"):
             suspend.run(HIBERNATE)
         self.assertEqual(self.written[-2:], [("image_size", "1000"), ("wakealarm", "0")])
+
+    def test_hibernate_from_memory(self):
+        """The files would go to the swap if the image is made small."""
+        (self.power.parent / "mounts").write_text("rootfs / rootfs rw 0 0\nproc /proc proc rw 0 0\n")
+        self.written.clear()
+        suspend.run(HIBERNATE)
+        self.assertEqual([name for name, _ in self.written if name in ("state", "image_size")], ["state", "image_size"])
+        self.assertEqual((self.power / "image_size").read_text().strip(), "1000")
 
     def test_cannot_hibernate(self):
         for path, text, reason in ((self.power / "resume", "0:0\n", "resume="),

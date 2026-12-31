@@ -28,6 +28,7 @@ POWER = pathlib.Path("/sys/power")
 RTC = pathlib.Path("/sys/class/rtc")
 IRQ = pathlib.Path("/sys/kernel/irq")
 SWAPS = pathlib.Path("/proc/swaps")
+MOUNTS = pathlib.Path("/proc/mounts")
 
 
 def is_suspend(command):
@@ -94,10 +95,18 @@ def check_hibernate():
         raise ValueError("the kernel does not know where to resume from, resume= is missing from the command line")
 
 
+def is_root_in_memory():
+    mounts = [line.split() for line in read(MOUNTS).splitlines()]
+    # The last one is on top of the others.
+    return next((m[2] for m in reversed(mounts) if len(m) > 2 and m[1] == "/"), None) in ("rootfs", "ramfs", "tmpfs")
+
+
 def hibernate():
     size = read(POWER / "image_size")
-    # It is faster to write and read when there is less of it.
-    (POWER / "image_size").write_text("0")
+    # It is faster to write and read when there is less of it. The files cannot be dropped if they are
+    # only in the memory. Then they would go to the swap first, and that is not even compressed.
+    if not is_root_in_memory():
+        (POWER / "image_size").write_text("0")
     try:
         (POWER / "state").write_text(HIBERNATE)
     finally:
