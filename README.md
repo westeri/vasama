@@ -231,6 +231,10 @@ is connected, and all of them are blue when a tunnel uses them. If a monitor is
 connected but there is no DP IN left for it, this is seen when the topology changes
 the next time.
 
+Some routers tell more about the adapters in their DROM. The rank below a DP IN is the performance
+rank of the graphics behind it, 0 is the highest. A link inside a product is drawn as a double line.
+The rest is in the list of the adapters.
+
 ## PCIe and USB devices
 
 The PCIe and USB tab has the devices of each host as a tree. The ones marked with USB4 are
@@ -476,7 +480,9 @@ Registers that are against the USB4 specification are shown with the other probl
 in `vasama/spec`, and the page has a list of them after the problems. Nothing is changed in the
 hardware, so these find only what can be seen from the registers.
 
-To add one, write a function to the file where it belongs. It gets each target of the routers, and
+The DROM is checked against the USB4 DROM specification too, see `vasama/drom.py`.
+
+To add a rule, write a function to the file where it belongs. It gets each target of the routers, and
 yields what is wrong:
 
 ```python

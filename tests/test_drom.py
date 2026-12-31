@@ -101,6 +101,23 @@ class Drom(unittest.TestCase):
                          ["version is 4 but it is 3, or 1 or 2 if the product is TBT3-compatible"])
         self.assertEqual(self.messages(ids=b"\x01" + bytes(8)), ["reserved bits of the header are not zero"])
 
+    def test_describe(self):
+        entries = (
+            bytes.fromhex("0585000041"), bytes.fromhex("0586000000"), bytes.fromhex("02cd"), bytes.fromhex("030e01"),
+            bytes.fromhex("070f05324c2041"), bytes.fromhex("060f060100a1"), bytes.fromhex("031003"))
+        found = drom.describe(self.router((*MANDATORY, *entries)))
+        self.assertEqual(found["single_path"], "USB3 Gen T")
+        self.assertEqual(found["adapters"], {
+            "3": {"embedded": True},
+            "5": {"preferred_lane": 1, "rank": {"power": 1, "performance": 2, "order": 1, "mst": 12}},
+            "6": {"rank": {"performance": 5, "order": None, "mst": None}},
+            "10": {"usb": {"port": 1, "controller": 0, "connector": 1}},
+            "11": {"usb": {"port": 2, "controller": 0, "connector": 2}},
+            "13": {"unused": True},
+        })
+        # Nothing can be trusted.
+        self.assertEqual(drom.describe(self.router((*MANDATORY, *entries), crc=1))["adapters"], {})
+
     def test_older(self):
         """Routers before USB4 have their own rules."""
         for version in (1, 2):

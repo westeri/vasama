@@ -292,3 +292,42 @@ class Checker:
 def problems(router):
     """Raises OSError if the router does not have DROM."""
     return Checker(router, router.read_drom()).check()
+
+
+RANKS = {0: "power", 1: "performance"}
+SINGLE_PATHS = {0: "PCIe", 1: "USB3 Gen T"}
+
+
+def describe(router):
+    """Returns what the DROM tells about the adapters. This is what it has, even if it is not right.
+
+    Raises OSError if the router does not have DROM.
+    """
+    contents = router.read_drom()
+    adapters, path = {}, None
+
+    def add(number, **values):
+        adapters.setdefault(str(number), {}).update(values)
+
+    for entry in contents.entries() if contents.is_crc32_valid else ():
+        data, fields = entry.bytes, entry.fields()
+        if entry.kind == "UnusedAdapter":
+            add(fields["adapter_num"], unused=True)
+        elif entry.kind == "DisplayPortAdapter" and fields["preference_valid"]:
+            add(fields["adapter_num"], preferred_lane=fields["preferred_lane_adapter_num"])
+        elif entry.kind == "EmbeddedLink":
+            add(fields["value"], embedded=True)
+        elif entry.kind == "SingleDataPath":
+            path = SINGLE_PATHS.get(data[2] & 0x3)
+        elif entry.kind == "DptxRanking":
+            records = data[5:5 + (data[3] & 0xf)]
+            add(fields["adapter_num"], rank={
+                **{RANKS[r & 0x1f]: r >> 5 for r in records if r & 0x1f in RANKS},
+                "order": data[3] >> 5 or None, "mst": data[4] & 0x3f if data[3] & 0x10 else None})
+        elif entry.kind == "Usb3PortMapping":
+            for i in range(2, len(data) - 2, 3):
+                if data[i + 2] & 0x80:
+                    add(data[i + 2] & 0x3f, usb={
+                        "port": data[i] & 0xf, "controller": data[i + 1] >> 5 & 0x3,
+                        "connector": data[i + 1] & 0x1f if data[i + 1] & 0x80 else None})
+    return {"uuid": router.unique_id, "adapters": adapters, "single_path": path}

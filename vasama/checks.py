@@ -428,6 +428,17 @@ def check_drom(data):
             yield {**finding(severity, f"DROM is not right: {message}", domain, route, adapter), "drom": offset}
 
 
+def read_droms(data):
+    """Returns what the DROM of each router tells about the adapters, the page shows these."""
+    found = {}
+    for (domain, route), router in data.routers.items():
+        try:
+            found[f"{domain}-{route:x}"] = drom.describe(router)
+        except OSError:
+            pass
+    return found
+
+
 class Request:
     """Inter-domain request that this host has sent."""
 
@@ -595,7 +606,7 @@ def lost_entries(state):
 
 def nothing(name, reason):
     """Returns the same as from_state() when there is nothing to check."""
-    return {"host": name, "findings": [], "rules": None,
+    return {"host": name, "findings": [], "rules": None, "drom": {},
             "skipped": [{"check": "Everything", "reason": reason}]}
 
 
@@ -645,4 +656,4 @@ def from_state(name, state, last=None, settled=True):
         f["node"] = f"{f['domain']}-{f['route']:x}"
         f["time"] = None if f["timestamp"] is None else round(start + f["timestamp"], 6)
     findings.sort(key=lambda f: (f["timestamp"] or 0, SEVERITIES.index(f["severity"])))
-    return {"host": name, "findings": findings, "skipped": skipped, "rules": data.rules}
+    return {"host": name, "findings": findings, "skipped": skipped, "rules": data.rules, "drom": read_droms(data)}

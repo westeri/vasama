@@ -863,6 +863,36 @@ class Page(unittest.TestCase):
         self.assertEqual(self.texts("#registers tr.wrong td:nth-child(2)"), ["Entry 120"])
         self.assertEqual(self.texts("#registers tr.wrong td:nth-child(4)"), ["⚠ wrong entry"])
 
+    def test_drom(self):
+        """What the DROM tells is in the map and in the details, but only if it is from the same router."""
+        data = lab.combine([host(TUNNELS)])
+        data["hosts"][0]["nodes"][0]["adapters"] += [
+            {"adapter": 6, "kind": "DisplayPort IN", "state": "Disabled", "plugged": None, "errors": None}]
+        rank = {"power": 1, "performance": 0, "order": 1, "mst": 12}
+        usb = {"port": 2, "controller": 1, "connector": None}
+        uuids = {n["id"]: n["uuid"] for n in data["hosts"][0]["nodes"]}
+        data |= {"registers": [], "log": [], "names": names.find(data["hosts"]), "checks": [{
+            "host": "alpha", "findings": [], "skipped": [], "trace": None, "rules": None, "drom": {
+                "0-0": {"uuid": uuids["0-0"], "single_path": None, "adapters": {
+                    "1": {"embedded": True}, "5": {"rank": rank}, "9": {"usb": usb},
+                    "6": {"rank": {"performance": 7, "order": None, "mst": None}, "preferred_lane": 3}}},
+                "0-1": {"uuid": "other", "single_path": "PCIe", "adapters": {"7": {"embedded": True}}}}}]}
+        self.server.pages["/drom"] = page.render(data).replace("<head>", ERRORS, 1)
+        self.open("/drom")
+        self.assertEqual(self.texts("#map .dp .rank"), ["rank 0", "rank 7"])
+        self.assertEqual(len(self.texts("#map .link.inner")), 1)
+        self.click("#map .node[aria-label^=Desktop]")
+        self.assertEqual(self.texts("#details .drom"), [
+            "Embedded link, inside the product", "Performance rank 0, power rank 1, order 1", "MST hub, upstream 12",
+            "USB3 port 2 of controller 1, not a Type-C connector", "Performance rank 7", "Prefers lane adapter 3"])
+        self.click("#map .dp:has(.rank)")
+        self.assertIn("0, the highest", self.texts("#details dd"))
+        self.click("#map .edge:has(.inner)")
+        self.assertIn("embedded, inside the product", self.texts("#details dd"))
+        self.click("#map .node[aria-label^=Dock]")
+        self.assertEqual(self.texts("#details .drom"), [])
+        self.assertNotIn("Preferred tunnel", self.texts("#details dt"))
+
     def test_select_adapter(self):
         self.open()
         self.click("#tunnels .adapter")

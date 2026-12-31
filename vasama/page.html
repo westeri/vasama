@@ -85,6 +85,8 @@ svg text.label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px;
 .hit { fill: none; stroke: transparent; stroke-width: 24; }
 .port { fill: var(--surface); stroke: var(--link); }
 .port.used { fill: var(--link); }
+.link.inner { stroke: var(--surface); stroke-width: 2; pointer-events: none; }
+.dp .rank { font-size: 9px; }
 .off { stroke: var(--bad); stroke-width: 2; }
 .retimer circle.dot { fill: var(--surface); stroke: var(--ink-2); stroke-width: 2; }
 .dp { cursor: pointer; outline: none; }
@@ -151,6 +153,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .states + .adapters { margin-top: 6px; }
 #counters-status { font-size: 13px; color: var(--ink-2); }
 .adapters td { padding: 2px 8px 2px 0; }
+.adapters .drom { color: var(--ink-2); font-size: 12px; }
 .adapters td:first-child { text-align: right; color: var(--ink-2); }
 .adapters .dot::before { content: "●"; margin-right: 5px; }
 .adapters .active, .adapters .low, td .low, dd .low { color: var(--good); }
@@ -653,7 +656,31 @@ const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
 // Layout: one column for each level, one row for each leaf.
 const isDp = a => /^DisplayPort (IN|OUT)/.test(a.kind || "");
 const hasDp = lab.hosts.some(h => h.nodes.some(n => n.adapters.some(isDp)));  // These need one more row
-const W = 190, H = hasDp ? 92 : 72, ROW = H + 36, PAD = 14, HEAD = 50;
+// What the DROM tells about the router and its adapters. It is from the saved state, and that can have
+// another router in the same place.
+const droms = Object.fromEntries((lab.checks || []).map(c => [c.host, c.drom || {}]));
+const dromOf = (host, n) => { const d = droms[host.name]?.[n.id]; return d && d.uuid === n.uuid ? d : null; };
+const dromAdapter = (host, n, adapter) => dromOf(host, n)?.adapters[adapter] || {};
+const isEmbedded = e => !e.other && !!dromAdapter(e.host, index.get(e.from).node, e.node.parent_adapter).embedded;
+const EMBEDDED = "Embedded link, inside the product";
+const rankText = r => r === undefined ? null : `${r}${r === 0 ? ", the highest" : r === 7 ? ", the lowest" : ""}`;
+const mstText = r => r && r.mst !== null ? `driven by an MST hub, its upstream is DP OUT adapter or connector ${r.mst}` : null;
+const orderText = r => r && r.order ? `${r.order}${r.order === 1 ? ", used first" : ""} if the ranks are the same` : null;
+// Each of these is shown on its own line.
+function dromLines({ unused, embedded, rank, usb, preferred_lane: lane }) {
+  const controller = usb?.controller ? ` of controller ${usb.controller}` : "";
+  return [
+    unused && "Marked as unused", embedded && EMBEDDED,
+    rank && ([["Performance", rank.performance], ["Power", rank.power], ["Order", rank.order ?? undefined]]
+      .filter(([, v]) => v !== undefined).map(([k, v], i) => `${i ? k.toLowerCase() : k} ${k === "Order" ? "" : "rank "}${v}`).join(", ")),
+    rank && rank.mst !== null && `MST hub, upstream ${rank.mst}`,
+    lane !== undefined && `Prefers lane adapter ${lane}`,
+    usb && `USB3 port ${usb.port}${controller}, ${usb.connector === null ? "not a Type-C connector" : `Type-C connector ${usb.connector}`}`,
+  ].filter(Boolean);
+}
+const hasRanks = lab.hosts.some(h => h.nodes.some(n => n.adapters.some(a =>
+  isDp(a) && dromAdapter(h, n, a.adapter).rank?.performance !== undefined)));
+const W = 190, H = (hasDp ? 92 : 72) + (hasRanks ? 10 : 0), ROW = H + 36, PAD = 14, HEAD = 50;
 const SIDE = 34;  // Room for the retimers of a device next to the router
 const LANE = 26;  // Height of a loop below the routers
 const index = new Map(), edges = [], tunnels = [];
@@ -1370,6 +1397,7 @@ function showAdapters(box, adapters) {
     add(tr, "td", { class: "num" }, a.adapter);
     const kind = add(tr, "td", { class: a.kind ? "" : "none" }, a.kind || "Not implemented");
     if (knowsPlug(a)) add(kind, "span", { class: a.plugged ? "" : "none" }, ` · ${plugText(a)}`);
+    for (const line of a.drom || []) add(kind, "div", { class: "drom", title: "From the DROM" }, line);
     add(tr, "td", { class: a.state ? `num dot ${stateClass(a.state)}` : "" }, a.state || "");
   }
 }
@@ -2651,7 +2679,7 @@ function statesCell(found) {
 }
 function selectLink(e) {
   select(e, "Link", [
-    ["Between", linkName(e)], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)], ["CL states", clStates(e)],
+    ["Between", linkName(e)], ["Connection", isEmbedded(e) ? "embedded, inside the product" : null], ["Speed", speed(e.node.link)], ["Mode", mode(e.node.link)], ["CL states", clStates(e)],
     ["Lanes", laneText(index.get(e.from).node.ports.find(p => p.adapter === e.node.parent_adapter))],
     ["Tunnels", e.tunnels.map(t => t.kind).join(", ") || "none"],
   ], null, linkActions(e));
@@ -2663,10 +2691,11 @@ function selectLink(e) {
 for (const e of edges) {
   const g = add(svg, "g", { class: "edge" });
   add(g, "path", { class: "link", d: line(e) });
+  if (isEmbedded(e)) add(g, "path", { class: "link inner", d: line(e) });
   add(g, "path", { class: "hit", d: line(e) });
   mark(e, g);
   e.open = openable(`link ${e.host.name} ${linkName(e)}`, () => selectLink(e));
-  interactive(g, `Link ${linkName(e)}`, () => [speed(e.node.link), linkName(e), mode(e.node.link)],
+  interactive(g, `Link ${linkName(e)}`, () => [speed(e.node.link), linkName(e), mode(e.node.link), ...(isEmbedded(e) ? [EMBEDDED] : [])],
               e.open);
 }
 for (const e of edges) {
@@ -2790,7 +2819,7 @@ async function updatePower() {
 
 for (const [key, p] of index) {
   const n = p.node;
-  const adapters = n.adapters.map(a => ({ ...a, run: () => registersOf(p.host, n, a.adapter) }));
+  const adapters = n.adapters.map(a => ({ ...a, drom: dromLines(dromAdapter(p.host, n, a.adapter)), run: () => registersOf(p.host, n, a.adapter) }));
   const g = add(svg, "g", { class: `node ${n.kind}` });
   add(g, "rect", { class: "box", x: p.x, y: p.y, width: W, height: H, rx: 6 });
   add(g, "text", { class: "name", x: p.x + 12, y: p.y + 22 }, clip(title(n), 20));
@@ -2801,7 +2830,8 @@ for (const [key, p] of index) {
     if (port.upstream && n.route === 0) continue;
     const x = port.upstream ? p.x : p.x + W;
     const cy = port.upstream ? p.y + H / 2 : portY(p, port.adapter);
-    add(g, "rect", { class: `port${used ? " used" : ""}`, x: x - 4, y: cy - 4, width: 8, height: 8, rx: 2 });
+    const embedded = !port.upstream && dromAdapter(p.host, n, port.adapter).embedded, r = embedded ? 6 : 4;
+    add(g, "rect", { class: `port${used && !embedded ? " used" : ""}`, x: x - r, y: cy - r, width: 2 * r, height: 2 * r, rx: embedded ? r : 2 });
     if (port.lanes === 0) add(g, "path", { class: "off", d: `M${x - 6} ${cy - 6}L${x + 6} ${cy + 6}M${x + 6} ${cy - 6}L${x - 6} ${cy + 6}` });
     if (!port.upstream) add(g, "text", { class: "minor", x: x - 9, y: cy + 4, "text-anchor": "end" }, port.adapter);
   }
@@ -2813,6 +2843,7 @@ for (const [key, p] of index) {
       ["Managed by", n.route !== 0 || typeof n.firmware_cm !== "boolean" ? null : n.firmware_cm ? "firmware" : "driver"],
       ["PCIe authorized", n.authorized === null || n.route === 0 ? null : n.authorized ? "yes" : "no"],
       ["Link", n.link ? `${speed(n.link)} ${mode(n.link)}` : null], ["TMU", n.tmu],
+      ["Preferred tunnel", dromOf(p.host, n)?.single_path],
       ["Runtime PM", powerValue(p, statusText)], ["Suspended", powerValue(p, totalText)],
       ["Controller", (powerOf(p) || {}).controller ? powerValue(p, controllerText) : null],
       ...n.ports.filter(laneText).map(p => [`Port ${p.adapter}`, laneText(p)])],
@@ -2842,13 +2873,17 @@ function drawDp(place) {
     add(g, "path", { class: "shape", d: out ? "M.5 .5H14.5V10H.5Z" : "M.5 1.5H14.5V7.5L11.5 10.5H.5Z" });
     if (out) add(g, "path", { class: "stand", d: "M7.5 10V13M4 13H11" });
     add(g, "text", { class: "minor", x: 18, y: 10 }, a.adapter);
+    const drom = dromAdapter(host, n, a.adapter), { rank } = drom;
+    if (rank?.performance !== undefined) add(g, "text", { class: "minor rank", x: 0, y: 24 }, `rank ${rank.performance}`);
     mark(a, g);
     const use = t ? "in use" : "not in use", plugged = plugText(a);
     interactive(g, `${a.kind} ${n.id} adapter ${a.adapter}, ${plugged || use}`,
-      () => [`${a.kind} ${a.adapter}`, plugged, use], openable(`adapter ${host.name} ${n.id} ${a.adapter}`, () => {
+      () => [`${a.kind} ${a.adapter}`, plugged, use, ...dromLines(drom)], openable(`adapter ${host.name} ${n.id} ${a.adapter}`, () => {
         select(a, a.kind, [["Host", host.name], ["Router", `${title(n)} (${n.id})`], ["Adapter", a.adapter],
           ["State", a.state], ["Monitor", !knowsPlug(a) ? null : a.plugged ? "connected" : "not connected"],
-          ["Tunnel", t ? `${t.src} to ${t.dst}` : "none"]]);
+          ["Tunnel", t ? `${t.src} to ${t.dst}` : "none"],
+          ["Performance rank", rankText(rank?.performance)], ["Power rank", rankText(rank?.power)],
+          ["Preferred order", orderText(rank)], ["MST hub", mstText(rank)], ["Preferred lane", drom.preferred_lane]]);
         registersOf(host, n, a.adapter);
         logOf([host.name]);
       }));
