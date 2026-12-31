@@ -130,6 +130,26 @@ kept.
 The states have UUIDs and other details that identify the devices, and the kernel log
 and trace can have even more. Check them before giving them to anyone else.
 
+## Notifications
+
+The collector can run a program when a test has ended or the kernel of a host has crashed:
+
+```
+$ make run NOTIFY=~/bin/notify-lab
+```
+
+It gets `passed`, `failed` or `crash` and a title as arguments, and the details from the
+standard input. This one sends mail, but only about the problems:
+
+```
+#!/bin/sh
+[ "$1" = passed ] || mail -s "$2" me@example.com
+```
+
+Nothing is sent about tests that were stopped from the page. The details have names of
+the hosts and lines from the kernel log, so take that into account if they are sent
+outside.
+
 ## Expected topology
 
 When everything that should be connected to a host is there, use Save on the "Expected

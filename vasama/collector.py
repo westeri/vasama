@@ -30,8 +30,8 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, counters, database, disks, expected, export, history, image,
-               kernellog, kernels, lab, links, names, page, power, reboot, registers, report, search, states,
-               streams, suspend, switches, tests, traces)
+               kernellog, kernels, lab, links, names, notify, page, power, reboot, registers, report, search,
+               states, streams, suspend, switches, tests, traces)
 from .links import Refused
 
 MAX_STATE = 4 << 20
@@ -132,8 +132,9 @@ class Store:
 class Collector:
     """State of all the hosts. This is used from many threads."""
 
-    def __init__(self, store):
+    def __init__(self, store, notifier=None):
         self.store = store
+        self.notifier = notifier or notify.Notifier()
         self.changed = threading.Condition()
         self.hosts = {}
         self.complete = {}  # Last ones that had tunnels too
@@ -179,6 +180,7 @@ class Collector:
         for run in self.database.interrupt_runs():
             self.database.add_events(time.time(), run["hosts"][0],
                                      [("failed", run["title"], database.INTERRUPTED)])
+            self.notifier.send("failed", f"{run['title']} failed", database.INTERRUPTED)
         self.checking = threading.Lock()
         self.checked = {}  # What was found from each state and trace
         self.problems = {}  # What is shown now
@@ -774,6 +776,9 @@ class Collector:
             self.database.add_events(run.end, run.hosts[0], [(action, run.title, details or f"by {run.who}")])
             self.version += 1
             self.changed.notify_all()
+        if run.outcome != "stopped":  # Somebody is there if it was stopped
+            text = [run.reason, run.summary, f"Started by {run.who} {time.ctime(run.time)}"]
+            self.notifier.send(run.outcome, f"{run.title} {run.outcome}", "\n".join(filter(None, text)))
 
     def find_running(self, number):
         with self.changed:
@@ -1072,6 +1077,8 @@ class Collector:
         """Adds events from the kernel log. Each has its own time."""
         for when, change in changes:
             self.database.add_events(when, name, [change])
+            if change[0] == "error" and time.time() - when < notify.MAX_AGE:
+                self.notifier.send("crash", f"Kernel of {name} crashed", f"{change[2]}\n{time.ctime(when)}")
         if changes:
             with self.changed:
                 self.version += 1
@@ -1736,8 +1743,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class Server(http.server.ThreadingHTTPServer):
-    def __init__(self, address, store):
-        self.collector = Collector(store)
+    def __init__(self, address, store, notifier=None):
+        self.collector = Collector(store, notifier)
         self.certificate = store.certificate.read_bytes()
         self.password = store.password.read_bytes().strip()
         store.create_change_password()
@@ -1786,7 +1793,7 @@ def run(args):
     if not store.certificate.exists():
         create(argparse.Namespace(directory=args.directory, name=None))
     try:
-        server = Server((args.address, args.port), store)
+        server = Server((args.address, args.port), store, notify.Notifier(args.notify))
     except (OSError, ValueError, sqlite3.Error) as err:
         sys.exit(f"Error: {err}")
     url = certificates.url(store.certificate, args.port)

@@ -762,9 +762,12 @@ class Runs(unittest.TestCase):
 
     def test_disk(self):
         self.connect_disks()
+        notified = []
+        self.collector.notifier.send = lambda *values: notified.append(values[:2])
         self.answer = lambda name, command: {"disks": [self.disk()]}
         run = self.run_test("disk", hosts=["lab1"], seconds=15)
         self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(notified, [("passed", "Test tunneled disks of lab1 passed")])
         self.assertEqual(run["summary"], "2.0 GB read, Speed of nvme0n1 (0000:01:00.0) of lab1 8 – 8 Gb/s")
         self.assertEqual(self.commands, [("lab1", {"operation": "read-disks", "seconds": s}) for s in (10, 5)])
 

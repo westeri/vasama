@@ -239,7 +239,7 @@ class Network(unittest.TestCase):
 
     def test_first_run(self):
         directory = self.directory / "new"
-        args = types.SimpleNamespace(directory=directory, address="127.0.0.1", port=0)
+        args = types.SimpleNamespace(directory=directory, address="127.0.0.1", port=0, notify=None)
         with (unittest.mock.patch.object(collector.Server, "serve_forever") as serve,
               contextlib.redirect_stdout(io.StringIO()),
               contextlib.redirect_stderr(io.StringIO()) as output):

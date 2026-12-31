@@ -619,6 +619,8 @@ class Live(test_network.Network):
         def crashes(query=""):
             return json.loads(self.get(f"/api/crashes{query}")[1])
 
+        notified = []
+        self.server.collector.notifier.send = lambda *values: notified.append(values[:2])
         self.send(self.client, test_network.host())
         send("a", 0, "thunderbolt 0-1: new device found", 6)
         self.assertEqual(self.checks()["findings"], [])
@@ -637,7 +639,10 @@ class Live(test_network.Network):
         self.assertEqual([(f["host"], f["count"]) for f in found["findings"]], [("lab2", 2)])
         self.assertEqual(crashes(f"?after={found['last']}")["findings"], [])
         self.assertEqual(self.get("/api/crashes?after=x")[0], 400)
-        send("a", 4, "BUG: foo")
+        self.assertEqual(notified, [])
+        for i in (4, 5):
+            send("a", i, "BUG: foo")
+        self.assertEqual(notified, [("crash", "Kernel of lab2 crashed")])
         # Each of them is in the history only once.
         def events():
             return [(e["action"], e["what"], e["details"])

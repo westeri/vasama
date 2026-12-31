@@ -87,6 +87,9 @@ def add_collector(commands):
     command = commands.add_parser("run", help="run the collector")
     command.add_argument("-a", "--address", default="", help="address to listen, all by default")
     command.add_argument("-p", "--port", type=int, default=8443)
+    command.add_argument("-n", "--notify", metavar="PROGRAM",
+                         help="run this when a test has ended or a kernel crashed, with passed, failed or crash and "
+                              "a title as arguments, and the details in the standard input")
     command.set_defaults(run=collector("run"))
 
     command = commands.add_parser("reset", help="remove everything that has been collected")

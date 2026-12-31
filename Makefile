@@ -16,8 +16,12 @@ WRITES ?=
 # the saved states with it, everything else works without.
 TBTOOLS ?= $(HOME)/devel/tbtools/target/release
 
+# Program that is run when a test has ended or a kernel crashed, see README.md
+NOTIFY ?=
+
 run:
-	@PYTHONPATH="$(TBTOOLS)$(if $(PYTHONPATH),:$(PYTHONPATH))" $(PYTHON) -B -m vasama collector run
+	@PYTHONPATH="$(TBTOOLS)$(if $(PYTHONPATH),:$(PYTHONPATH))" $(PYTHON) -B -m vasama collector run \
+		$(if $(NOTIFY),--notify "$(NOTIFY)")
 
 # Saved states to show, and the page that is created of them
 STATE ?=
