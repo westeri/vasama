@@ -247,7 +247,9 @@ def create_page(tunnels):
     data = lab.combine([host(tunnels)])
     data["log"] = [{"host": "alpha", "time": 1, "timestamp": 1, "level": 6, "text": "hello from the kernel"}]
     data["checks"] = [{"host": "alpha", "findings": [problem("something is wrong"), {**problem("wrong entry"), "drom": 120}], "skipped": [], "trace": None,
-                       "rules": None}]
+                       "rules": {"routers": 2, "skipped": 0, "rules": [
+                           {"rule": "It works", "section": "1.2", "target": "router", "checked": 2, "failed": n, "problems": []}
+                           for n in (0, 1)]}}]
     data["registers"] = [{"host": "alpha", "device": "0-0", "uuid": host([])["nodes"][0]["uuid"], "adapter": 5,
                           "space": "path", "retimer": None, "time": 1, "registers": []}]
     data["registers"].append({**data["registers"][0], "adapter": 0, "space": "drom", "registers": [
@@ -261,7 +263,10 @@ def create_report():
     run = {"id": 3, "time": 5, "end": 8, "test": "reset", "who": "user", "title": "Test reset of alpha", "link": {},
            "hosts": ["alpha"], "settings": {}, "outcome": "failed", "reason": "it is gone", "summary": "1 of 2",
            "results": {"kernels": {"alpha": "7.4.0"}, "failures": [], "kernel": [], "values": [
-               {"label": "Time", "unit": "s", "time": 6, "value": 2.5}]}}
+               *({"label": "Time", "unit": "s", "time": 6, "value": v} for v in (2.5, 3)),
+               {"label": "Speed", "unit": "Gb/s", "time": 6, "value": 9}], "spec": {"skipped": 0, "untraced": {}, "rules": [
+                   {"rule": f"Rule {i}", "section": "1.2", "target": "router", "checked": 1, "failed": 0, "problems": []}
+                   for i in range(40)]}}}
     packet = {"time": 7, "sent": True, "type": "Read Request", "dropped": False, "domain": 0, "route": "0",
               "adapter": None, "space": "Router", "offset": 4, "name": "ROUTER_CS_4", "task": "x", "registers": []}
     data.update({
@@ -533,11 +538,23 @@ class Page(unittest.TestCase):
                 self.click(f"#tab-{tab}")
                 self.assertIn(text, self.texts(f"#{tab}")[0])
         self.click("#tab-tests")
+        self.assertEqual(self.texts("#runs .mark.failed"), ["✗"])
         self.click("#tests tbody tr")
         self.assertIn("Test reset of alpha", self.texts("#change-title"))
         self.assertIn("it is gone", self.texts("#change-status")[0])
         self.assertEqual(self.texts("#change-form button"), [])
-        self.assertEqual(len(self.texts("#change-margins svg")), 1)
+        # There is no chart of the one that was measured only once.
+        self.assertEqual(self.texts("#change-margins .charts p"), ["Time, s"])
+        self.assertEqual(self.texts("#run-values td:first-child"), ["Time", "Speed"])
+        # The title and the button are there even if the rest needs to be scrolled.
+        for top in (0, 100000):
+            self.assertEqual(self.browser.run("""
+                const dialog = document.getElementById("change"), box = dialog.getBoundingClientRect();
+                dialog.scrollTop = arguments[0];
+                return [dialog.scrollHeight > dialog.clientHeight, ...["change-title", "change-cancel"].map(id => {
+                    const e = document.getElementById(id).getBoundingClientRect();
+                    return e.top >= box.top && e.bottom <= box.bottom;
+                })]""", top), [True, True, True])
         # The log is what an event opens.
         self.click("#change-cancel")
         self.click("#tab-history")
@@ -795,6 +812,12 @@ class Page(unittest.TestCase):
             "allocated_up": 900, "link_rate": 8100, "estimated": 5, "lanes": 4, "port_number": 3, "tx_rate": "Gen 2"}),
             [["Allocated up", "900 Mb/s"], ["Link rate", "8100 Mb/s"], ["Estimated", "5 Mb/s"], ["Lanes", 4],
              ["Port number", 3], ["Tx rate", "Gen 2"]])
+
+    def test_rules(self):
+        self.open()
+        self.assertEqual(self.texts("#rules summary"),
+                         ["2 rules of the USB4 specification in 2 routers · ✗ 1 failed · ✓ 1 passed"])
+        self.assertEqual([self.texts(f"#rules .mark.{result}") for result in ("failed", "passed")], [["✗"], ["✓"]])
 
     def test_problem_in_drom(self):
         """The entry is shown even if it was filtered out."""

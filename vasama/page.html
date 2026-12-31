@@ -181,8 +181,11 @@ dialog.wide { width: min(640px, calc(100vw - 32px)); }
 dialog.whole { width: min(1240px, calc(100vw - 32px)); }
 #change-margins .tests { display: flex; flex-wrap: wrap; gap: 8px 32px; }
 #change-margins .tests > div { flex: 1 1 420px; min-width: 0; }
+#change-margins .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 8px 32px; }
 #change-margins text.note { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }
 dialog::backdrop { background: #07152580; }
+/* These are always there, only what is between them is scrolled. */
+dialog h2 { position: sticky; top: -18px; z-index: 1; margin: -18px -18px 0; padding: 18px 18px 8px; background: var(--surface); }
 dialog p { margin: 0 0 12px; }
 dialog label { display: grid; gap: 4px; color: var(--ink-2); }
 dialog label + label { margin-top: 10px; }
@@ -229,7 +232,8 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 #change-form label[hidden] { display: none; }
 #change-form .warning { margin: 8px 0 0; }
 dialog input:disabled { opacity: .5; }
-dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+dialog .buttons { position: sticky; bottom: -18px; z-index: 1; display: flex; justify-content: flex-end; gap: 8px; margin: 16px -18px -18px;
+                  padding: 12px 18px; background: var(--surface); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; }
 dialog .bad { color: var(--bad); }
 :is(#change-margins, #trends) svg { display: block; width: 100%; height: auto; margin-top: 6px; }
 :is(#change-margins, #trends) text { font-size: 12px; fill: var(--ink-2); }
@@ -373,6 +377,10 @@ tr:has(+ .paths) td { border-bottom: 0; }
 .problems .warning td:first-child { color: var(--busy); }
 #rules { margin-top: 14px; }
 #rules summary { cursor: pointer; color: var(--ink-2); }
+.mark { font-weight: 600; }
+.mark.passed { color: var(--good); }
+.mark.failed { color: var(--bad); }
+.mark.warning { color: var(--busy); }
 .rules { margin-top: 6px; }
 .rules td { vertical-align: top; }
 .rules td:not(:last-child) { white-space: nowrap; }
@@ -598,6 +606,17 @@ function add(parent, name, attrs = {}, text) {
   if (text !== undefined && text !== null) e.textContent = text;
   parent.append(e);
   return e;
+}
+// Only the mark has the color so that the text is easy to read.
+const MARKS = { passed: "✓", failed: "✗", warning: "⚠" };
+function marked(result, text) {
+  const found = document.createDocumentFragment();
+  if (result in MARKS) {
+    add(found, "span", { class: `mark ${result}` }, MARKS[result]);
+    found.append(" ");
+  }
+  found.append(text);
+  return found;
 }
 
 const KINDS = [
@@ -2200,21 +2219,26 @@ function valueLines(svg, high, y, left, right) {
     add(svg, "text", { x: left - 8, y: y(v) + 4, "text-anchor": "end" }, `${+v.toPrecision(3)}`);
   }
 }
-// Everything that the test measured, each kind in its own chart in the order they were measured.
+// Everything that the test measured, each kind in its own chart in the order they were measured. One
+// value is only in the table.
 function drawValues(values) {
   const box = $("change-margins"), kinds = new Map(), rows = [];
   box.replaceChildren();
   for (const v of values) kinds.set(v.label, [...(kinds.get(v.label) || []), v]);
+  const charts = add(box, "div", { class: "charts" });
+  $("change").classList.toggle("whole", [...kinds.values()].filter(found => found.length > 1).length > 1);
   for (const [label, found] of kinds) {
     const { unit } = found[0], sorted = found.map(v => v.value).sort((a, b) => a - b), text = v => `${+v.toPrecision(3)} ${unit}`;
     rows.push({ cells: [label, `${found.length}`, text(sorted[0]), text(usual(sorted)), text(sorted.at(-1))] });
-    add(box, "p", {}, `${label}, ${unit}`);
+    if (found.length < 2) continue;
+    const chart = add(charts, "div");
+    add(chart, "p", {}, `${label}, ${unit}`);
     const W = 600, LEFT = 44, RIGHT = 24, TOP = 10, BOTTOM = 130, high = sorted.at(-1) * 1.1 || 1;
-    const x = i => found.length > 1 ? LEFT + 8 + i / (found.length - 1) * (W - LEFT - RIGHT - 16) : (LEFT + W - RIGHT) / 2, y = v => BOTTOM - v / high * (BOTTOM - TOP);
-    const svg = add(box, "svg", { viewBox: `0 0 ${W} ${BOTTOM + 22}`, role: "img", "aria-label": `${label}, the lowest and highest are in the table` });
+    const x = i => LEFT + 8 + i / (found.length - 1) * (W - LEFT - RIGHT - 16), y = v => BOTTOM - v / high * (BOTTOM - TOP);
+    const svg = add(chart, "svg", { viewBox: `0 0 ${W} ${BOTTOM + 22}`, role: "img", "aria-label": `${label}, the lowest and highest are in the table` });
     valueLines(svg, high, y, LEFT, W - RIGHT);
-    for (const i of new Set([0, found.length - 1])) add(svg, "text", { x: x(i), y: BOTTOM + 18, "text-anchor": "middle" }, `${i + 1}`);
-    if (found.length > 1) add(svg, "path", { class: "over-time", d: `M${found.map((v, i) => `${x(i)} ${y(v.value)}`).join("L")}` });
+    for (const i of [0, found.length - 1]) add(svg, "text", { x: x(i), y: BOTTOM + 18, "text-anchor": "middle" }, `${i + 1}`);
+    add(svg, "path", { class: "over-time", d: `M${found.map((v, i) => `${x(i)} ${y(v.value)}`).join("L")}` });
     found.forEach((v, i) => add(add(svg, "circle", { class: "point", cx: x(i), cy: y(v.value), r: found.length > 60 ? 2 : 4 }), "title", {}, `${i + 1}, ${marginTime(v.time)}: ${text(v.value)}`));
   }
   if (rows.length) {
@@ -3385,10 +3409,10 @@ function drawRules(box) {
   details.addEventListener("toggle", () => {
     try { details.open ? sessionStorage.setItem("rules", "1") : sessionStorage.removeItem("rules"); } catch { }
   });
-  add(details, "summary", {}, [
-    `${count(rules.length, "rule")} of the USB4 specification in ${count(found.reduce((n, r) => n + r.routers, 0), "router")}`,
-    failed.length ? `✗ ${failed.length} failed` : null, `✓ ${passed.length} passed`,
-    others.length ? `${others.length} had nothing to check` : null].filter(Boolean).join(" · "));
+  const summary = add(details, "summary");
+  [`${count(rules.length, "rule")} of the USB4 specification in ${count(found.reduce((n, r) => n + r.routers, 0), "router")}`,
+   failed.length ? marked("failed", `${failed.length} failed`) : null, marked("passed", `${passed.length} passed`),
+   others.length ? `${others.length} had nothing to check` : null].filter(Boolean).forEach((text, i) => summary.append(i ? " · " : "", text));
   ruleTable(details, [...failed, ...passed, ...others]);
 }
 if (lab.checks) {
@@ -4709,10 +4733,9 @@ async function showRuns() {
   let runs;
   try { runs = live ? await readJson("/api/runs") : lab.runs; } catch (err) { $("runs").textContent = `Could not get the tests: ${err.message}`; return; }
   if (live && past !== null) runs = runs.filter(r => r.time <= past);
-  const marks = { passed: "✓ ", failed: "✗ ", interrupted: "⚠ " };
   table("runs", ["Started", "Test", "Result", "Measured", "Time"], runs.map(r => ({
     what: r, run: () => openRun(r.id),
-    cells: [marginTime(r.time), r.title, (r.outcome === "passed" && r.reason ? "⚠ " : marks[r.outcome] || "") + outcomeText(r), r.summary || "–",
+    cells: [marginTime(r.time), r.title, marked(r.outcome === "passed" && r.reason || r.outcome === "interrupted" ? "warning" : r.outcome, outcomeText(r)), r.summary || "–",
             r.end ? duration(r.end - r.time) : "–"],
   })), "No tests have been run. Select a link or a host to start one.");
   if (!live || !runs.length) return;
@@ -4763,8 +4786,10 @@ function drawKernels({ kernels, tests }) {
       const td = add(tr, "td", {}, cell ? "" : "–");
       if (!cell) continue;
       const { runs, passed, failed, measured } = cell;
-      const text = [passed && `✓ ${passed} passed`, failed && `✗ ${failed} failed`, runs.length - passed - failed && `${runs.length - passed - failed} not finished`];
-      add(td, "button", { type: "button", title: "Show the latest one of these" }, text.filter(Boolean).join(", ")).addEventListener("click", () => openRun(runs[0]));
+      const others = runs.length - passed - failed, button = add(td, "button", { type: "button", title: "Show the latest one of these" });
+      [passed && marked("passed", `${passed} passed`), failed && marked("failed", `${failed} failed`), others && `${others} not finished`]
+        .filter(Boolean).forEach((text, i) => button.append(i ? ", " : "", text));
+      button.addEventListener("click", () => openRun(runs[0]));
       for (const m of measured) {
         const range = m.lowest === m.highest ? "" : ` (${digits(m.lowest)} – ${digits(m.highest)})`;
         add(td, "div", { class: m.worse ? "lower" : "", title: `Measured ${count(m.count, "time")}` },
