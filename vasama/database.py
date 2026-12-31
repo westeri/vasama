@@ -687,7 +687,10 @@ class Database:
                 (host, round(after, 1), *[f"({device})"] * 2)).fetchone()[0]
 
     def warnings(self, host, time):
-        """Returns warnings and worse from the boot that was running at the given time."""
+        """Returns warnings and worse from the boot that was running at the given time.
+
+        The kernel command line is there too.
+        """
         with self.lock:
             rows = self.connection.execute(
                 "SELECT id, (SELECT time - timestamp FROM log WHERE boot = boots.id ORDER BY seq LIMIT 1) "
@@ -696,8 +699,9 @@ class Database:
             if not started:
                 return []
             found = self.connection.execute(
-                "SELECT time, timestamp, text FROM log WHERE boot = ? AND time <= ? AND level <= ? "
-                "ORDER BY seq", (max(started)[1], time, kernellog.WARNING)).fetchall()
+                "SELECT time, timestamp, text FROM log WHERE boot = ? AND time <= ? "
+                "AND (level <= ? OR text LIKE 'Kernel command line: %') ORDER BY seq",
+                (max(started)[1], time, kernellog.WARNING)).fetchall()
         return [dict(zip(("time", "timestamp", "text"), row)) for row in found]
 
     def warnings_after(self, number):

@@ -49,6 +49,32 @@ RUNNING = re.compile(r",? CPU#\d+: .*$|\bCPU: \d+ PID: \d+ (at )?")
 # Many lines are printed about the same crash.
 SAME_CRASH = 1
 
+COMMAND_LINE = "Kernel command line: "
+OFF = ("0", "n", "N", "f", "F", "off", "Off", "OFF")
+# Options that change how the links and tunnels work, so results of the tests can be different because
+# of these. None means any value.
+OPTIONS = {
+    "pcie_aspm": (("off",), "PCIe links do not use low power states"),
+    "pcie_aspm.policy": (("performance",), "PCIe links do not use low power states"),
+    "pcie_port_pm": (("off",), "PCIe ports are not suspended, so the routers may not be either"),
+    "pcie_ports": (("compat",), "devices behind the PCIe tunnels can be plugged only before the boot"),
+    "usbcore.autosuspend": (("-1",), "USB devices are not suspended, so the routers may not be either"),
+    "intel_idle.max_cstate": (None, "the CPU does not use all of its low power states"),
+    "processor.max_cstate": (None, "the CPU does not use all of its low power states"),
+    "cpuidle.off": (("1",), "the CPU does not use low power states"),
+    "idle": (("poll", "halt", "nomwait"), "the CPU does not use all of its low power states"),
+    "intel_iommu": (("off",), "devices behind the PCIe tunnels can access all of the memory"),
+    "amd_iommu": (("off",), "devices behind the PCIe tunnels can access all of the memory"),
+    "iommu": (("off",), "devices behind the PCIe tunnels can access all of the memory"),
+    "thunderbolt.clx": (OFF, "USB4 links do not use low power states"),
+    "thunderbolt.host_reset": (OFF, "tunnels that the firmware created are not removed when the driver starts"),
+    "thunderbolt.xdomain": (OFF, "links to other hosts are not used"),
+    "thunderbolt.bw_alloc_mode": (OFF, "DisplayPort bandwidth allocation is not used"),
+    "thunderbolt.alpm": (OFF, "low power states of DisplayPort are not used"),
+    "thunderbolt.asym_threshold": (None, "links become asymmetric at a different bandwidth"),
+    "thunderbolt.dma_credits": (None, "links between the hosts can be slower or faster"),
+}
+
 
 class Skipped(Exception):
     """The check could not be run."""
@@ -543,10 +569,29 @@ def kernel_findings(name, messages):
     return list(reversed(found.values()))
 
 
+def option_findings(name, messages):
+    """Returns options in the kernel command line that can change results of the tests."""
+    line = next((m for m in messages if m["text"].startswith(COMMAND_LINE)), None)
+    if not line:
+        return []
+    used = {}
+    for word in line["text"].removeprefix(COMMAND_LINE).split():
+        if word == "--":  # The rest are for init
+            break
+        option, _, value = word.partition("=")
+        # The last one is used if there are many.
+        used[option.replace("-", "_")] = word, value.strip('"')
+    return [{**finding("note", f"{word} is in the kernel command line, {OPTIONS[option][1]}", None, None,
+                       timestamp=line["timestamp"]), "host": name, "node": None, "time": line["time"]}
+            for option, (word, value) in used.items()
+            if option in OPTIONS and (OPTIONS[option][0] is None or value in OPTIONS[option][0])]
+
+
 def add_kernel(result, messages):
     """Returns the result with what is found from the kernel log."""
     # These are first because nothing else can be trusted after a crash.
-    return {**result, "findings": kernel_findings(result["host"], messages) + result["findings"]}
+    return {**result, "findings": kernel_findings(result["host"], messages) + option_findings(result["host"], messages)
+            + result["findings"]}
 
 
 def lost_entries(state):

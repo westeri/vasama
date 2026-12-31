@@ -431,6 +431,29 @@ def messages(*lines):
     return [{"time": 1000 + t, "timestamp": t, "level": 4, "text": text} for t, text in lines]
 
 
+class Options(unittest.TestCase):
+    def find(self, line):
+        lines = messages((0, "Linux version"), (1, f"Kernel command line: {line}"), (2, "WARNING: x"))
+        return [f["message"].split(" is in ")[0] for f in checks.option_findings("host", lines)]
+
+    def test_options(self):
+        self.assertEqual(self.find("root=/dev/sda2 quiet thunderbolt.dyndbg=+p thunderbolt.clx=1 pcie_aspm=force"), [])
+        self.assertEqual(self.find("quiet pcie_aspm=off thunderbolt.clx=0 thunderbolt.host-reset=n intel_idle.max_cstate=1"),
+                         ["pcie_aspm=off", "thunderbolt.clx=0", "thunderbolt.host-reset=n", "intel_idle.max_cstate=1"])
+        # The last one is used, and init gets the ones that are after the dashes.
+        self.assertEqual(self.find("thunderbolt.clx=0 thunderbolt.clx=1 -- pcie_aspm=off"), [])
+        self.assertEqual(checks.option_findings("host", []), [])
+
+    def test_order(self):
+        result = {"host": "host", "findings": ["registers"]}
+        lines = messages((1, "Kernel command line: pcie_aspm=off"), (2, "WARNING: x"))
+        first, second, third = checks.add_kernel(result, lines)["findings"]
+        self.assertEqual((first["message"], third), ("WARNING: x", "registers"))
+        self.assertEqual((second["severity"], second["host"], second["time"], second["node"]), ("note", "host", 1001, None))
+        # This is not something that the kernel reports.
+        self.assertEqual(len(checks.kernel_findings("host", lines)), 1)
+
+
 class Kernel(unittest.TestCase):
     def find(self, *lines):
         return [(f["severity"], f["timestamp"], f["count"], f["message"])
@@ -659,6 +682,10 @@ class Live(test_network.Network):
         self.assertEqual(self.checks()["findings"], [])
         found = checks.kernel_findings("lab2", self.database.warnings("lab2", now - 50))
         self.assertEqual([(f["message"], f["count"]) for f in found], [("BUG: y", 1), ("WARNING: x", 1)])
+        # The command line is found from the current boot only.
+        for boot, option in (("c", "quiet"), ("d", "pcie_aspm=off")):
+            self.database.add_log("lab2", boot, [{"seq": 0, **message(now - 10 + (boot == "d"), 1, f"Kernel command line: {option}"), "level": 5}])
+            self.assertEqual(len(checks.option_findings("lab2", self.database.warnings("lab2", now))), int(boot == "d"))
         # Nothing is known about this one.
         agent.send_crashes(self.client, [[message(now - 5000, 60, "BUG: z")]])
         self.assertEqual(events(), [("error", "BUG: y"), ("error", "BUG: z")])
