@@ -1207,20 +1207,26 @@ class Runs(unittest.TestCase):
 
     # Swap test
 
-    def swap(self, wakes=False, finds=lambda port: port, test="swap", seconds=10, **settings):
-        """The host sees only after the resume what was changed during the sleep."""
+    def swap(self, wakes=False, finds=lambda port: port, test="swap", seconds=10, late=0, free=(), **settings):
+        """The host sees only after the resume what was changed during the sleep.
+
+        Late is how many times there is no link when port 2 is connected. Free are more ports that have nothing.
+        """
         self.connect()
         self.add_switch()
         self.send("b", host(PEER_UUID, adapter=3))
         dock, disk = device("0-1", "dock"), device("0-301", "disk", parent="0-1", adapter=3)
         hub = {**device("0-1", "hub"), "name": "Hub"}
-        behind = {None: [], "1": [dock, disk], "2": [hub]}
+        behind = {None: [], "1": [dock, disk], "2": [hub], **{port: [] for port in free}}
+        self.collector.switches["one"].ports += tuple(free)
         sleeping, changed = threading.Event(), threading.Event()
         self.used = []
 
         def connect(port):
             self.used.append((port, sleeping.is_set()))
             found = finds(port) if sleeping.is_set() else port
+            if port == "2" and sum(p == "2" for p, _ in self.used) <= late:
+                found = None
             self.now["a"] = host(HOST_UUID, *behind[found])
             if not sleeping.is_set():
                 self.send("a", self.now["a"])
@@ -1241,7 +1247,7 @@ class Runs(unittest.TestCase):
         self.collector.places = {"one": {"1": {"host": "lab1", "node": "0-0", "adapter": 1}}}
         self.used.clear()
         with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.2, MIDDLE=0.005),
-              unittest.mock.patch.multiple(swap_test, QUIET=0.03, SETTLE=0)):
+              unittest.mock.patch.multiple(swap_test, QUIET=0.03, SETTLE=0, INTERVAL=0.01, BACK_TIME=0.2)):
             return self.run_test(test, switch="one", **({} if seconds is None else {"seconds": seconds}), **settings)
 
     def test_swap(self):
@@ -1252,6 +1258,29 @@ class Runs(unittest.TestCase):
         self.assertEqual({v["label"] for v in run["results"]["values"]},
                          {"Resume of lab1", "Time until the new devices are there"})
         self.assertEqual(self.collector.lab()["switches"][0]["place"], {"host": "lab1", "node": "0-0", "adapter": 1})
+
+    def test_swap_link_is_late(self):
+        """What was not there in the beginning would be wrong when it comes later."""
+        run = self.swap(count=2, late=1)
+        self.assertEqual((run["outcome"], run["reason"], run["summary"]), ("passed", "", "2 of 2 swaps"))
+        self.assertEqual(self.used[:4], [("2", False), ("1", False), ("2", False), ("1", False)])
+
+    def test_swap_nothing_behind_port(self):
+        """The host is not suspended if a port that was asked for has nothing, or only one is left."""
+        for ports, reason in ((["1", "2"], "nothing was found behind port 2"),
+                              (None, "only port 1 has something behind it")):
+            with self.subTest(ports=ports):
+                run = self.swap(count=2, late=10, ports=ports)
+                self.assertEqual((run["outcome"], run["reason"]), ("failed", reason))
+                self.assertEqual(self.used[-1], ("1", False))
+                self.assertFalse(any(slept for _, slept in self.used))
+
+    def test_swap_free_ports(self):
+        """These are not used if all of the ports are, but it is told."""
+        run = self.swap(count=2, free=("3", "4"))
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(run["summary"], "2 of 2 swaps, nothing behind port 3 and 4")
+        self.assertEqual([port for port, slept in self.used if slept], ["2", "1"])
 
     def test_swap_old_devices_stay(self):
         run = self.swap(count=1, finds=lambda port: "1")

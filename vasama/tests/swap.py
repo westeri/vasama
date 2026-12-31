@@ -5,7 +5,7 @@ import time
 
 from .. import suspend
 from ..links import Refused
-from ..runs import SETTLE, Choice, Failure, Flag, Number, Ports, SwitchRun
+from ..runs import BACK_TIME, INTERVAL, SETTLE, Choice, Failure, Flag, Number, Ports, SwitchRun
 
 QUIET = 10  # Nothing more comes after this
 
@@ -22,7 +22,7 @@ class SwapTest(SwitchRun):
     settings = (
         Number("count", "Times", 5, ("-n", "--count"), "how many times, 5 by default", 1, 10000,
                [(1, "Once"), *((n, f"{n} times") for n in (5, 10, 20, 50, 100))]),
-        Ports("ports", "Ports", ("--ports",), "ports to use in this order, all of them by default"),
+        Ports("ports", "Ports", ("--ports",), "ports to use in this order, all that have something by default"),
         Number("seconds", "Sleep", 20, ("-t", "--time"), "how long to sleep, 20 by default", 10, suspend.MAX_SECONDS,
                [(10, "10 seconds"), (20, "20 seconds"), (60, "1 minute"), (300, "5 minutes")], metavar="SECONDS"),
         Choice("state", "State", [("s2idle", "Suspend to idle"), ("deep", "Deep (S3)")],
@@ -49,7 +49,7 @@ class SwapTest(SwitchRun):
             raise Refused("this needs at least two ports")
         super().__init__(collector, data, switch, settings, who)
         self.first = self.current = switch["port"]
-        self.results.update(done=0, woken=0)
+        self.results.update(done=0, woken=0, empty=[])
 
     def execute(self):
         try:
@@ -72,7 +72,39 @@ class SwapTest(SwitchRun):
             expected[port] = self.wait_settled(QUIET)
         if all(e.keys() == expected[self.ports[0]].keys() for e in expected.values()):
             raise Failure("the same devices are there with all the ports")
+        always = set.intersection(*(set(e) for e in expected.values()))
+        for port in list(self.ports):
+            if expected[port].keys() == always:
+                found = self.find_late(port, set().union(*expected.values()))
+                if found:
+                    expected[port] = found
+                else:
+                    self.leave_out(port)
+        if len(self.ports) < 2:
+            raise Failure(f"only port {self.ports[0]} has something behind it")
         return expected
+
+    def leave_out(self, port):
+        """The ports that were asked for must have something, but some can be free if all of them are used."""
+        if self.settings["ports"] is not None:
+            raise Failure(f"nothing was found behind port {port}")
+        self.ports = [p for p in self.ports if p != port]
+        with self.lock:
+            self.results["empty"].append(port)
+
+    def find_late(self, port, known):
+        """Sometimes it takes long until the link is up. It would come in the middle of the test.
+
+        Returns None if nothing comes.
+        """
+        self.show(f"Nothing behind port {port} yet, waiting…", 0)
+        self.select(port)
+        end = time.monotonic() + BACK_TIME
+        while self.connected(self.collector.topology()).keys() <= known:
+            if time.monotonic() > end:
+                return None
+            self.wait(INTERVAL)
+        return self.wait_settled(QUIET)
 
     def swap(self, text, part, half, old, new, expected):
         if self.current != old:  # The previous one failed
@@ -103,6 +135,7 @@ class SwapTest(SwitchRun):
         self.current = port
 
     def summarize(self):
-        woken = self.results["woken"]
+        woken, empty = self.results["woken"], self.results["empty"]
         return f"{self.results['done']} of {self.settings['count']} swaps" + (
-            f", {woken} of them woke up the host" if woken else "")
+            f", {woken} of them woke up the host" if woken else "") + (
+            f", nothing behind port {' and '.join(empty)}" if empty else "")

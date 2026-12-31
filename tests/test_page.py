@@ -765,6 +765,21 @@ class Page(unittest.TestCase):
         self.open()  # The live one asks for changes all the time
         self.server.asked.clear()
 
+    def test_switch_ports(self):
+        """The free ports are left out only if none of the ports was picked."""
+        self.open()
+        self.browser.run("""const script = document.createElement("script");
+            script.textContent = `{
+              const test = { name: "swap", title: "Test swap of", text: "", settings: [{ kind: "ports", name: "ports" }] };
+              const action = switchTest(test, { name: "one", ports: ["1", "2", "3"] }), box = add(document.body, "div");
+              action.form(box);
+              window.sent = [action.settings().ports];
+              box.querySelectorAll("input")[1].checked = false;
+              window.sent.push(action.settings().ports);
+            }`;
+            document.body.append(script)""")
+        self.assertEqual(self.browser.run("return window.sent"), [None, ["1", "3"]])
+
     def test_outlets(self):
         """The power can be cut also when the host does not answer."""
         def show(on, error="", **values):

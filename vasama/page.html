@@ -4974,7 +4974,11 @@ function switchTest(t, s) {
       }) : [];
       action.form(box);
     },
-    settings: () => ({ ...action.settings(), ...(ports && { [ports.name]: inputs.filter(([, input]) => input.checked).map(([port]) => port) }) }),
+    settings: () => {
+      const used = inputs.filter(([, input]) => input.checked).map(([port]) => port);
+      // The free ones are left out only if these were not picked.
+      return { ...action.settings(), ...(ports && { [ports.name]: used.length === inputs.length ? null : used }) };
+    },
   };
 }
 async function useSwitch(s, port, name, toggles, text) {
