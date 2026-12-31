@@ -415,6 +415,27 @@ class Page(unittest.TestCase):
         self.open()  # The live one asks for changes all the time
         self.server.asked.clear()
 
+    def test_reload(self):
+        """The host and the filter of the log are the same after the live page is loaded again."""
+        data = lab.combine([{**host(TUNNELS), "online": True, "last_seen": 0, "expected": None,
+                             "state": {"id": 1, "time": 1, "reason": "change"}}])
+        data |= {"sequence": "x-1", "log": [], "checks": [], "registers": [], "names": names.find(data["hosts"])}
+        self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+        self.open("/live")
+        self.assertFalse(any("/api/runs" in path for path in self.server.asked))  # Only when they are shown
+        self.browser.run("""addEventListener("pagehide", () => {
+            sessionStorage.removeItem("opened");
+            sessionStorage.setItem("log", JSON.stringify({ hosts: ["alpha"], level: "4", text: "usb", time: 5 }));
+        })""")
+        self.browser.reload()
+        self.browser.drawn()
+        self.assertEqual(self.texts("#details h2"), ["alpha"])
+        self.assertEqual(self.browser.run("return document.getElementById('log-text').value"), "usb")
+        self.click("#tab-tests")
+        self.assertTrue(any("/api/runs" in path for path in self.server.asked))
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
+
     def test_compare_ends(self):
         """Registers of both ends of a link next to each other."""
         def register(name, **fields):

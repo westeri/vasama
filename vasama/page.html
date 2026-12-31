@@ -607,6 +607,11 @@ function add(parent, name, attrs = {}, text) {
   parent.append(e);
   return e;
 }
+const regClock = time => {
+  const t = new Date(time * 1000);
+  return t.toDateString() === new Date().toDateString() ? t.toLocaleTimeString([], { hour12: false })
+                                                       : t.toLocaleString([], { hour12: false });
+};
 // Only the mark has the color so that the text is easy to read.
 const MARKS = { passed: "✓", failed: "✗", warning: "⚠" };
 function marked(result, text) {
@@ -652,6 +657,10 @@ const W = 190, H = hasDp ? 92 : 72, ROW = H + 36, PAD = 14, HEAD = 50;
 const SIDE = 34;  // Room for the retimers of a device next to the router
 const LANE = 26;  // Height of a loop below the routers
 const index = new Map(), edges = [], tunnels = [];
+// Link that is at the adapter of the node, either end of it if there is a host at both.
+const isAt = (e, key, adapter) => (e.from === key && e.node.parent_adapter === adapter) ||
+  (!!e.other && e.to === key && e.other.parent_adapter === adapter);
+const edgeAt = (key, adapter) => edges.find(e => isAt(e, key, adapter));
 let width = 0, y = 16;
 const between = lab.connections.filter(c => c.length === 2).map(ends => ends.map(e => {
   const host = lab.hosts.find(h => h.name === e.host);
@@ -944,6 +953,7 @@ function expand(on) {
 }
 $("expand").addEventListener("click", () => expand(!expanded));
 let tab = null;
+let runsShown = false;
 function openTab(name) {
   if (tab === name) return;
   if (tab === "log") logTime = logPlace();
@@ -959,6 +969,7 @@ function openTab(name) {
   $("reg-tools").hidden = name !== "registers";
   $("buses-tools").hidden = name !== "buses";
   if (name === "registers") showRegisters();
+  if (name === "tests" && !runsShown) showRuns();
   $("counters-tools").hidden = name !== "counters";
   $("trace-tools").hidden = name !== "trace";
   if (name === "trace") showTrace();
@@ -1084,7 +1095,7 @@ async function readAgain(name) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ host: name }),
     });
     if (response.status !== 200) return await response.text() || `error ${response.status}`;
-    await new Promise(done => setTimeout(done, 40000));
+    await wait(40000);
     return "The host did not send them";
   } catch { return "no answer from the collector"; }
 }
@@ -1576,7 +1587,7 @@ $("change-cancel").addEventListener("click", async () => {
   trainingsLeft = 0;
   $("change-cancel").disabled = true;
 });
-$("change").addEventListener("close", () => { busy = false; following = null; });
+$("change").addEventListener("close", () => { busy = false; following = null; hideProgress(); });
 $("change").addEventListener("cancel", ev => { if ($("change-ok").disabled && !$("change-ok").hidden) ev.preventDefault(); });
 // Makes the change on all the hosts at the same time. The password is remembered if it was right.
 async function sendChange({ hosts, host, command }, password) {
@@ -1601,7 +1612,6 @@ async function sendChange({ hosts, host, command }, password) {
   } catch { }
   return {
     again, done: results.every(r => r.done), margins: results.flatMap(r => r.margins),
-    data: results.flatMap(r => r.data || []),
     message: again ? "Wrong password"
       : results.map((r, i) => r.message && (all.length > 1 ? `${all[i]}: ${r.message}` : r.message)).filter(Boolean).join(" · "),
   };
@@ -2043,9 +2053,9 @@ function wholeLink(e) {
            without: receivers.some(r => r.retrain) ? [] : ["trainings", "keep_going"] };
 }
 const linkTests = () => current.tests || firstValue();
-async function showLink(action, receivers = action.receivers) {
+async function showLink(action) {
   let error = "";
-  try { await Promise.all(receivers.map(async r => { r.runs = await readMargins(r.command); })); } catch (err) { error = `Could not get the results: ${err.message}`; }
+  try { await Promise.all(action.receivers.map(async r => { r.runs = await readMargins(r.command); })); } catch (err) { error = `Could not get the results: ${err.message}`; }
   if (action === current) drawLink(error);
 }
 function drawLink(error = "") {
@@ -2685,9 +2695,8 @@ for (const e of edges) {
 // Both hosts see all the retimers of the link between them. Show each only at the end it is closer to.
 function atOtherEnd(place, r) {
   const key = `${place.host.name}/${place.node.id}`;
-  const e = edges.find(l => l.other && ((l.from === key && l.node.parent_adapter === r.adapter) ||
-                                       (l.to === key && l.other.parent_adapter === r.adapter)));
-  if (!e) return false;
+  const e = edgeAt(key, r.adapter);
+  if (!e || !e.other) return false;
   const here = e.from === key && e.node.parent_adapter === r.adapter;
   const peer = index.get(here ? e.to : e.from).node;
   const adapter = (here ? e.other : e.node).parent_adapter;
@@ -2788,9 +2797,7 @@ for (const [key, p] of index) {
   add(g, "text", { class: "minor", x: p.x + 12, y: p.y + 40 }, clip(n.vendor || "", 26));
   add(g, "text", { class: "minor", x: p.x + 12, y: p.y + 58 }, `${n.id} · ${usb4(n)}`);
   for (const port of n.ports) {
-    const used = port.upstream ? !!n.parent : edges.some(e =>
-      (e.from === key && e.node.parent_adapter === port.adapter) ||
-      (e.other && e.to === key && e.other.parent_adapter === port.adapter));
+    const used = port.upstream ? !!n.parent : !!edgeAt(key, port.adapter);
     if (port.upstream && n.route === 0) continue;
     const x = port.upstream ? p.x : p.x + W;
     const cy = port.upstream ? p.y + H / 2 : portY(p, port.adapter);
@@ -3343,7 +3350,7 @@ const problemText = f => f.count > 1 ? `${f.message} (${f.count} times since ${p
 function selectProblem(f, tr) {
   const key = `${f.host}/${f.node}`, place = index.get(key);
   const retimer = place && f.retimer !== null && place.node.retimers.find(r => r.adapter === f.adapter && r.index === f.retimer);
-  const edge = edges.find(e => e.from === key && e.node.parent_adapter === f.adapter);
+  const edge = edgeAt(key, f.adapter);
   const what = f.node === null ? `host ${f.host}` : parts.has(retimer) ? retimer : edge || key;
   const actions = [];
   if (hasRegisters && place && f.drom !== null) {
@@ -3797,7 +3804,7 @@ async function extendLog() {
 }
 async function followLog() {
   for (;;) {
-    await new Promise(done => setTimeout(done, 2000));
+    await wait(2000);
     if (tab !== "log" || !logHosts.length || hasNewer || loading || document.hidden) continue;
     const mine = asked;
     try {
@@ -3887,11 +3894,6 @@ function options(id, values, value) {
 }
 // Comparing registers of a router to an adapter does not make sense.
 const regKind = p => p.adapter || p.space === "drom" ? p.space : "router";
-const regClock = time => {
-  const t = new Date(time * 1000);
-  return t.toDateString() === new Date().toDateString() ? t.toLocaleTimeString([], { hour12: false })
-                                                       : t.toLocaleString([], { hour12: false });
-};
 const canRead = p => live && lab.hosts.some(h => h.name === p.host && h.readable && h.online);
 function regStatus(text) {
   $("registers").replaceChildren();
@@ -4536,7 +4538,7 @@ function pairOf(e) {
   const [, kind, what] = /^(Read|Write) (Request|Response)/.exec(e.type) || [];
   const step = what === "Request" ? 1 : -1;
   if (!what && !isError(e)) return null;
-  for (let i = tracePackets.indexOf(e) + step; tracePackets[i]; i += step) {
+  for (let i = e.index + step; tracePackets[i]; i += step) {
     const p = tracePackets[i];
     if (Math.abs(p.time - e.time) > 10) return null;
     if (p.host !== e.host || p.domain !== e.domain || p.route !== e.route) continue;
@@ -4551,7 +4553,7 @@ function pairOf(e) {
 // but that is not always so.
 function answerOf(e) {
   const isRequest = e.type.endsWith("Request"), step = isRequest ? 1 : -1;
-  for (let i = tracePackets.indexOf(e) + step; tracePackets[i]; i += step) {
+  for (let i = e.index + step; tracePackets[i]; i += step) {
     const p = tracePackets[i];
     if (Math.abs(p.time - e.time) > 10) return null;
     if (!isInterDomain(p) || p.host !== e.host || p.domain !== e.domain || p.route !== e.route) continue;
@@ -4731,6 +4733,7 @@ const showSavedTrace = restoreTrace();
 // Tests that the collector has run, and the ones that are running now.
 async function showRuns() {
   let runs;
+  runsShown = true;
   try { runs = live ? await readJson("/api/runs") : lab.runs; } catch (err) { $("runs").textContent = `Could not get the tests: ${err.message}`; return; }
   if (live && past !== null) runs = runs.filter(r => r.time <= past);
   table("runs", ["Started", "Test", "Result", "Measured", "Time"], runs.map(r => ({
@@ -4859,8 +4862,7 @@ function drawSwitches() {
       toggle.addEventListener("click", () => useSwitch(s, on ? null : port, name, toggles, text));
       return toggle;
     });
-    const edge = s.place && edges.find(e => [[e.host.name, e.node.parent, e.node.parent_adapter], ...(e.other ? [[e.to.split("/")[0], e.other.parent, e.other.parent_adapter]] : [])]
-      .some(([h, n, a]) => h === s.place.host && n === s.place.node && a === s.place.adapter));
+    const edge = s.place && edgeAt(`${s.place.host}/${s.place.node}`, s.place.adapter);
     const text = add(row, "span", { class: "summary place", role: "status" },
                      s.missing ? "The switch is not there, check its USB cable" : !s.known ? "Not known what is connected" : s.port === null ? "Nothing is connected" : edge ? "" : s.place ? `Connected to ${s.place.host}` : "Nothing is seen behind this yet");
     if (edge) add(text, "button", { type: "button", title: "Show the link" }, `${edge.other ? "" : `${edge.host.name} `}${linkName(edge)}`).addEventListener("click", edge.open);
@@ -4967,10 +4969,8 @@ drawStrips();
 if (live) {
   $("tab-tests").hidden = false;
   if ((lab.running || []).length) $("tab-tests").textContent = `Tests (${lab.running.length} running)`;
-  showRuns();
 } else if (lab.runs && lab.runs.length) {
   $("tab-tests").hidden = false;
-  showRuns();
 }
 
 const tabs = [...$("tabs").children].filter(b => !b.hidden);
@@ -5078,7 +5078,7 @@ if (live) {
 // Nothing is in the place of the devices that are gone after they are not shown anymore.
 async function closeGaps() {
   const last = Math.max(...[...ghosts.values()].map(g => g.time));
-  await new Promise(done => setTimeout(done, last + SHOWN_TIME - Date.now() + 50));
+  await wait(last + SHOWN_TIME - Date.now() + 50);
   // The browser would show only an error if the collector is not there.
   for (;;) {
     while (busy || reading) await wait(200);
@@ -5097,7 +5097,7 @@ async function watch() {
     try {
       const response = await fetch(`/api/changes?after=${encodeURIComponent(lab.sequence)}`);
       if (response.status === 200) {
-        while (busy || reading) await new Promise(done => setTimeout(done, 200));
+        while (busy || reading) await wait(200);
         location.reload();
         return;
       }
@@ -5105,7 +5105,7 @@ async function watch() {
       status.textContent = "";
     } catch {
       status.textContent = " · ⚠ no connection to the collector";
-      await new Promise(done => setTimeout(done, 5000));
+      await wait(5000);
     }
   }
 }
