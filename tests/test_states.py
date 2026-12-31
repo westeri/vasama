@@ -18,7 +18,7 @@ import types
 import unittest
 import unittest.mock
 
-from vasama import agent, collector, compare, database, registers, states, traces
+from vasama import agent, collector, compare, database, registers, states, suspend, traces
 
 from . import test_network
 from .test_network import READ, REGISTER, RESET, host
@@ -357,7 +357,8 @@ class States(test_network.Network):
                 reader.continue_full()
         # Nothing is sent if it is still the same.
         self.assertEqual(output.getvalue().split(b"\n"),
-                         [json.dumps({**host(), "build": platform.version(), "buses": None}).encode(), agent.STATE + CONTENTS.encode(), b""])
+                         [json.dumps({**host(), "build": platform.version(), "buses": None,
+                                       "hibernation": suspend.hibernation()}).encode(), agent.STATE + CONTENTS.encode(), b""])
 
     def test_send_loop(self):
         """The one that reads the hardware must not wait even if the network does."""

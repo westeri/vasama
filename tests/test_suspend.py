@@ -11,6 +11,7 @@ import unittest.mock
 from vasama import agent, changes, suspend
 
 COMMAND = {"operation": "suspend", "state": "s2idle", "seconds": 20}
+SWAPS = "Filename Type Size Used Priority\n"
 HIBERNATE = {**COMMAND, "state": "disk", "seconds": 120}
 
 
@@ -22,7 +23,7 @@ class Suspend(unittest.TestCase):
         self.power, self.clock = root / "power", root / "rtc/rtc0"
         for path, text in ((self.power / "state", "freeze mem disk\n"), (self.power / "mem_sleep", "[s2idle] deep\n"),
                            (self.power / "resume", "8:3\n"), (self.power / "image_size", "1000\n"),
-                           (root / "swaps", "Filename Type\n/dev/sda3 partition\n"),
+                           (root / "swaps", SWAPS + "/dev/sda3 partition 4194300 0 -1\n"),
                            (root / "mounts", "/dev/sda2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n"),
                            (self.power / "suspend_stats/total_hw_sleep", "1000000\n"),
                            (self.power / "suspend_stats/max_hw_sleep", "500000000\n"),
@@ -91,9 +92,17 @@ class Suspend(unittest.TestCase):
         self.assertEqual([name for name, _ in self.written if name in ("state", "image_size")], ["state", "image_size"])
         self.assertEqual((self.power / "image_size").read_text().strip(), "1000")
 
+    def test_hibernation(self):
+        self.assertEqual(suspend.hibernation(), {"possible": True, "details": "swap on sda3 (4 GB)"})
+        # This one is in the memory.
+        (self.power.parent / "swaps").write_text(SWAPS + "/dev/zram0 partition 4194300 0 100\n")
+        found = suspend.hibernation()
+        self.assertFalse(found["possible"])
+        self.assertIn("does not have swap", found["details"])
+
     def test_cannot_hibernate(self):
         for path, text, reason in ((self.power / "resume", "0:0\n", "resume="),
-                                   (self.power.parent / "swaps", "Filename Type\n", "swap"),
+                                   (self.power.parent / "swaps", SWAPS, "swap"),
                                    (self.power / "state", "freeze mem\n", "does not support")):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)

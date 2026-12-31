@@ -2366,6 +2366,7 @@ function selectHost(name, time = null) {
       ["Kernel", h.kernel], ["Build", h.build], ["Status", h.online === undefined ? null : h.online ? "online" : "offline"],
       ["Changes", h.changeable === undefined ? null : h.changeable ? "allowed" : "not allowed"],
       ["Tracing", h.tracing ? "on" : null],
+      ["Hibernation", h.hibernation ? `${h.hibernation.possible ? "possible" : "not possible"}, ${h.hibernation.details}` : null],
       ["Agent", agentText(h)],
       ["Read", h.time ? new Date(h.time * 1000).toLocaleString() : null],
       ["Domains", h.nodes.filter(n => n.kind === "router" && n.route === 0).length],

@@ -216,6 +216,7 @@ def earlier(tunnel):
 def host(tunnels):
     return {
         "name": "alpha", "complete": True, "kernel": "7.4.0", "build": "#1", "time": 1, "errors": [], "tunnels": tunnels, "buses": BUSES,
+        "hibernation": {"possible": True, "details": "swap on sda2 (4 GB)"},
         "nodes": [
             node(0, "Desktop", ports=[port(1, route=1), port(3, route=3)],
                  adapters=[(1, "Lane 0"), (5, "DisplayPort IN"), (7, "Host Interface"), (9, "PCIe Down")]),
@@ -564,6 +565,7 @@ class Page(unittest.TestCase):
             return self.browser.run("return [...document.querySelectorAll('#details .actions button.icon')].map(b => b.title)")
 
         self.assertEqual(show(), [])
+        self.assertIn("possible, swap on sda2 (4 GB)", self.texts("#details dd"))
         self.assertEqual(show(rebootable=True, stoppable=True, online=False), [])
         self.assertEqual(show(rebootable=True), ["Reboot alpha"])
         self.assertEqual(show(rebootable=True, stoppable=True), ["Reboot alpha", "Power off alpha"])

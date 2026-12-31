@@ -69,11 +69,13 @@ USB_DEVICE = {
 }
 # The numbers are different after each boot.
 BUSES = {"boot": OPTIONAL_STR, "pci": [PCI_DEVICE], "usb": [USB_DEVICE]}
+# Details tell the reason if it is not possible.
+HIBERNATION = {"possible": bool, "details": str}
 # Kernel is the release, it can be the same after the kernel is built again but the build is not.
 HOST = {
     "name": str, "complete": bool, "kernel": OPTIONAL_STR, "build": OPTIONAL_STR, "time": None,
     "errors": [str], "nodes": [NODE], "tunnels": [TUNNEL],
-    "buses": (BUSES, type(None)),
+    "buses": (BUSES, type(None)), "hibernation": (HIBERNATION, type(None)),
 }
 
 
@@ -127,6 +129,7 @@ def add_missing(host):
     if isinstance(host, dict):
         host.setdefault("build", None)
         host.setdefault("buses", None)
+        host.setdefault("hibernation", None)
     nodes = host.get("nodes") if isinstance(host, dict) else None
     for n in nodes if isinstance(nodes, list) else []:
         if isinstance(n, dict):

@@ -85,14 +85,31 @@ def wake_source():
     return f"interrupt {number}" + (f" ({name})" if name else "")
 
 
+def find_swaps():
+    """Returns name and size in bytes of the swaps that are still there after the power is off."""
+    lines = [line.split() for line in read(SWAPS).splitlines()[1:]]
+    return [(line[0].removeprefix("/dev/"), int(line[2]) * 1024) for line in lines
+            if len(line) > 2 and line[2].isdecimal() and not line[0].startswith("/dev/zram")]
+
+
 def check_hibernate():
     """Raises ValueError if everything in the memory would be lost."""
     if HIBERNATE not in read(POWER / "state").split():
         raise ValueError("the kernel of this host does not support hibernation")
-    if len(read(SWAPS).splitlines()) < 2:
+    if not find_swaps():
         raise ValueError("this host does not have swap for hibernation")
     if read(POWER / "resume") in ("", "0:0"):
         raise ValueError("the kernel does not know where to resume from, resume= is missing from the command line")
+
+
+def hibernation():
+    """Tells if this host is able to hibernate, and the reason if it is not."""
+    try:
+        check_hibernate()
+    except ValueError as err:
+        return {"possible": False, "details": str(err)}
+    return {"possible": True, "details": "swap on " + ", ".join(
+        f"{name} ({size / 2 ** 30:.3g} GB)" for name, size in find_swaps())}
 
 
 def is_root_in_memory():

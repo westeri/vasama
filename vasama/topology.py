@@ -386,6 +386,7 @@ def host(name, state):
         "nodes": nodes,
         "tunnels": tunnels,
         "buses": None,  # Not in the state
+        "hibernation": None,
     }
 
 

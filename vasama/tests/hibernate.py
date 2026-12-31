@@ -2,6 +2,7 @@
 """Hibernates the hosts many times."""
 
 from .. import suspend
+from ..links import Refused
 from ..runs import Number
 from .suspend import SuspendTest
 
@@ -27,3 +28,10 @@ class HibernateTest(SuspendTest):
         Number("pause", "Pause", 5, ("-p", "--pause"), "seconds between these, 5 by default", 0, 3600,
                [(0, "None"), (5, "5 seconds"), (30, "30 seconds"), (60, "1 minute")], metavar="SECONDS"),
     )
+
+    @classmethod
+    def check(cls, data, host):
+        super().check(data, host)
+        # The earlier agents tell this only when it is tried.
+        if host["hibernation"] and not host["hibernation"]["possible"]:
+            raise Refused(f"{host['name']}: {host['hibernation']['details']}")

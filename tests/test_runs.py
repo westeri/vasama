@@ -680,6 +680,9 @@ class Runs(unittest.TestCase):
         self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
         self.assertEqual(run["summary"], "2 of 2 hibernations, resumed in 20.0 – 20.0 s")
         self.assertEqual(self.commands, [("lab1", {"operation": "suspend", "state": "disk", "seconds": 180})] * 2)
+        self.send("a", {**self.now["a"], "hibernation": {"possible": False, "details": "there is no swap"}})
+        with self.assertRaisesRegex(links.Refused, "lab1: there is no swap"):
+            self.start("hibernate", hosts=["lab1"])
         self.collector.allowed["a"].remove("hibernate")
         with self.assertRaisesRegex(links.Refused, "not allowed on lab1"):
             self.start("hibernate", hosts=["lab1"])

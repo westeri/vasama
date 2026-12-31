@@ -220,6 +220,7 @@ class Reader:
         """State is everything that was read at the same time."""
         host = {k: v for k, v in host.items() if k not in lab.FLAGS}
         host["buses"] = self.buses
+        host["hibernation"] = suspend.hibernation()
         if self.tracing:
             host["tracing"] = True
         if self.counting:
@@ -237,7 +238,7 @@ class Reader:
         return {
             "name": self.name, "complete": True, "kernel": platform.release(), "build": platform.version(),
             "time": time.time(), "errors": [], "nodes": [], "tunnels": [],
-            "buses": None,
+            "buses": None, "hibernation": None,
         }
 
     def send_power(self):
