@@ -15,6 +15,7 @@ from vasama.tests import link as link_test, plug as plug_test, reset as reset_te
 from vasama.tests import reboot as reboot_test, suspend as suspend_test, swap as swap_test
 
 from . import test_packets
+from .test_page import BUSES
 from .test_topology import HOST_UUID, PEER_UUID
 
 LINK = {"mode": "USB4", "rx_speed": 20, "rx_lanes": 2, "tx_speed": 20, "tx_lanes": 2}
@@ -107,7 +108,7 @@ class Runs(unittest.TestCase):
         name = {"a": "lab1", "b": "lab2"}[agent]
         while not self.ended:
             request = self.collector.take_request(agent, ["registers", "changes", "data", "suspend", "hibernate", "reboot",
-                                                         "refresh", "trace"])
+                                                         "refresh", "trace", "disks"])
             if not request:
                 return
             command = request["command"]
@@ -747,6 +748,52 @@ class Runs(unittest.TestCase):
             self.collector.change("lab2", {"operation": "power-off"}, "me")
 
     # Plug test
+
+    # Disk test
+
+    def connect_disks(self):
+        self.connect({**host(HOST_UUID, peer("0-1", PEER_UUID, 1)), "buses": BUSES},
+                     host(PEER_UUID, peer("0-3", HOST_UUID, 3), adapter=3))
+
+    @staticmethod
+    def disk(**values):
+        return {"device": "0000:01:00.0", "name": "nvme0n1", "read": 10 ** 9, "rate": 8e9, "wrong": 0, "problem": "",
+                **values}
+
+    def test_disk(self):
+        self.connect_disks()
+        self.answer = lambda name, command: {"disks": [self.disk()]}
+        run = self.run_test("disk", hosts=["lab1"], seconds=15)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(run["summary"], "2.0 GB read, Speed of nvme0n1 (0000:01:00.0) of lab1 8 – 8 Gb/s")
+        self.assertEqual(self.commands, [("lab1", {"operation": "read-disks", "seconds": s}) for s in (10, 5)])
+
+    def test_disk_fails(self):
+        self.connect_disks()
+        for answer, reason in (
+                ({"disks": [self.disk(wrong=2)]}, "nvme0n1 (0000:01:00.0) of lab1 returned different data 2 times"),
+                ({"disks": [self.disk(problem="in use", read=0, rate=0)]}, "nvme0n1 (0000:01:00.0) of lab1: in use"),
+                ({"disks": [self.disk(read=0, rate=0)]}, "nothing could be read from nvme0n1 (0000:01:00.0) of lab1"),
+                ({"done": False, "message": "no disks", "disks": []}, "lab1: no disks")):
+            self.answer = lambda name, command: answer
+            self.assertEqual(self.run_test("disk", hosts=["lab1"], seconds=5)["reason"], f"{reason} (step 1 of 1)")
+
+    def test_disk_is_lost(self):
+        self.connect_disks()
+        answers = iter([[self.disk(), self.disk(name="sda", device="2-1")], [self.disk()]])
+        self.answer = lambda name, command: {"disks": next(answers)}
+        self.assertEqual(self.run_test("disk", hosts=["lab1"], seconds=20)["reason"],
+                         "sda (2-1) of lab1 is not there any more (step 2 of 2)")
+
+    def test_disk_refused(self):
+        self.connect_disks()
+        with self.assertRaisesRegex(links.Refused, "lab2 does not have disks behind tunnels"):
+            self.start("disk", hosts=["lab2"])
+        self.collector.allowed["a"].remove("disks")
+        with self.assertRaisesRegex(links.Refused, "not allowed on lab1"):
+            self.start("disk", hosts=["lab1"])
+        with self.assertRaisesRegex(links.Refused, "too old"):
+            self.collector.change("lab1", {"operation": "read-disks", "seconds": 1}, "me")
 
     def add_switch(self, port="1"):
         """The hosts are connected through the switch."""

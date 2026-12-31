@@ -20,7 +20,7 @@ devices, or to each other.
 - Common problems are found from the registers and the trace, for example a link that is
   slower than it could be. Crashes and warnings of the kernel are there too
 - Tests of the links: receiver margining, retraining, port reset and sending data between hosts.
-  Tests of the hosts: suspend, hibernation and reboot. Tests of the switches: unplug and
+  Tests of the hosts: suspend, hibernation, reboot and disks behind tunnels. Tests of the switches: unplug and
   plug, and other devices during suspend
 - Cables can be changed from the page if there is a switch for them
 - PCIe and USB devices of the hosts, which of them are behind a USB4 tunnel, and which do
@@ -303,6 +303,8 @@ By default nothing can be changed from the page. Start the agent with
   data is checked. The CPU or the host controller can limit the speed. Latency is
   measured first, that is the round trip of a 4 kB message. It depends mostly on the
   hosts, so compare it to the earlier ones
+- Reading disks that are behind PCIe and USB 3 tunnels. Everything is read twice and
+  compared. Nothing is written, and disks that are mounted are not read
 - Suspend of the host. The real time clock wakes it up, so that needs to work. If it
   does not, somebody has to go there
 - Hibernation of the host (S4). This is woken up by the clock too. The host needs a swap
@@ -438,6 +440,7 @@ on the same system with the collector:
 $ python3 -m vasama test link host1 0-0:3 --trainings 20
 $ python3 -m vasama test data host1 0-3 --time 600 --json
 $ python3 -m vasama test suspend host1 host2 --count 10
+$ python3 -m vasama test disk host1 --time 600
 ```
 
 `test list` shows the hosts, links and switches and what can be run on them, and `test results` what has been

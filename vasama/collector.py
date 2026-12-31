@@ -29,7 +29,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (certificates, changes, checks, compare, counters, database, expected, export, history, image,
+from . import (certificates, changes, checks, compare, counters, database, disks, expected, export, history, image,
                kernellog, kernels, lab, links, names, page, power, reboot, registers, report, search, states,
                streams, suspend, switches, tests, traces)
 from .links import Refused
@@ -509,8 +509,8 @@ class Collector:
                 if isinstance(d, dict):
                     d.setdefault("latency", None)  # The first agents did not have it
         if not any(lab.matches(result, r) for r in (
-                changes.RESULT, changes.DATA_RESULT, changes.SLEEP_RESULT, registers.RESULT, traces.RESULT,
-                states.RESULT)):
+                changes.RESULT, changes.DATA_RESULT, changes.SLEEP_RESULT, changes.DISK_RESULT, registers.RESULT,
+                traces.RESULT, states.RESULT)):
             raise ValueError("unexpected data")
         if len(result.get("margins", [])) > changes.MAX_MARGINS:
             raise ValueError("too many margins")
@@ -581,6 +581,8 @@ class Collector:
                 needed = "hibernate" if command["state"] == suspend.HIBERNATE else "suspend"
                 if needed not in self.allowed[agent]:
                     raise Refused("the agent is too old for this")
+            if disks.is_read(command) and "disks" not in self.allowed[agent]:
+                raise Refused("the agent is too old for this")
             if reboot.is_reboot(command) and "reboot" not in self.allowed[agent]:
                 raise Refused("the agent is too old for this")
             if reboot.is_power_off(command) and "power-off" not in self.allowed[agent]:
@@ -617,8 +619,8 @@ class Collector:
                     self.database.add_state(now, name, self.topology_of(agent, name), "failed", contents)
                 except Refused as err:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
-        return {**{k: result[k] for k in ("done", "message", "margins", "data", "sleep") if k in result}, "time": now,
-                "trace": trace}
+        kept = ("done", "message", "margins", "data", "sleep", "disks")
+        return {**{k: result[k] for k in kept if k in result}, "time": now, "trace": trace}
 
     def current_switches(self, data):
         """Port is None if nothing is connected, and place if nothing is seen there. Needs the lock."""
@@ -1099,6 +1101,7 @@ class Collector:
                 "suspendable": i in self.changeable and "suspend" in self.allowed[i],
                 "hibernatable": i in self.changeable and "hibernate" in self.allowed[i],
                 "rebootable": i in self.changeable and "reboot" in self.allowed[i],
+                "disk_readable": i in self.changeable and "disks" in self.allowed[i],
                 "stoppable": i in self.changeable and "power-off" in self.allowed[i],
                 "refreshable": i in self.readable and "refresh" in self.allowed[i],
                 "changeable": i in self.changeable,

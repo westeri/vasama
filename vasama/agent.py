@@ -34,7 +34,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (buses, changes, counters, kernellog, lab, power, reboot, registers, states, streams, suspend,
+from . import (buses, changes, counters, disks, kernellog, lab, power, reboot, registers, states, streams, suspend,
                topology, traces)
 
 BUS = pathlib.Path("/sys/bus/thunderbolt")  # Not there if the driver is not loaded
@@ -415,7 +415,8 @@ class Reader:
         if pid:
             self.change = pid
             self.keeps_topology = (is_read(request["command"]) or changes.is_trace(request["command"])
-                                   or streams.is_test(request["command"]) and request["command"].get("step") != "open")
+                                   or disks.is_read(request["command"]) or streams.is_test(request["command"])
+                                   and request["command"].get("step") != "open")
             return
         try:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -632,6 +633,8 @@ def make_change(request, allow_changes=True, allow_writes=False, run=None):
         log(f"{changes.describe(request['command'])}: started")
         if streams.is_test(request["command"]):
             result["data"] = streams.run(request["command"])
+        elif disks.is_read(request["command"]):
+            result["disks"] = disks.run(request["command"])
         elif suspend.is_suspend(request["command"]):
             result["sleep"] = suspend.run(request["command"])
         elif reboot.is_reboot(request["command"]) or reboot.is_power_off(request["command"]):
@@ -741,7 +744,8 @@ def command_loop(client, commands, allow_changes=True, allow_writes=False):
     """Waits for requests from the collector, so there is no need to listen on any port."""
     allowed = ["registers", "refresh", "state"]
     if allow_changes:
-        allowed += ["changes", "trace", "data", "suspend", "hibernate", "reboot", "power-off", "clear"]
+        allowed += ["changes", "trace", "data", "suspend", "hibernate", "reboot", "power-off", "clear",
+                    "disks"]
         if counters.is_supported():
             allowed.append("count")
     if allow_writes:

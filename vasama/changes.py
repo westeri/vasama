@@ -8,7 +8,7 @@ import contextlib
 import re
 import time
 
-from . import counters, lab, reboot, registers, streams, suspend, traces
+from . import counters, disks, lab, reboot, registers, streams, suspend, traces
 
 COMMANDS = {
     "reset-port": {"operation": str, "device": str, "uuid": str, "adapter": int},
@@ -24,6 +24,7 @@ COMMANDS = {
     "clear-counters": {"operation": str},
     "write-register": registers.WRITE,
     "test-data": streams.COMMAND,
+    "read-disks": disks.COMMAND,
     "suspend": suspend.COMMAND,
     "reboot": reboot.COMMAND,
     "power-off": reboot.COMMAND,
@@ -38,6 +39,7 @@ MARGIN = {
 RESULT = {"id": str, "done": bool, "message": str, "margins": [MARGIN]}
 DATA_RESULT = {**RESULT, "data": [streams.DATA]}  # Only for the data test
 SLEEP_RESULT = {**RESULT, "sleep": suspend.RESULT}  # Only for suspend
+DISK_RESULT = {**RESULT, "disks": [disks.DISK]}  # Only for the disk test
 MAX_MARGINS = 64
 
 RESET_TIME = 1
@@ -68,6 +70,9 @@ def check(command):
         return
     if operation == "test-data":
         streams.check(command)
+        return
+    if operation == "read-disks":
+        disks.check(command)
         return
     if operation == "suspend":
         suspend.check(command)
@@ -105,6 +110,8 @@ def describe(command):
         return streams.describe(command)
     if suspend.is_suspend(command):
         return suspend.describe(command)
+    if disks.is_read(command):
+        return f"Read disks for {command['seconds']} s"
     if reboot.is_reboot(command):
         return "Reboot"
     if reboot.is_power_off(command):
