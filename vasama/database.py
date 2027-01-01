@@ -378,14 +378,25 @@ class Database:
                 (host,)).fetchone()
         return row and (row[0], json.loads(zlib.decompress(row[1])))
 
+    def topology_at(self, host, time):
+        """Returns ID of the topology that was there at the given time, None if it is not known. Needs the lock.
+
+        If the clock was set backwards the earlier ones can look newer than the last one.
+        """
+        last = self.connection.execute(
+            "SELECT id FROM topologies WHERE id = (SELECT MAX(id) FROM topologies WHERE host = ?) AND time <= ?",
+            (host, time)).fetchone()
+        found = last or self.connection.execute(
+            "SELECT id FROM topologies WHERE host = ? AND time <= ? ORDER BY time DESC, id DESC LIMIT 1",
+            (host, time)).fetchone()
+        return found and found[0]
+
     def find_topologies(self, time):
         """Returns topology of each host as it was at the given time."""
         with self.lock:
-            rows = self.connection.execute(
-                "SELECT host, topology FROM topologies WHERE id IN (SELECT ("
-                "SELECT id FROM topologies t WHERE t.host = hosts.host AND t.time <= ? "
-                "ORDER BY t.time DESC, t.id DESC LIMIT 1) FROM "
-                "(SELECT DISTINCT host FROM topologies) hosts) ORDER BY host", (time,)).fetchall()
+            hosts = self.connection.execute("SELECT DISTINCT host FROM topologies ORDER BY host").fetchall()
+            rows = [self.connection.execute("SELECT host, topology FROM topologies WHERE id = ?", (number,)).fetchone()
+                    for number in (self.topology_at(host, time) for host, in hosts) if number is not None]
         return {host: json.loads(zlib.decompress(data)) for host, data in rows}
 
     def topologies_after(self, host, time):
@@ -440,9 +451,10 @@ class Database:
         time += ROUNDED  # The one that was just saved can look newer than this
         with self.lock:
             found = topology = None
+            # Without the index they do not need to be sorted, only the first ones are read.
             for number, data in self.connection.execute(
-                    "SELECT id, topology FROM topologies WHERE host = ? AND time <= ? "
-                    "ORDER BY time DESC, id DESC", (host, time)):
+                    "SELECT id, topology FROM topologies NOT INDEXED WHERE host = ? AND time <= ? AND id <= ? "
+                    "ORDER BY id DESC", (host, time, self.topology_at(host, time) or 0)):
                 if topology is None:
                     topology = read_topology(data)
                 elif not history.is_same_state(read_topology(data), topology):
@@ -464,13 +476,12 @@ class Database:
         Changes of the PCIe and USB devices are not counted.
         """
         with self.lock:
-            row = self.connection.execute(
-                "SELECT topology FROM topologies WHERE host = ? AND time <= ? "
-                "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
+            number = self.topology_at(host, time) or 0
+            row = self.connection.execute("SELECT topology FROM topologies WHERE id = ?", (number,)).fetchone()
             topology = row and read_topology(row[0])
             for changed, data in self.connection.execute(
-                    "SELECT time, topology FROM topologies WHERE host = ? AND time > ? ORDER BY time, id",
-                    (host, time)):
+                    "SELECT time, topology FROM topologies WHERE host = ? AND time > ? AND id > ? ORDER BY time, id",
+                    (host, time, number)):
                 if not topology or not history.is_same_state(topology, read_topology(data)):
                     return changed
         return None

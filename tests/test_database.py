@@ -277,6 +277,23 @@ class Database(unittest.TestCase):
         self.database.add_events(4.2, "a", [("removed", "Hub", "")])
         self.assertEqual(self.database.offline_since("a", 4.5), None)
 
+    def test_clock_goes_backwards(self):
+        for when, value in ((100, 1), (60, 2)):
+            number = self.database.save_topology(when, "a", {"value": value})
+            self.database.add_state(when, "a", number, "change", b"{}")
+        with unittest.mock.patch("vasama.history.is_same_state", lambda a, b: a == b):
+            for when, value in ((70, 2), (110, 2)):
+                self.assertEqual(self.database.find_topologies(when), {"a": {"value": value}})
+                self.assertEqual(self.database.state_at("a", when)["time"], 60)
+            self.assertIsNone(self.database.next_topology("a", 70))  # That was before this one
+            # The clock was wrong only for a while. This must not hide the earlier ones.
+            for when, value in ((200, 3), (300, 4), (5, 5), (400, 6)):
+                number = self.database.save_topology(when, "a", {"value": value})
+                self.database.add_state(when, "a", number, "change", b"{}")
+            for when, value, state in ((250, 3, 200), (350, 4, 300), (450, 6, 400)):
+                self.assertEqual(self.database.find_topologies(when), {"a": {"value": value}})
+                self.assertEqual(self.database.state_at("a", when)["time"], state)
+
     def test_traces_around(self):
         for i in range(10):
             self.database.add_trace(i, "a", {"entries": [], "raw": ""})
