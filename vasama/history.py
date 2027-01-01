@@ -23,6 +23,17 @@ def is_same(old, new):
     return contents(old) == contents(new)
 
 
+def is_same_state(old, new):
+    """Returns True if the state that was saved with the old one tells about the new one too.
+
+    The state is not read again when only the PCIe and USB devices change.
+    """
+    def boot(host):
+        return host["buses"] and host["buses"]["boot"]
+
+    return boot(old) == boot(new) and is_same({**old, "buses": None}, {**new, "buses": None})
+
+
 def title(node):
     name = node["name"] or f"{node['vendor_id']:04x}:{node['device_id']:04x}"
     return f"{name} ({node['id']})"

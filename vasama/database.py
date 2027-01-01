@@ -48,7 +48,7 @@ try:
 except ImportError:
     lzma = None  # Some builds of Python do not have it, the states are bigger then
 
-from . import changes, kernellog
+from . import changes, history, kernellog, lab
 
 VERSION = 8
 SCHEMA = """
@@ -172,6 +172,12 @@ def like(text):
 
 def compress_state(contents):
     return lzma.compress(contents) if lzma else zlib.compress(contents)
+
+
+def read_topology(data):
+    topology = json.loads(zlib.decompress(data))
+    lab.add_missing(topology)
+    return topology
 
 
 def decompress_state(data):
@@ -351,15 +357,23 @@ class Database:
     def state_at(self, host, time):
         """Returns ID, time and reason of the state that tells how the host was at the given time.
 
-        None if there is nothing that was saved with the same topology, or right after.
+        None if there is nothing that was saved with the same topology, or right after. PCIe and USB
+        devices can be different.
         """
         with self.lock:
-            row = self.connection.execute(
-                "SELECT id FROM topologies WHERE host = ? AND time <= ? "
-                "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
-            found = row and self.connection.execute(
-                "SELECT id, time, reason FROM states WHERE topology = ? AND host = ? "
-                "ORDER BY time > ?, abs(time - ?), id DESC LIMIT 1", (*row, host, time, time)).fetchone()
+            found = topology = None
+            for number, data in self.connection.execute(
+                    "SELECT id, topology FROM topologies WHERE host = ? AND time <= ? "
+                    "ORDER BY time DESC, id DESC", (host, time)):
+                if topology is None:
+                    topology = read_topology(data)
+                elif not history.is_same_state(read_topology(data), topology):
+                    break
+                found = self.connection.execute(
+                    "SELECT id, time, reason FROM states WHERE topology = ? AND host = ? "
+                    "ORDER BY time > ?, abs(time - ?), id DESC LIMIT 1", (number, host, time, time)).fetchone()
+                if found:
+                    break
             if not found:
                 found = self.connection.execute(
                     "SELECT id, time, reason FROM states WHERE host = ? AND time BETWEEN ? AND ? "
@@ -367,10 +381,21 @@ class Database:
         return dict(zip(("id", "time", "reason"), found)) if found else None
 
     def next_topology(self, host, time):
-        """Returns when the topology changed after the given time, None if it has not."""
+        """Returns when the topology changed after the given time, None if it has not.
+
+        Changes of the PCIe and USB devices are not counted.
+        """
         with self.lock:
-            return self.connection.execute("SELECT MIN(time) FROM topologies WHERE host = ? AND time > ?",
-                                           (host, time)).fetchone()[0]
+            row = self.connection.execute(
+                "SELECT topology FROM topologies WHERE host = ? AND time <= ? "
+                "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
+            topology = row and read_topology(row[0])
+            for changed, data in self.connection.execute(
+                    "SELECT time, topology FROM topologies WHERE host = ? AND time > ? ORDER BY time, id",
+                    (host, time)):
+                if not topology or not history.is_same_state(topology, read_topology(data)):
+                    return changed
+        return None
 
     def last_state(self, host):
         """Returns the same as state_at() of the newest state, None if there is nothing."""

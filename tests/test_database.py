@@ -15,6 +15,8 @@ import unittest.mock
 
 from vasama import agent, collector, database, kernellog
 
+from .test_network import host
+
 
 def message(seq, text="thunderbolt 0-1: new device found", level=6, time=None):
     return {"seq": seq, "time": 1000.0 + seq if time is None else time, "timestamp": float(seq),
@@ -203,6 +205,33 @@ class Database(unittest.TestCase):
         with unittest.mock.patch.object(database, "MAX_TOPOLOGIES", 1):
             self.database.save_topology(50, "a", {"value": 5})
         self.assertEqual(self.database.find_topologies(45), {"b": {"value": 2}})
+
+    def test_state_after_buses_changed(self):
+        def add(time, usb, boot="x", **values):
+            return self.database.save_topology(time, "a", {
+                **host(), "time": time, "buses": {"boot": boot, "pci": [], "usb": usb}, **values})
+
+        number = self.database.add_state(101, "a", add(100, []), "change", b"{}")
+        add(106, ["hub"])
+        add(110, ["hub", "disk"])
+        for time in 105, 107, 200:
+            with self.subTest(time=time):
+                self.assertEqual(self.database.state_at("a", time)["id"], number)
+        self.assertIsNone(self.database.next_topology("a", 101))
+
+        # Same devices again but there was something else in between.
+        add(300, [], nodes=[])
+        add(400, ["hub", "disk"])
+        self.assertEqual(self.database.state_at("a", 299)["id"], number)
+        self.assertIsNone(self.database.state_at("a", 350))
+        self.assertIsNone(self.database.state_at("a", 450))
+        self.assertEqual(self.database.next_topology("a", 101), 300)
+
+        # The registers can be different after a boot.
+        number = self.database.add_state(401, "a", self.database.last_topology("a")[0], "change", b"{}")
+        add(500, ["hub", "disk"], boot="y")
+        self.assertEqual(self.database.state_at("a", 499)["id"], number)
+        self.assertIsNone(self.database.state_at("a", 550))
 
     def test_events_text(self):
         for i, what in enumerate(("Dock (0-1)", "Dock_2 (0-3)", "100% (0-5)")):
