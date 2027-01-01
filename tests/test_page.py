@@ -693,6 +693,8 @@ class Page(unittest.TestCase):
              [[["dp", 9], ["free", 81], ["guard", 10]], [["free", 90], ["guard", 10]]]]])
         self.click("#bandwidth button")
         self.assertIn("0-1", self.texts("#details")[0])
+        self.assertEqual(self.texts("#tunnels tbody td:last-child")[-1], " 16252  18000 Mb/s")
+        self.assertEqual(self.browser.run("return [...document.querySelectorAll('#tunnels table .arrow')].map(e => e.ariaLabel)"), ["Down", "Up"])
         # The tunnel is marked on each of its links, and can be selected from there too.
         marked = """return [...document.querySelectorAll("#bandwidth .selected")].map(e => e.title)"""
         self.assertEqual(self.browser.run(marked), [])

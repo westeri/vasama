@@ -322,6 +322,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
 .paths .peer { stroke-dasharray: 4 3; }
 .paths text.label { stroke: none; font-variant-numeric: tabular-nums; }
 .paths text.wrong { fill: var(--bad); font-weight: 600; }
+.arrow { fill: none; stroke: currentColor; stroke-width: 2.5; vertical-align: -1px; }
 #bandwidth { padding: 12px 0; }
 #bandwidth h3 { margin: 0 0 6px; font-size: 14px; }
 #bandwidth button { border: 0; padding: 0; background: none; color: var(--focus); font: inherit; cursor: pointer; }
@@ -331,8 +332,6 @@ tr:has(+ .paths) td { border-bottom: 0; }
 #bandwidth .legend .part { width: 14px; height: 10px; }
 #bandwidth .bandwidth { margin-top: 10px; }
 #bandwidth .way { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) 17em; gap: 8px; align-items: center; margin-top: 3px; }
-#bandwidth .arrow { display: flex; gap: 5px; align-items: center; }
-#bandwidth .arrow svg { fill: none; stroke: currentColor; stroke-width: 2.5; }
 #bandwidth .whole { display: flex; height: 14px; position: relative; }
 #bandwidth .limit { position: absolute; top: -3px; bottom: -3px; width: 3px; background: var(--bad); outline: 1px solid var(--surface); }
 #bandwidth .part { box-sizing: border-box; border-right: 2px solid var(--surface); border-radius: 2px; }
@@ -403,7 +402,6 @@ tr:has(+ .paths) td { border-bottom: 0; }
 .trace .packet:hover td, .trace .packet:focus-visible td, .trace .open td { background: var(--hover); }
 .trace .near td { background: var(--hover); box-shadow: inset 0 1px var(--link), inset 0 -1px var(--link); }
 .trace td:nth-child(-n+2) { color: var(--ink-2); }
-.trace .arrow { font-size: 18px; font-weight: 600; line-height: 0; vertical-align: -1px; }
 .trace .sent td.type { color: var(--focus); }
 .trace .received td.type { color: var(--good); }
 .trace .event td.type { color: var(--busy); }
@@ -661,6 +659,10 @@ function add(parent, name, attrs = {}, text) {
   if (text !== undefined && text !== null) e.textContent = text;
   parent.append(e);
   return e;
+}
+const ARROWS = { Down: "M8 2V14M3 9L8 14L13 9", Up: "M8 14V2M3 7L8 2L13 7", Sent: "M2 8H14M9 3L14 8L9 13", Received: "M14 8H2M7 3L2 8L7 13" };
+function addArrow(where, way) {
+  add(add(where, "svg", { class: "arrow", viewBox: "0 0 16 16", width: 12, height: 12, role: "img", "aria-label": way }), "path", { d: ARROWS[way] });
 }
 const regClock = time => {
   const t = new Date(time * 1000);
@@ -3325,7 +3327,13 @@ if (tunnels.some(t => t.paths.length)) {
 table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
   const d = t.details && typeof t.details === "object" ? t.details : {};
   const mbps = d.allocated !== undefined ? `${d.allocated} Mb/s`
-    : d.allocated_up !== undefined ? `↑ ${d.allocated_up} ↓ ${d.allocated_down} Mb/s` : "–";
+    : d.allocated_up !== undefined ? document.createElement("span") : "–";
+  if (d.allocated_up !== undefined && d.allocated === undefined) {
+    addArrow(mbps, "Down");
+    mbps.append(` ${d.allocated_down} `);
+    addArrow(mbps, "Up");
+    mbps.append(` ${d.allocated_up} Mb/s`);
+  }
   // There can be many between two hosts with the same ends.
   const hop = t.kind_.id === "dma" && t.paths.length ? ` ${t.paths[0].hops[0].in_hop}` : "";
   t.open = openable(`tunnel ${t.host.name} ${t.kind} ${t.src} ${t.dst}${hop}`, () => selectTunnel(t));
@@ -3364,12 +3372,12 @@ function drawBandwidth() {
   for (const { e, speeds, used } of found) {
     const link = add(box, "div", { class: "bandwidth" });
     add(link, "button", { type: "button" }, `${e.host.name} ${linkName(e)}`).addEventListener("click", () => e.open());
-    for (const [way, arrow] of [["down", "M8 2V14M3 9L8 14L13 9"], ["up", "M8 14V2M3 7L8 2L13 7"]]) {
+    for (const [way, label] of [["down", "Down"], ["up", "Up"]]) {
       const parts = used.filter(u => u.mbps[way]), total = sum(used, way);
       const usable = speeds[way] * (1 - GUARD_BAND), row = add(link, "div", { class: "way" });
-      const name = add(row, "span", { class: "arrow", title: way === "down" ? "Away from the host" : "Towards the host" });
-      add(add(name, "svg", { viewBox: "0 0 16 16", width: 16, height: 16, "aria-hidden": "true" }), "path", { d: arrow });
-      name.append(way === "down" ? "Down" : "Up");
+      const name = add(row, "span", { title: way === "down" ? "Away from the host" : "Towards the host" });
+      addArrow(name, label);
+      name.append(` ${label}`);
       const bar = add(row, "div", { class: "whole" });
       const part = (mbps, names, text, style = "") => {
         return mbps > 0 ? add(bar, "div", { class: `part ${names}`, title: text, style: `width: ${100 * mbps / longest}%; ${style}` }) : null;
@@ -4777,7 +4785,7 @@ function extendTrace(count = TRACE_ROWS) {
     add(tr, "td", {}, previous ? `+${(e.time - previous.time).toFixed(6)}` : "");
     if (traceHosts.length > 1) add(tr, "td", {}, e.host);
     const type = add(tr, "td", { class: "type" });
-    add(type, "span", { class: "arrow" }, e.sent ? "→" : "←");
+    addArrow(type, e.sent ? "Sent" : "Received");
     type.append(` ${e.type}${e.dropped ? ", dropped" : ""}`);
     add(tr, "td", {}, `${e.domain}-${e.route}`);
     add(tr, "td", {}, e.adapter === null ? "" : e.adapter);
