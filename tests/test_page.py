@@ -12,6 +12,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,7 @@ import urllib.request
 from vasama import lab, names, page
 
 START_TIME = 60
+START_TRIES = 3
 # Has to be there before the scripts of the page.
 ERRORS = """<head><script>
 window.failures = [];
@@ -106,6 +108,17 @@ class Browser:
                 self.driver.wait()
             self.driver.stdout.close()
             self.log.close()
+
+
+def start_browser():
+    """Firefox crashes sometimes when it is started and the system is busy. It has no page at that point."""
+    for left in reversed(range(START_TRIES)):
+        try:
+            return Browser()
+        except OSError as err:
+            if not left:
+                raise
+            print(f"Starting Firefox again: {err}", file=sys.stderr)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -292,7 +305,7 @@ class Page(unittest.TestCase):
         cls.addClassCleanup(cls.server.server_close)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.addClassCleanup(cls.server.shutdown)
-        cls.browser = Browser()
+        cls.browser = start_browser()
         cls.addClassCleanup(cls.browser.close)
 
     def open(self, name="/", **size):
