@@ -48,8 +48,14 @@ class LinkTest(Run):
         self.trainer = links.training(data, link)
         if self.settings["trainings"] and not self.trainer:
             raise Refused("this link cannot be trained again")
+        receivers = links.receivers(data, link)
+        # There is no reason to ask the ones that are known to fail.
+        failed = [{test: "not supported, or would cause errors on the link" for test in self.settings["margins"]
+                   if r["supports"] is not None and test not in r["supports"]} for r in receivers]
+        if all(len(f) == len(self.settings["margins"]) for f in failed):
+            raise Refused(f"none of the receivers has {' or '.join(self.settings['margins'])} margining")
         # Failed tells why each of the margins cannot be measured.
-        self.results.update(trainings=0, receivers=[{**r, "failed": {}, "runs": []} for r in links.receivers(data, link)])
+        self.results.update(trainings=0, receivers=[{**r, "failed": f, "runs": []} for r, f in zip(receivers, failed)])
 
     def execute(self):
         count = self.settings["trainings"]

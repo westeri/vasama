@@ -86,6 +86,7 @@ def ports(router):
             "credits": credits(adapter),
             # Earlier versions of tbtools do not have this.
             "margining": getattr(adapter, "has_margining", None),
+            "margins": margins(adapter),
         }
         for adapter in router.adapters
         if adapter.is_lane0
@@ -273,7 +274,19 @@ def retimer(device):
         "device_id": device.device,
         "vendor": tbtools.vendor_name(device.vendor),
         "nvm_version": device.nvm_version,
+        "margins": None,
     }
+
+
+def margins(adapter, retimer=None):
+    """Returns what the receiver can measure without errors on the link, None if it is not known."""
+    try:
+        caps = adapter.margining_caps(retimer)
+    except (AttributeError, OSError):  # Earlier tbtools, or a state that was saved with it
+        return None
+    if not caps:
+        return []
+    return ["voltage", "time"] if caps["time"] and not caps["time"]["destructive"] else ["voltage"]
 
 
 def packets(adapter, number):
@@ -354,7 +367,7 @@ def host(name, state):
     """Returns topology of a single host."""
     errors = list(state.errors)
     devices = state.find_devices()
-    nodes = []
+    nodes, found = [], {}
     routers = {(d.domain, d.route): d for d in devices if d.is_router}
     for device in devices:
         if not device.is_router and not device.is_xdomain:
@@ -365,10 +378,14 @@ def host(name, state):
                 nodes[-1]["ports"] = ports(device)
                 nodes[-1]["adapters"] = adapters(device)
                 nodes[-1]["tmu"] = tmu_mode(device, routers.get((device.domain, device.parent_route)))
+                found[nodes[-1]["id"]] = {a.number: a for a in device.adapters}
             except OSError as err:
                 # The rest does not need the registers.
                 errors.append(f"{device.kernel_name}: {err}")
     add_retimers(nodes, devices)
+    for n in nodes:
+        for r in n["retimers"]:
+            r["margins"] = margins(found.get(n["id"], {}).get(r["adapter"]), r["index"])
     add_firmware(nodes, devices)
     try:
         tunnels = [tunnel(t, nodes) for t in state.find_tunnels()]
@@ -487,6 +504,10 @@ def quick_host(devices, previous):
             n["ports"] = old["ports"]
             n["adapters"] = old["adapters"]
             n["tmu"] = old["tmu"]
+            # Each connect makes a new retimer, the full read after that corrects this if it is different.
+            margins_of = {r["id"]: r["margins"] for r in old["retimers"]}
+            for r in n["retimers"]:
+                r["margins"] = margins_of.get(r["id"])
     # Same name is not enough, it can be another device now.
     same = {n["id"] for n in nodes if (n["id"], n["uuid"]) in known}
 

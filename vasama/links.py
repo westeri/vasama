@@ -119,13 +119,17 @@ def receivers(data, link):
         node = find_node(host, e["node"])
         if not host["changeable"] or e["adapter"] is None or not node or not node["uuid"]:
             continue
-        if any(p["adapter"] == e["adapter"] and p["margining"] is False for p in node["ports"]):
+        port = next((p for p in node["ports"] if p["adapter"] == e["adapter"]), None)
+        if port and port["margining"] is False:
             continue
-        indexes = sorted(r["index"] for r in node["retimers"]
-                         if r["adapter"] == e["adapter"] and not at_other_end(data, link, side, r))
+        # What each of them can measure, None if it is not known.
+        margins = {None: port and port["margins"],
+                   **{r["index"]: r["margins"] for r in sorted(node["retimers"], key=lambda r: r["index"])
+                      if r["adapter"] == e["adapter"] and not at_other_end(data, link, side, r)}}
         own = [{"host": e["host"], "device": e["node"], "uuid": node["uuid"], "adapter": e["adapter"],
-                "retimer": retimer, "name": port_name(e["host"], e["node"], e["adapter"])
-                + (f" retimer {retimer}" if retimer else "")} for retimer in (None, *indexes)]
+                "retimer": retimer, "supports": supported, "name": port_name(e["host"], e["node"], e["adapter"])
+                + (f" retimer {retimer}" if retimer else "")} for retimer, supported in margins.items()
+               if supported != []]
         found += own if side == 0 else own[::-1]
     return found
 

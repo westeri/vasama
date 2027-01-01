@@ -124,7 +124,7 @@ class Topology(unittest.TestCase):
         ))
         port = {"adapter": 1, "state": "CL0", "upstream": False, "route": 1, "speeds": [2, 3],
                 "target_speed": 3, "lanes": 2, "credits": None, "cl_states": None,
-                "margining": None}
+                "margining": None, "margins": None}
         for n in previous["nodes"]:
             n["ports"] = [port]
         previous["tunnels"] = [
@@ -302,6 +302,28 @@ class Topology(unittest.TestCase):
             found.adapter(1).has_margining = value
             port, = topology.ports(found)
             self.assertIs(port["margining"], value)
+
+    def test_margins(self):
+        def adapter(caps=None, err=None):
+            return types.SimpleNamespace(margining_caps=unittest.mock.Mock(return_value=caps, side_effect=err))
+
+        for caps, found in ((None, []), ({"time": None}, ["voltage"]), ({"time": {"destructive": True}}, ["voltage"]),
+                            ({"time": {"destructive": False}}, ["voltage", "time"])):
+            self.assertEqual(topology.margins(adapter(caps), 1), found)
+        self.assertIsNone(topology.margins(adapter(err=OSError())), "not in the saved state")
+        self.assertIsNone(topology.margins(types.SimpleNamespace()), "earlier tbtools")
+
+    def test_retimer_margins(self):
+        """These are kept until everything is read again."""
+        devices = state(device("0-0", "device", 0, unique_id=HOST_UUID),
+                        device("0-0:1.1", "retimer", 0, adapter=1, index=1),
+                        device("0-0:1.2", "retimer", 0, adapter=1, index=2))
+        previous = topology.host("a", devices)
+        retimers = previous["nodes"][0]["retimers"]
+        self.assertEqual([r["margins"] for r in retimers], [None, None])
+        retimers[0]["margins"] = ["voltage"]
+        host = topology.quick_host(devices.find_devices(), previous)
+        self.assertEqual(host["nodes"], previous["nodes"])
 
     def test_credits(self):
         def pool(name, used, total):

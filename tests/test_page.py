@@ -132,7 +132,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def port(adapter, upstream=False, route=None):
     return {"adapter": adapter, "state": "CL0", "upstream": upstream, "route": route, "speeds": [2, 3],
-            "target_speed": 3, "lanes": 2, "credits": None, "cl_states": None, "margining": None}
+            "target_speed": 3, "lanes": 2, "credits": None, "cl_states": None, "margining": None, "margins": None}
 
 
 def node(route, name, parent=None, parent_adapter=None, ports=(), adapters=(), kind="router"):
@@ -782,6 +782,25 @@ class Page(unittest.TestCase):
             self.click("#change-cancel")
         self.open()  # The live one asks for changes all the time
         self.server.asked.clear()
+
+    def test_possible_margins(self):
+        """Only what the receiver can measure is in the list."""
+        self.open()
+        found = self.browser.run("""const script = document.createElement("script");
+            script.textContent = `{
+              const n = margins => ({ id: "0-0", uuid: "x", usb4_version: 1, firmware_cm: false, retimers: [{ adapter: 1, index: 1, margins }],
+                                      ports: [{ adapter: 1, margining: true, margins: ["voltage", "time"], speeds: [] }] });
+              const shown = (margins, retimer) => marginAction({ name: "a", changeable: true }, n(margins), 1, retimer)
+                .map(a => a.choice.options.map(([v]) => v).join(" "));
+              const both = [["voltage", "time"], "Both"], setting = { name: "margins", default: both[0], choices: [both, [["voltage"], "Voltage"], [["time"], "Time"]] };
+              const link = (...supports) => { const s = possibleMargins(setting, supports.map(supports => ({ supports }))); return [s.choices.map(c => c[1]).join(" "), s.default.join(" ")]; };
+              window.found = [shown(["voltage"], null), shown(["voltage"], 1), shown(["voltage", "time"], 1), shown(null, 1), shown(undefined, 1), shown([], 1),
+                              link(["voltage"], ["voltage"]), link(["voltage"], ["voltage", "time"]), link(["voltage"], null)];
+            }`;
+            document.body.append(script);
+            return window.found""")
+        both, everything = ["voltage time"], ["Both Voltage Time", "voltage time"]
+        self.assertEqual(found, [both, ["voltage"], both, both, both, [], ["Voltage", "voltage"], everything, everything])
 
     def test_switch_ports(self):
         """The free ports are left out only if none of the ports was picked."""

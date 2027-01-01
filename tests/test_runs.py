@@ -42,7 +42,7 @@ def node(name, uuid, **values):
 
 def retimer(adapter, index):
     return {"id": f"0-0:{adapter}.{index}", "adapter": adapter, "index": index, "vendor_id": 1,
-            "device_id": 2, "vendor": None, "nvm_version": None}
+            "device_id": 2, "vendor": None, "nvm_version": None, "margins": None}
 
 
 def peer(name, uuid, adapter):
@@ -258,6 +258,29 @@ class Runs(unittest.TestCase):
         self.answer = lambda name, c: {"done": False, "message": "broken", "margins": []}
         run = self.run_test(trainings=1)
         self.assertEqual((run["outcome"], run["reason"]), ("failed", "none of the receivers could be measured"))
+
+    def test_known_margins(self):
+        """What is known to fail is not tried."""
+        def connect(port_margins, retimer_margins):
+            hosts = (host(HOST_UUID, peer("0-1", PEER_UUID, 1), retimers=[{**retimer(1, 1), "margins": retimer_margins}]),
+                     host(PEER_UUID, peer("0-3", HOST_UUID, 3), adapter=3))
+            for h in hosts:
+                h["nodes"][0]["ports"][0]["margins"] = port_margins
+            self.connect(*hosts)
+            self.commands.clear()
+
+        connect(["voltage", "time"], ["voltage"])
+        run = self.run_test()
+        self.assertEqual(run["outcome"], "passed")
+        self.assertEqual([list(r["failed"]) for r in run["results"]["receivers"]], [[], ["time"], []])
+        self.assertEqual(self.operations(), [MARGINING] * 5)
+        connect(["voltage", "time"], [])
+        self.assertEqual(len(self.run_test()["results"]["receivers"]), 2)
+        connect(["voltage"], None)
+        self.assertEqual(self.run_test(margins=["time"])["outcome"], "passed")  # Not known from the retimer
+        connect(["voltage"], ["voltage"])
+        with self.assertRaisesRegex(links.Refused, "none of the receivers has time margining"):
+            self.start("link", margins=["time"])
 
     def test_impossible(self):
         self.connect()

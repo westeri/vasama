@@ -1534,14 +1534,20 @@ function marginAction(host, n, adapter, retimer = null) {
   // The link can be trained again only from the end that is closer to the host.
   const p = n.ports.find(p => p.adapter === adapter);
   if (p && p.margining === false) return [];
+  // What it can measure, this is not known from the earlier agents.
+  const supports = (retimer ? n.retimers.find(r => r.adapter === adapter && r.index === retimer) : p)?.margins;
+  if (supports && !supports.length) return [];
+  const hasTime = !supports || supports.includes("time");
   const speed = n.usb4_version && !n.firmware_cm && p && !p.upstream && p.speeds && p.speeds.length ? p.target_speed || Math.max(...p.speeds) : null;
   return [{
     title: `Receiver margining of ${what}`, ok: "Run", button: "Margin", host: host.name, margining: true,
     device: `${host.name} ${n.id}`, where: what,
     // The list of trainings tells this if there is one.
-    text: `Measures how much margin the receiver has on each lane. ${speed ? "" : "The link stays up. "}Time margining is ` +
-          "not run if it would cause errors on the link.",
-    choice: { key: "test", label: "Test", value: "voltage", options: [["voltage", "Voltage"], ["time", "Time"]] },
+    text: `Measures how much margin the receiver has on each lane. ${speed ? "" : "The link stays up. "}` +
+          (hasTime ? "Time margining is not run if it would cause errors on the link."
+                   : "Time margining is not possible, the receiver does not support it or it would cause errors on the link."),
+    choice: { key: "test", label: "Test", value: "voltage", options: [["voltage", "Voltage"], ...(hasTime ? [["time", "Time"]] : [])] },
+    supports,
     command: { operation: "margining", device: n.id, uuid: n.uuid, adapter, retimer },
     retrain: speed && { operation: "retrain", device: n.id, uuid: n.uuid, adapter, speed },
     form: speed && trainingsForm,
@@ -2031,7 +2037,7 @@ function testActions(e) {
     // What the charts of these need before the test.
     const extra = t.name === "link" ? wholeLink(e) : t.name === "data" ? dataEnds(e) : { draw: () => {} };
     if (!extra) return [];
-    const settings = t.settings.filter(s => !(extra.without || []).includes(s.name));
+    const settings = t.settings.filter(s => !(extra.without || []).includes(s.name)).map(s => possibleMargins(s, extra.receivers));
     return [{ ...testAction(t, linkName(e), settings), where: "Test", spec: () => runSpec(e), ...extra }];
   }) : [];
 }
@@ -2111,6 +2117,12 @@ function wholeLink(e) {
   if (receivers.length < 2) return null;
   return { receivers: receivers.map(r => ({ ...r, runs: [], since: null, failed: {} })),
            without: receivers.some(r => r.retrain) ? [] : ["trainings", "keep_going"] };
+}
+// Leaves out the margins that none of the receivers can measure.
+function possibleMargins(setting, receivers) {
+  if (!receivers || setting.name !== "margins") return setting;
+  const choices = setting.choices.filter(([tests]) => tests.every(t => receivers.some(r => !r.supports || r.supports.includes(t))));
+  return { ...setting, choices, default: choices.some(([v]) => sameValue(v, setting.default)) ? setting.default : choices[0][0] };
 }
 const linkTests = () => current.tests || firstValue();
 async function showLink(action) {

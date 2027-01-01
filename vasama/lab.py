@@ -19,14 +19,15 @@ LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": No
 # Speeds are generations of the link that the port supports, target is the highest one it tries to
 # use. Lanes is how many of them are enabled. These are not known for all routers.
 # CL states are the low power states of the link. The ones that are enabled are used when it is idle.
-# Margining tells if the kernel has it for the port, None if that is not known.
+# Margining tells if the kernel has it for the port, and margins which ones the receiver can measure
+# without errors on the link. None if these are not known.
 # Paths is how many of them enter the router through the port, each needs credits.
 CREDITS = {"pools": [{"name": str, "used": int, "total": int}], "shared": int, "paths": int}
 CL_STATES = {"supported": [str], "enabled": [str]}
 PORT = {
     "adapter": int, "state": None, "upstream": bool, "route": OPTIONAL_INT, "speeds": [int],
     "target_speed": OPTIONAL_INT, "lanes": OPTIONAL_INT, "credits": (CREDITS, type(None)),
-    "cl_states": (CL_STATES, type(None)), "margining": (bool, type(None)),
+    "cl_states": (CL_STATES, type(None)), "margining": (bool, type(None)), "margins": ([str], type(None)),
 }
 # Plugged tells if there is a monitor, it is only known for DP OUT.
 # Errors are how many packets were dropped. Only the lane adapters have all of them.
@@ -37,7 +38,7 @@ ADAPTER = {
 }
 RETIMER = {
     "id": str, "adapter": int, "index": int, "vendor_id": int, "device_id": int,
-    "vendor": OPTIONAL_STR, "nvm_version": OPTIONAL_STR,
+    "vendor": OPTIONAL_STR, "nvm_version": OPTIONAL_STR, "margins": ([str], type(None)),
 }
 NODE = {
     "id": str, "kind": str, "domain": int, "route": int, "uuid": OPTIONAL_STR,
@@ -121,7 +122,8 @@ REFRESH = {"operation": "refresh"}
 # What the earlier agents do not send.
 MISSING = {
     "ports": {"speeds": [], "target_speed": None, "lanes": None, "credits": None, "cl_states": None,
-              "margining": None},
+              "margining": None, "margins": None},
+    "retimers": {"margins": None},
     "adapters": {"plugged": None, "errors": None},
 }
 
