@@ -13,7 +13,7 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import client, collector, lab, links, runs, streams, strips, switches, tests, traces
+from vasama import client, collector, lab, links, runs, states, streams, strips, switches, tests, traces
 from vasama.tests import link as link_test, plug as plug_test, powercut, reset as reset_test
 from vasama.tests import reboot as reboot_test, suspend as suspend_test, swap as swap_test
 
@@ -23,6 +23,7 @@ from .test_topology import HOST_UUID, PEER_UUID
 
 LINK = {"mode": "USB4", "rx_speed": 20, "rx_lanes": 2, "tx_speed": 20, "tx_lanes": 2}
 RETRAIN, MARGINING = "retrain", "margining"
+STATE = json.dumps({"format": 1, "devices": []})
 LATENCY = {"count": 5, "typical": 10.5, "slow": 12, "worst": 40, "pause": 80}
 
 
@@ -123,6 +124,9 @@ class Runs(unittest.TestCase):
                 continue
             if traces.is_read(command):
                 self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "trace": self.trace})
+                continue
+            if states.is_read(command):
+                self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "state": STATE})
                 continue
             if command["operation"] == "registers":
                 self.collector.set_result(agent, self.counters(name, request["id"]))
@@ -447,9 +451,82 @@ class Runs(unittest.TestCase):
     def test_state_is_saved(self):
         self.connect()
         self.now["b"] = host(PEER_UUID, adapter=3)
-        with unittest.mock.patch.object(self.collector, "save_failed") as save:
+        with unittest.mock.patch.object(self.collector, "save_tested", return_value=None) as save:
             self.assertEqual(self.suspend()["outcome"], "failed")
         self.assertEqual(sorted(c.args[0] for c in save.call_args_list), ["lab1", "lab2"])
+
+    def test_compare_to_passed(self):
+        """States of a test that failed are compared to the ones from when it passed the last time."""
+        self.allowed["a"].append("state")  # The other host cannot do this
+        self.connect()
+        slept = {"sleep": {"seconds": 21.5, "resume": 1.5, "hardware": 90, "woken": None}}
+
+        def suspend(fails):
+            self.answer = lambda name, command: {"done": False, "message": "no"} if fails else slept
+            return self.run_test("suspend", hosts=["lab1"], count=1, pause=0)
+
+        def reasons():
+            return [r for r, in self.collector.database.connection.execute("SELECT reason FROM states ORDER BY id")]
+
+        with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
+              unittest.mock.patch.object(suspend_test, "SETTLE", 0)):
+            run = suspend(True)
+            self.assertEqual((run["outcome"], run["compare"]), ("failed", []))
+            first = suspend(False)
+            self.assertEqual((first["outcome"], first["compare"]), ("passed", []))
+            self.assertEqual(reasons(), ["failed", "passed"])
+            # Only the last one is kept.
+            second = suspend(False)
+            self.assertEqual(reasons(), ["failed", "change", "passed"])
+            failed = suspend(True)
+            third = suspend(False)
+            self.assertEqual(reasons(), ["failed", "change", "passed", "failed", "passed"])
+        self.assertEqual(failed["compare"], [{
+            "host": "lab1", "before": second["results"]["states"]["lab1"], "after": failed["results"]["states"]["lab1"]}])
+        self.assertEqual(list(third["results"]["states"]), ["lab1"])
+        # It is not there any more.
+        with self.collector.database.connection as db:
+            db.execute("DELETE FROM states WHERE id = ?", (second["results"]["states"]["lab1"]["id"],))
+        self.assertEqual(self.collector.runs(failed["id"])[0]["compare"], [])
+
+    def test_states_cannot_be_released(self):
+        """The hosts must be free after the test even if the database is broken."""
+        self.connect()
+        with unittest.mock.patch.object(self.collector, "earlier_runs", side_effect=sqlite3.OperationalError("disk is full")), \
+                contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(self.run_test()["outcome"], "passed")
+        self.assertEqual(self.collector.running, {})
+        self.assertIn("disk is full", output.getvalue())
+        self.assertEqual(self.run_test()["outcome"], "passed")
+
+    def test_state_is_not_saved(self):
+        """States of the earlier one are used if the last one that passed does not have them."""
+        self.allowed["a"].append("state")
+        self.connect()
+
+        def reasons():
+            return [r for r, in self.collector.database.connection.execute("SELECT reason FROM states ORDER BY id")]
+
+        first = self.run_test()
+        with unittest.mock.patch.object(self.collector, "save_tested", return_value=None):
+            self.assertEqual(self.run_test()["results"]["states"], {})
+        self.assertEqual(reasons(), ["passed"])
+        with unittest.mock.patch.object(link_test.LinkTest, "measure", side_effect=runs.Failure("x")):
+            failed = self.run_test()
+        self.assertEqual([c["before"] for c in failed["compare"]], [first["results"]["states"]["lab1"]])
+
+    def test_state_of_what_was_allowed_to_fail(self):
+        """The state is from when the test failed, not from a change that is fine to fail."""
+        self.allowed["a"].append("state")
+        self.connect()
+        self.answer = lambda name, c: {"done": False, "message": "no time", "margins": []} if (
+            c.get("test") == "time" and name == "lab1") else {}
+        with unittest.mock.patch.object(runs.Run, "count_drops", return_value=1):
+            run = self.run_test()
+        self.assertEqual((run["outcome"], run["reason"]), ("failed", "the link went down 1 time"))
+        rows = self.collector.database.connection.execute("SELECT id FROM states ORDER BY id").fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(run["results"]["states"]["lab1"]["id"], rows[-1][0])
 
     def test_trace_is_stopped_later(self):
         """The host may not have connected yet after it resumed."""

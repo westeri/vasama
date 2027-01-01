@@ -681,10 +681,10 @@ class Collector:
                 except Refused as err:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
         if contents:
-            self.database.add_state(now, name, topology, "failed", contents)
+            number = self.database.add_state(now, name, topology, "failed", contents)
             self.check_settled(name)
             if run:
-                run.saved_hosts.add(name)
+                run.failed_states[name] = number, now
         kept = ("done", "message", "margins", "data", "sleep", "disks")
         return {**{k: result[k] for k in kept if k in result}, "time": now, "trace": trace}
 
@@ -896,6 +896,11 @@ class Collector:
     def do_run(self, run):
         run.run()
         self.save_run(run.contents())
+        if run.outcome == "passed":
+            try:
+                self.release_states(run.contents())
+            except sqlite3.Error as err:  # The hosts must not be left in the test
+                print(f"Could not release states of the earlier tests: {err}", file=sys.stderr)
         with self.changed:
             for name in run.hosts:
                 del self.running[name]
@@ -920,19 +925,51 @@ class Collector:
                 if left:
                     time.sleep(SAVE_PAUSE)
 
-    def save_failed(self, name):
-        """Saves state of the host after a test has failed there."""
+    def earlier_runs(self, run):
+        """Yields the same tests that were run before this, the newest first."""
+        subject = kernels.subject(run)
+        for other in self.database.runs(MAX_RUNS, results=True):
+            if other["id"] < run["id"] and kernels.subject(other) == subject:
+                yield other
+
+    def release_states(self, run):
+        """The states of the previous one that passed are not needed if nothing failed after it."""
+        left = set(run["results"]["states"])  # It is not always possible to save all of them
+        for other in self.earlier_runs(run):
+            if other["outcome"] == "failed" or not left:
+                return
+            if other["outcome"] == "passed":
+                found = {name: s["id"] for name, s in other["results"].get("states", {}).items() if name in left}
+                self.database.release_states(found.values())
+                left -= found.keys()
+
+    def find_comparable(self, run):
+        """Returns states of the hosts when the test passed the last time and when it failed this time."""
+        after = run["results"].get("states")
+        if run["outcome"] != "failed" or not after:
+            return []
+        before = {}
+        for other in self.earlier_runs(run):
+            if other["outcome"] == "passed":
+                before = {**other["results"].get("states", {}), **before}
+        return [{"host": name, "before": before[name], "after": after[name]} for name in after
+                if name in before and self.database.has_states([before[name]["id"], after[name]["id"]])]
+
+    def save_tested(self, name, reason):
+        """Saves state of the host after a test. Returns ID and time of it, None if it was not possible."""
         with self.changed:
             agent = self.find_agent(name)
             if agent not in self.readable or "state" not in self.allowed[agent] or agent not in self.hosts:
-                return
+                return None
             try:
                 contents = self.read_state(agent, states.PLAIN)
             except Refused as err:
                 print(f"Could not save state of {name}: {err}", file=sys.stderr)
-                return
+                return None
             now, topology = time.time(), self.topology_of(agent, name)
-        self.database.add_state(now, name, topology, "failed", contents)
+        number = self.database.add_state(now, name, topology, reason, contents)
+        self.check_settled(name)
+        return number, now
 
     def find_running(self, number):
         with self.changed:
@@ -953,7 +990,7 @@ class Collector:
         run = self.find_running(number)
         if run:
             return [{**run.contents(), "progress": run.progress()}]
-        return self.database.runs(1, number)
+        return [{**r, "compare": self.find_comparable(r)} for r in self.database.runs(1, number)]
 
     def compare_kernels(self):
         return kernels.compare(self.database.runs(MAX_RUNS, results=True))

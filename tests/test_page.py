@@ -449,6 +449,41 @@ class Page(unittest.TestCase):
         self.open()  # The live one asks for changes all the time
         self.server.asked.clear()
 
+    def test_compare_to_passed(self):
+        """What is different from when the test passed is asked only when it is opened."""
+        data = lab.combine([{**host(TUNNELS), "online": True, "last_seen": 0}])
+        data |= {"sequence": "x-1", "log": [], "checks": [], "registers": [], "names": names.find(data["hosts"])}
+        self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+        states = {"before": {"id": 3, "time": 1}, "after": {"id": 5, "time": 9}}
+        self.server.pages["/api/runs?id=7"] = json.dumps({
+            "id": 7, "time": 8, "end": 9, "test": "suspend", "who": "me", "title": "Test suspend of alpha", "link": None,
+            "hosts": ["alpha"], "settings": {}, "outcome": "failed", "reason": "no", "summary": "",
+            "results": {"failures": [], "kernel": [], "drops": 0, "values": [], "kernels": {}, "builds": {}},
+            "compare": [{"host": "alpha", **states}]})
+        compare = "/api/compare?before=3&after=5"
+        self.server.pages[compare] = json.dumps({"added": [], "removed": [], "hidden": 0, "registers": [{
+            "device": "0-0", "adapter": 1, "retimer": None, "space": "config", "offset": 1, "name": "LANE_ADP_CS_1",
+            "place": None, "before": [1], "after": [2], "fields": []}]})
+        self.addCleanup(self.server.pages.pop, compare)
+        self.addCleanup(self.server.pages.pop, "/api/runs?id=7")
+        self.open("/live")
+        self.browser.run("openRun(7)")
+        self.wait_for("#change-margins details")
+        self.assertIn("What is different in alpha from when this passed", self.texts("#change-margins summary")[0])
+        self.assertNotIn(compare, self.server.asked)
+        self.browser.run("document.querySelector('#change-margins details').open = true")
+        self.wait_for("#change-margins details table")
+        self.assertIn(compare, self.server.asked)
+        self.assertEqual(self.texts("#change-margins details tbody td")[:1], ["LANE_ADP_CS_1"])
+        self.open()  # The live one asks for changes all the time
+
+    def wait_for(self, selector):
+        for _ in range(100):
+            if self.texts(selector):
+                return
+            self.browser.drawn()
+        self.fail(f"{selector} is not shown")
+
     def test_compare_ends(self):
         """Registers of both ends of a link next to each other."""
         def register(name, **fields):

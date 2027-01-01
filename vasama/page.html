@@ -1393,7 +1393,7 @@ function expectedActions(h) {
                       text: "After this nothing is told about missing devices." });
   return found;
 }
-const STATE_REASONS = { change: "", failed: " because of the failure", saved: " by user" };
+const STATE_REASONS = { change: "", failed: " because of the failure", passed: " after a test passed", saved: " by user" };
 const RUN_ICON = ["M2 0.5L11.5 6L2 11.5Z", "M1 1H11V11H1Z"];  // Start and stop
 // The driver counts packets of the paths only if this is asked before it creates them.
 function countAction(hosts, enabled) {
@@ -2406,6 +2406,18 @@ function settingsText({ test, settings }) {
     return s.kind === "flag" ? `${s.label}${value ? "" : ": no"}. ` : `${s.label}: ${text ? text[1].toLowerCase() : value}. `;
   }).join("");
 }
+// The registers are compared only if somebody wants to see them.
+function compareNote(box, { host, before, after }) {
+  const details = add(box, "details", { class: "run-compare" }), results = document.createElement("div");
+  add(details, "summary", {}, `What is different in ${host} from when this passed ${marginTime(before.time)}`);
+  details.append(results);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || results.hasChildNodes()) return;
+    results.textContent = "Comparing…";
+    try { drawCompare(results, await readJson(`/api/compare?before=${before.id}&after=${after.id}`), before, after); }
+    catch (err) { results.textContent = `Could not compare: ${err.message}`; }
+  });
+}
 // What else happened during the test.
 function drawNotes(box) {
   const run = current.shown;
@@ -2415,6 +2427,7 @@ function drawNotes(box) {
     for (const f of failures.slice(0, 20)) add(box, "p", { class: "lower" }, `⚠ Failed ${f.where}: ${f.reason}`);
     if (failures.length > 20) add(box, "p", { class: "lower" }, `And ${failures.length - 20} more.`);
   }
+  for (const c of live && run.compare || []) compareNote(box, c);
   for (const f of kernel) add(box, "p", { class: "lower" }, `⚠ Kernel of ${f.host}: ${f.message}${f.count > 1 ? ` (${count(f.count, "time")})` : ""}`);
   for (const e of errors || []) {
     const text = errorText(e);

@@ -201,12 +201,13 @@ class Run:
         self.outcome, self.reason, self.summary = "running", "", ""
         self.stop = threading.Event()
         self.lock = threading.Lock()  # For the results and progress
-        self.results = {"failures": [], "kernel": [], "drops": 0, "values": [],
+        # States are ID and time of what was saved of each host, at the first failure or after this passed.
+        self.results = {"failures": [], "kernel": [], "drops": 0, "values": [], "states": {},
                         "kernels": {name: hosts[name]["kernel"] for name in self.hosts},
                         "builds": {name: hosts[name].get("build") for name in self.hosts}}
         if settings.get("spec"):
             self.results["spec"] = {"rules": [], "skipped": 0, "untraced": {}}
-        self.saved_hosts = set()  # State of these was saved when a change failed
+        self.failed_states = {}  # ID and time of what was saved when a change failed, the test may still continue
         self.saves = 0
         self.disconnects = 0  # How many times this has disconnected the link
         self.uuids = {(h["name"], n["id"]): n["uuid"] for h in data["hosts"] for n in h["nodes"]}
@@ -388,15 +389,35 @@ class Run:
     def crashed(self):
         return sorted({f["host"] for f in self.results["kernel"] if f["severity"] == "error"})
 
-    def save_states(self):
+    def add_state(self, host, number, time):
+        """The first failure is the most interesting one."""
+        with self.lock:
+            self.results["states"].setdefault(host, {"id": number, "time": time})
+
+    def save_states(self, reason="failed"):
         """Saves how the hosts are after a failure. It is likely the same if there are many."""
+        for host, saved in self.failed_states.items():
+            self.add_state(host, *saved)
         if self.saves < MAX_SAVES:
             self.saves += 1
-            left = [h for h in self.hosts if h not in self.saved_hosts]
+            left = [h for h in self.hosts if h not in self.failed_states]
             if left:
                 with concurrent.futures.ThreadPoolExecutor(len(left)) as pool:
-                    list(pool.map(self.collector.save_failed, left))
-        self.saved_hosts.clear()
+                    for host, saved in zip(left, pool.map(lambda h: self.collector.save_tested(h, reason), left)):
+                        if saved:
+                            self.add_state(host, *saved)
+        self.failed_states.clear()
+
+    def save_last_states(self):
+        """If this fails the next time, the states can be compared to these."""
+        if self.outcome == "passed":
+            self.saves = 0
+        elif self.outcome != "failed" or self.saves:
+            return
+        # These did not make the test fail.
+        self.failed_states.clear()
+        self.show("Saving states of the hosts…", 1)
+        self.save_states(self.outcome)
 
     def fail(self, where, reason):
         """Returns only if it is fine to continue."""
@@ -416,6 +437,7 @@ class Run:
     @contextlib.contextmanager
     def attempt(self, where):
         """What is done with this can fail without ending the test, if that is wanted."""
+        self.failed_states.clear()
         try:
             yield
         except Fatal:
@@ -506,6 +528,10 @@ class Run:
             traceback.print_exc()
             self.outcome, self.reason = "failed", f"the collector failed: {err}"
         self.end = time.time()
+        try:
+            self.save_last_states()
+        except Exception:  # The result is known already
+            traceback.print_exc()
 
     def find_warnings(self):
         """Returns what is not right in the results even if nothing failed."""

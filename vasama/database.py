@@ -30,7 +30,8 @@ JSON is compressed with zlib. States use LZMA if Python has it, see decompress_s
 The oldest rows of log, reads, traces and topologies are removed when there are more than the limits
 below, and so are the oldest states with reason "change". The last topology and state of each host are
 always kept. States of failed tests and the ones the user saved are never removed, and neither is
-anything in events, changes, boots and runs.
+anything in events, changes, boots and runs. If a test passes its states have the reason "passed" until
+it passes again. They stay like that if it failed in between, to be able to compare to them.
 
 To change the tables increase VERSION and add the SQL to ADDED. The existing ones must stay as they are
 because that is how the older databases get to the current version, and new ones are created by running
@@ -368,6 +369,16 @@ class Database:
                            "(SELECT time FROM events WHERE host = ? AND action IN ('found', 'gone'))",
                            (topology, number, topology, host))
         return number
+
+    def release_states(self, numbers):
+        """After this these are removed like the ones that were saved because of a change."""
+        with self.lock, self.connection as db:
+            db.executemany("UPDATE states SET reason = 'change' WHERE id = ? AND reason = 'passed'",
+                           [(n,) for n in numbers])
+
+    def has_states(self, numbers):
+        with self.lock:
+            return all(self.connection.execute("SELECT 1 FROM states WHERE id = ?", (n,)).fetchone() for n in numbers)
 
     def state_at(self, host, time):
         """Returns ID, time and reason of the state that tells how the host was at the given time.

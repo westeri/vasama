@@ -519,6 +519,9 @@ $ python3 -m vasama test suspend host1 host2 --count 10
 $ python3 -m vasama test disk host1 --time 600
 ```
 
+The states of the hosts are saved also when a test passes. If the same test fails later, its
+results in the page have what is different in the registers from the last time it passed.
+
 `test list` shows the hosts, links and switches and what can be run on them, and `test results` what has been
 run. The link is given as a port of a router, or as the device it goes to. Exit status is 0 if
 the test passed, 1 if it failed and 2 if it could not be run or was stopped. The test ends
