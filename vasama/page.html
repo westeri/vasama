@@ -53,8 +53,8 @@ h2 { font-size: 14px; margin: 0 0 8px; }
 .summary { color: var(--ink-2); }
 .kinds { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 10px 16px; position: sticky; left: 0; }
 #zoom { display: flex; gap: 6px; margin-left: auto; }
-#zoom button { padding: 5px 9px; line-height: 0; }
-#zoom path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#zoom button, #expand { padding: 5px 9px; line-height: 0; }
+#zoom path, #expand path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 #zoom button[aria-pressed="true"] { border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); }
 .kinds label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 :is(button, a.button) { font: inherit; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--ink); background: var(--surface);
@@ -540,7 +540,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
           <button type="button" role="tab" id="tab-log" aria-controls="log" hidden>Kernel log</button>
           <button type="button" role="tab" id="tab-history" aria-controls="history" hidden>History</button>
         </div>
-        <div class="log-tools"><button type="button" id="expand"></button></div>
+        <div class="log-tools"><button type="button" id="expand"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path/></svg></button></div>
       </div>
       <div class="log-tools" id="log-tools" hidden>
         <button type="button" id="log-latest" hidden>Go to the latest</button>
@@ -1092,8 +1092,9 @@ let expanded = false;
 function expand(on) {
   expanded = on;
   document.body.classList.toggle("expanded", on);
-  $("expand").textContent = on ? "Show topology" : "Expand";
-  $("expand").title = on ? "Escape does this too" : "Hide the topology to make room for the tab";
+  $("expand").querySelector("path").setAttribute("d", on ? "M4 3.5l4 4 4-4M4 8.5l4 4 4-4" : "M4 7.5l4-4 4 4M4 12.5l4-4 4 4");
+  $("expand").setAttribute("aria-label", on ? "Show topology" : "Expand");
+  $("expand").title = on ? "Show the topology, also with Escape" : "Hide the topology to make room for the tab";
   try { sessionStorage.setItem("expanded", on); } catch { }
 }
 $("expand").addEventListener("click", () => expand(!expanded));

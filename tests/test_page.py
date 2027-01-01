@@ -720,6 +720,16 @@ class Page(unittest.TestCase):
         # Nothing is known about these.
         self.assertEqual(self.bandwidth(self.tunnel("PCIe", "0-0", "0-1"), {**more, "details": "could not read"}), [])
 
+    def test_expand(self):
+        self.open()
+        shown = """const b = document.getElementById("expand");
+            return [b.ariaLabel, !!b.querySelector("path").getAttribute("d"), document.getElementById("map").offsetHeight > 0]"""
+        self.assertEqual(self.browser.run(shown), ["Expand", True, True])
+        self.click("#expand svg")
+        self.assertEqual(self.browser.run(shown), ["Show topology", True, False])
+        self.click("#expand svg")
+        self.assertEqual(self.browser.run(shown), ["Expand", True, True])
+
     def test_no_tunnels(self):
         self.open("/empty")
         self.assertEqual(self.texts("#tunnels"), ["No tunnels"])
