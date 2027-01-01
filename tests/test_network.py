@@ -1127,7 +1127,7 @@ class Network(unittest.TestCase):
                     network.send(json.dumps({"id": "5", "command": command}).encode())
                     reader.start_change()
                     result = json.loads(agent.receive_answer(network, {"id": "5"}))
-                    self.assertEqual((result["done"], result["message"]), (False, "the previous change is still going on"))
+                    self.assertEqual((result["done"], result["message"]), (False, "the previous change or read has not finished, the host may be stuck"))
 
     def test_saving_fails(self):
         """The agent sends the same one again."""

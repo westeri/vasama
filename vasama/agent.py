@@ -391,7 +391,7 @@ class Reader:
         else:
             log("Refused a change, there is one already")
             send_answer(self.commands, {**empty_answer(parse_request(data)),
-                                        "message": "the previous change is still going on"})
+                                        "message": "the previous change or read has not finished, the host may be stuck"})
             return
         request = parse_request(data)
         if request["command"] == lab.REFRESH:
