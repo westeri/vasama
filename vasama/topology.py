@@ -404,6 +404,7 @@ def host(name, state):
         "tunnels": tunnels,
         "buses": None,  # Not in the state
         "hibernation": None,
+        "displays": None,
     }
 
 

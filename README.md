@@ -346,7 +346,8 @@ By default nothing can be changed from the page. Start the agent with
 - Monitors that are behind the links. The links are reset, or the host is suspended or
   hibernated, and all the monitors must have a DisplayPort tunnel again with at least the
   same bandwidth as before. In the bandwidth allocation mode this is what the graphics
-  driver has allocated. What is on the screen is not checked
+  driver has allocated. They must also be on and have the same mode, this needs debugfs.
+  What is on the screen is not checked, and it can be blank if nobody has used the host
 - Suspend of the host. The real time clock wakes it up, so that needs to work. If it
   does not, somebody has to go there
 - Hibernation of the host (S4). This is woken up by the clock too. The host needs a swap

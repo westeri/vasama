@@ -74,11 +74,14 @@ USB_DEVICE = {
 BUSES = {"boot": OPTIONAL_STR, "pci": [PCI_DEVICE], "usb": [USB_DEVICE]}
 # Details tell the reason if it is not possible.
 HIBERNATION = {"possible": bool, "details": str}
+# Mode is None if the monitor is connected but not on.
+DISPLAY = {"card": str, "connector": str, "monitor": OPTIONAL_STR, "mode": OPTIONAL_STR}
 # Kernel is the release, it can be the same after the kernel is built again but the build is not.
 HOST = {
     "name": str, "complete": bool, "kernel": OPTIONAL_STR, "build": OPTIONAL_STR, "time": None,
     "errors": [str], "nodes": [NODE], "tunnels": [TUNNEL],
     "buses": (BUSES, type(None)), "hibernation": (HIBERNATION, type(None)),
+    "displays": ([DISPLAY], type(None)),
 }
 
 
@@ -100,7 +103,7 @@ def matches(data, schema):
 
 
 # What the agent consists of. The rest is only for the collector.
-AGENT = ("agent", "buses", "changes", "counters", "disks", "kernellog", "lab", "power", "reboot", "registers",
+AGENT = ("agent", "buses", "changes", "counters", "disks", "displays", "kernellog", "lab", "power", "reboot", "registers",
          "states", "streams", "suspend", "topology", "traces")
 
 
@@ -146,6 +149,7 @@ def add_missing(host):
         host.setdefault("build", None)
         host.setdefault("buses", None)
         host.setdefault("hibernation", None)
+        host.setdefault("displays", None)
     nodes = host.get("nodes") if isinstance(host, dict) else None
     for n in nodes if isinstance(nodes, list) else []:
         if isinstance(n, dict):

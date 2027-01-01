@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Checks that the monitors come back."""
 
+import collections
 import time
 
 from .. import links, suspend
@@ -19,6 +20,33 @@ def find_monitors(data, names):
     """Returns the monitors that have a tunnel. The tunnel can start from another adapter the next time."""
     return {(h["name"], t["dst"]): t for h in data["hosts"] if h["name"] in names and h["online"]
             for t in h["tunnels"] if t["kind"] == "DisplayPort"}
+
+
+def find_displays(data, names):
+    """Returns how many there are of each monitor and mode, by host. None if the host does not tell them.
+
+    The tunnels are always connected to DisplayPort. The monitor can have another connector the next time.
+    """
+    return {h["name"]: None if h["displays"] is None else collections.Counter(
+                (d["monitor"] or "unknown monitor", d["mode"]) for d in h["displays"] if d["connector"].startswith("DP-"))
+            for h in data["hosts"] if h["name"] in names}
+
+
+def compare_displays(host, before, now):
+    """Returns what is wrong with the monitors that were on before."""
+    if before is None:
+        return []
+    if now is None:
+        return [f"modes of the monitors of {host} are not known"]
+    problems, others = [], now - before
+    for (monitor, mode), count in sorted((before - now).items(), key=str):
+        for _ in range(count if mode else 0):
+            other = next((key for key in others.elements() if key[0] == monitor), None)
+            if other:
+                others[other] -= 1
+            state = "is not connected" if not other else f"has mode {other[1]}, it was {mode}" if other[1] else "is not on"
+            problems.append(f"{monitor} of {host} {state}")
+    return problems
 
 
 def monitor_name(key):
@@ -94,8 +122,8 @@ class DisplayTest(HostRun):
     name, title, button = "display", "Test monitors of", "Monitors"
     help = "reset the links or suspend hosts, and check that the monitors come back"
     text = ("Resets the links that have monitors behind them, or suspends the host, many times. Checks each time that all the "
-            "monitors have a DisplayPort tunnel again, and that it has at least the same bandwidth as before. "
-            "If the GPU is in a device that is disconnected too, its PCIe tunnel may need to be authorized again.")
+            "monitors have a DisplayPort tunnel again with at least the same bandwidth as before, and that they are on with the "
+            "same mode. If the GPU is in a device that is disconnected too, its PCIe tunnel may need to be authorized again.")
     danger = True
     settings = (
         Number("count", "Times", 5, ("-n", "--count"), "how many times, 5 by default", 1, 10000,
@@ -124,7 +152,7 @@ class DisplayTest(HostRun):
     def __init__(self, collector, data, names, settings, who):
         super().__init__(collector, data, names, settings, who)
         self.after = settings["after"]
-        self.ports, self.unknown = [], []
+        self.ports, self.unknown, self.displays = [], [], {}
         if self.after == RESET:
             found = [find_port(data, key[0], tunnel) for key, tunnel in find_monitors(data, names).items()]
             if None in found:
@@ -139,7 +167,9 @@ class DisplayTest(HostRun):
     def execute(self):
         count = self.settings["count"]
         self.show("Checking the monitors…", 0)
-        expected = find_monitors(self.read_monitors(), self.names)
+        data = self.read_monitors()
+        expected = find_monitors(data, self.names)
+        self.displays = find_displays(data, self.names)
         if not expected:
             raise Failure("the monitors were disconnected before this started")
         self.unknown = [monitor_name(key) for key, tunnel in sorted(expected.items(), key=lambda e: e[0]) if not find_bandwidth(tunnel)]
@@ -204,6 +234,11 @@ class DisplayTest(HostRun):
                 problems.append(f"{monitor_name(key)} did not come back{reason}")
             elif problem := compare_bandwidth(monitor_name(key), old, found[key]):
                 problems.append(problem)
+        if problems:
+            return problems  # The monitor cannot be on without the tunnel
+        now = find_displays(data, self.names)
+        for host, before in self.displays.items():
+            problems += compare_displays(host, before, now[host])
         return problems
 
     @staticmethod
@@ -225,7 +260,13 @@ class DisplayTest(HostRun):
             self.add_value("Time until the tunnels are back", round(max(returned) - begin, 1), "s")
 
     def find_warnings(self):
-        return [f"bandwidth of {name} was not known, so it is not checked" for name in self.unknown]
+        # Somebody can have turned them off, or there is no graphics driver.
+        unknown = [host for host, found in self.displays.items() if not found]
+        dark = [f"{monitor} of {host}" for host, found in self.displays.items()
+                for monitor, mode in sorted((found or collections.Counter()).elements(), key=str) if not mode]
+        return [*(f"bandwidth of {name} was not known, so it is not checked" for name in self.unknown),
+                *(f"modes of the monitors of {host} were not known, so they are not checked" for host in unknown),
+                *(f"{name} was not on, so that is not checked" for name in dark)]
 
     def summarize(self):
         text = f"{self.results['done']} of {self.settings['count']} times"

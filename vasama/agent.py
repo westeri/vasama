@@ -35,7 +35,7 @@ import threading
 import time
 import urllib.parse
 
-from . import (buses, changes, counters, disks, kernellog, lab, power, reboot, registers, states, streams, suspend,
+from . import (buses, changes, counters, disks, displays, kernellog, lab, power, reboot, registers, states, streams, suspend,
                topology, traces)
 
 BUS = pathlib.Path("/sys/bus/thunderbolt")  # Not there if the driver is not loaded
@@ -240,7 +240,7 @@ class Reader:
         return {
             "name": self.name, "complete": True, "kernel": platform.release(), "build": platform.version(),
             "time": time.time(), "errors": [], "nodes": [], "tunnels": [],
-            "buses": None, "hibernation": None,
+            "buses": None, "hibernation": None, "displays": None,
         }
 
     def send_power(self):
@@ -308,7 +308,7 @@ class Reader:
                 signal.alarm(READ_LIMIT)
                 os.close(read_end)
                 state = tbtools.State.capture()
-                host = {**topology.host(self.name, state), "build": platform.version()}
+                host = {**topology.host(self.name, state), "build": platform.version(), "displays": displays.read()}
                 contents = json.dumps(host) + "\n" + states.to_line(state)
                 with os.fdopen(write_end, "wb") as f:
                     f.write(contents.encode())

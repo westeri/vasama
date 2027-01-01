@@ -454,13 +454,14 @@ class States(test_network.Network):
         for _ in range(2):
             with unittest.mock.patch.dict(sys.modules, tbtools=module), \
                     unittest.mock.patch.object(agent, "BUS", pathlib.Path("/")), \
-                    unittest.mock.patch("vasama.topology.host", lambda name, state: host()):
+                    unittest.mock.patch("vasama.topology.host", lambda name, state: host()), \
+                    unittest.mock.patch("vasama.displays.read", lambda: []):
                 reader.start_full()
             while reader.pipe is not None:
                 reader.continue_full()
         # Nothing is sent if it is still the same.
         self.assertEqual(output.getvalue().split(b"\n"),
-                         [json.dumps({**host(), "build": platform.version(), "buses": None,
+                         [json.dumps({**host(), "build": platform.version(), "displays": [], "buses": None,
                                        "hibernation": suspend.hibernation()}).encode(), agent.STATE + CONTENTS.encode(), b""])
 
     def test_send_loop(self):

@@ -240,6 +240,8 @@ def host(tunnels):
     return {
         "name": "alpha", "complete": True, "kernel": "7.4.0", "build": "#1", "time": 1, "errors": [], "tunnels": tunnels, "buses": BUSES,
         "hibernation": {"possible": True, "details": "swap on sda2 (4 GB)"},
+        "displays": [{"card": "card0", "connector": "DP-1", "monitor": EVIL, "mode": "1920x1080@60"},
+                     {"card": "card0", "connector": "DP-2", "monitor": None, "mode": None}],
         "nodes": [
             node(0, "Desktop", ports=[port(1, route=1), port(3, route=3)],
                  adapters=[(1, "Lane 0"), (5, "DisplayPort IN"), (7, "Host Interface"), (9, "PCIe Down")]),
@@ -1021,6 +1023,11 @@ class Page(unittest.TestCase):
         self.assertEqual(([t[2] for t in toggles], buttons), ([True, True], []))
         self.open()  # The live one asks for changes all the time
         self.server.asked.clear()
+
+    def test_displays(self):
+        self.open()
+        self.browser.run("selectHost('alpha')")
+        self.assertIn(f"{EVIL} 1920x1080@60 (DP-1), unknown monitor is off (DP-2)", self.texts("#details dd"))
 
     def test_found(self):
         """Registers that were found from the saved states."""

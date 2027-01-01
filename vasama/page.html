@@ -2659,6 +2659,7 @@ function selectHost(name, time = null) {
       ["Read", h.time ? new Date(h.time * 1000).toLocaleString() : null],
       ["Domains", h.nodes.filter(n => n.kind === "router" && n.route === 0).length],
       ["Devices", h.nodes.filter(n => n.kind === "router" && n.route !== 0).length],
+      ["Displays", h.displays?.map(d => `${d.monitor || "unknown monitor"} ${d.mode || "is off"} (${d.connector})`).join(", ")],
       ["Problems", h.errors.join("; ")],
       ["State", live && past !== null && !h.state ? "not saved" : null],
     ], null, [...hostTests(h), ...countActions(h), ...expectedActions(h), ...stateActions(h), ...powerActions(h), ...outletActions(h)]);

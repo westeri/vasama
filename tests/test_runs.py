@@ -860,10 +860,12 @@ class Runs(unittest.TestCase):
 
     # Monitors
 
-    def monitors(self, rate=8100, lanes=4, src="0-0:5", plugged=True, tunnel=True, details=True, allocated=None):
+    def monitors(self, rate=8100, lanes=4, src="0-0:5", plugged=True, tunnel=True, details=True, allocated=None,
+                 mode="1920x1200@60", displays=True):
         """Host that has a dock with a monitor."""
         out = {"adapter": 11, "kind": "DisplayPort OUT", "state": "Enabled", "plugged": plugged, "errors": None}
-        return {**host(HOST_UUID, {**device("0-1", "x"), "adapters": [out]}), "tunnels": [{
+        shown = [{"card": "card0", "connector": "DP-2", "monitor": "Screen", "mode": mode}]
+        return {**host(HOST_UUID, {**device("0-1", "x"), "adapters": [out]}), "displays": shown if displays else None, "tunnels": [{
             "kind": "DisplayPort", "src": src, "dst": "0-1:11", "route": ["0-0", "0-1"], "paths": [],
             "details": {"group": 1, "estimated": 20000, "allocated": allocated, "requested": 0} if allocated is not None else
                        {"link_rate": rate, "lanes": lanes} if details else None}] if tunnel else []}
@@ -953,11 +955,51 @@ class Runs(unittest.TestCase):
 
         tunnel = {"kind": "DisplayPort", "src": "0-1:13", "dst": "0-3:11", "route": ["0-1", "0-0", "0-3"], "paths": [],
                   "details": {"link_rate": 8100, "lanes": 4}}
-        self.now["a"] = {**root, "tunnels": [tunnel]}
+        self.now["a"] = {**root, "tunnels": [tunnel], "displays": self.monitors()["displays"]}
         self.send("a", self.now["a"])
         run = self.run_display(count=1)
         self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
         self.assertEqual(self.commands, [("lab1", {"operation": "reset-port", "device": "0-0", "uuid": HOST_UUID, "adapter": 3})])
+
+    def test_display_is_on(self):
+        """The tunnel is there but the monitor can still be black."""
+        self.connect(self.monitors())
+        for after, reason in (
+                (self.monitors(mode=None), "Screen of lab1 is not on"),
+                (self.monitors(mode="1024x768@60"), "Screen of lab1 has mode 1024x768@60, it was 1920x1200@60"),
+                ({**self.monitors(), "displays": []}, "Screen of lab1 is not connected"),
+                (self.monitors(displays=False), "modes of the monitors of lab1 are not known")):
+            self.now["a"] = self.monitors()
+            run = self.run_display([after], count=1)
+            self.assertEqual((run["outcome"], run["reason"]), ("failed", f"{reason} (time 1 of 1)"))
+        # Nothing to compare to.
+        both = self.monitors()
+        both["displays"].append({"card": "card0", "connector": "DP-3", "monitor": None, "mode": None})
+        for before, reason in ((self.monitors(mode=None), "Screen of lab1 was not on, so that is not checked"),
+                               (both, "unknown monitor of lab1 was not on, so that is not checked"),
+                               (self.monitors(displays=False), "modes of the monitors of lab1 were not known, so they are not checked")):
+            self.now["a"] = before
+            run = self.run_display(count=1)
+            self.assertEqual((run["outcome"], run["reason"]), ("passed", reason))
+
+    def test_display_modes(self):
+        def compare(before, now):
+            def found(shown):
+                displays = [{"card": "card0", "connector": connector, "monitor": name, "mode": mode} for connector, name, mode in shown]
+                return display_test.find_displays({"hosts": [{"name": "a", "displays": displays}]}, ["a"])["a"]
+            return display_test.compare_displays("a", found(before), found(now))
+
+        first, second = ("DP-1", "X", "1@60"), ("DP-2", "Y", "2@60")
+        # They can change places, and there can be new ones.
+        self.assertEqual(compare([first, second], [("DP-2", "X", "1@60"), ("DP-1", "Y", "2@60"), ("DP-3", "Z", None)]), [])
+        # The ones that were off and the ones that are not DisplayPort do not matter.
+        self.assertEqual(compare([("DP-1", "X", None), ("eDP-1", "Panel", "3@60")], []), [])
+        # There can be two that are the same.
+        same = ("DP-2", "X", "1@60")
+        self.assertEqual(compare([first, same], [first]), ["X of a is not connected"])
+        self.assertEqual(compare([first, same], [first, ("DP-2", "X", None)]), ["X of a is not on"])
+        self.assertEqual(compare([first, same], [("DP-1", "X", None), ("DP-2", "X", "2@60")]),
+                         ["X of a is not on", "X of a has mode 2@60, it was 1@60"])
 
     def test_display_ports(self):
         """The first reset disconnects the other ports that are behind the same one."""
