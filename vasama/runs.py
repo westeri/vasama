@@ -592,6 +592,8 @@ class HostRun(Run):
         others = {e["host"] for ends in data["connections"] if any(e["host"] in names for e in ends) for e in ends}
         online = {h["name"] for h in data["hosts"] if h["online"]}
         self.prepare(collector, data, " and ".join(names), {*names, *(others & online)}, settings, who)
+        # The result is in the history of the first one.
+        self.hosts.sort(key=lambda name: name not in names)
         # The agent of some of them may be too old.
         self.read = [h["name"] for h in data["hosts"] if h["name"] in self.hosts and h["refreshable"]]
 

@@ -1222,6 +1222,14 @@ class Runs(unittest.TestCase):
         self.assertEqual(run["summary"], "2.0 GB read, Speed of nvme0n1 (0000:01:00.0) of lab1 8 – 8 Gb/s")
         self.assertEqual(self.commands, [("lab1", {"operation": "read-disks", "seconds": s}) for s in (10, 5)])
 
+    def test_history_of_host(self):
+        """The result is not in the history of the other host that is connected."""
+        self.connect({**host(HOST_UUID, peer("0-1", PEER_UUID, 1))},
+                     {**host(PEER_UUID, peer("0-3", HOST_UUID, 3), adapter=3), "buses": BUSES})
+        self.answer = lambda name, command: {"disks": [self.disk()]}
+        self.assertEqual(self.run_test("disk", hosts=["lab2"], seconds=5)["hosts"], ["lab2", "lab1"])
+        self.assertEqual([e["host"] for e in self.collector.database.events(100) if e["what"].startswith("Test tunneled")], ["lab2"])
+
     def test_disk_fails(self):
         self.connect_disks()
         for answer, reason in (
