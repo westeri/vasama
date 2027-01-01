@@ -19,6 +19,7 @@ import os
 import pathlib
 import re
 import secrets
+import signal
 import socket
 import sqlite3
 import ssl
@@ -191,6 +192,7 @@ class Collector:
         self.waited = False  # They had enough time for that
         self.requests = {}
         self.running = {}  # Name of the host: test that uses it
+        self.stopping = False
         self.switches = {}
         try:
             self.switches = switches.load(store.switches)
@@ -753,6 +755,7 @@ class Collector:
     def set_switch(self, name, port, who, run=None):
         """Connects a port of the switch, or nothing if it is None."""
         with self.changed:
+            self.check_stopping(run)
             switch = self.switches.get(name)
             if not switch:
                 raise Refused(f"there is no switch called {name}")
@@ -784,6 +787,9 @@ class Collector:
         what = f"Disconnect {name}" if port is None else f"Connect port {port} of {name}"
         action, details = "failed", "the collector failed"
         try:
+            with self.changed:
+                # It is not known if the collector ends during this.
+                self.store.write(self.store.positions, self.positions)
             switch.connect(port)
             action, details = "done", f"by {who}"
         except switches.Error as err:
@@ -836,6 +842,7 @@ class Collector:
     def set_outlet(self, name, outlet, action, who, run=None):
         """Turns an outlet on or off. The action can be cycle too, that is off and then on."""
         with self.changed:
+            self.check_stopping(run)
             strip = self.strips.get(name)
             if not strip or outlet not in strip.outlets:
                 raise Refused(f"there is no outlet {outlet} in {name}" if strip
@@ -852,12 +859,15 @@ class Collector:
         what = f"{ {'on': 'Turn on', 'off': 'Turn off', 'cycle': 'Power cycle'}[action] } {target}"
         result, details = "failed", "the collector failed"
         try:
-            if action != "on":
-                strip.set(outlet, False)
             if action == "cycle":
-                time.sleep(CUT_TIME)
-            if action != "off":
-                strip.set(outlet, True)
+                try:
+                    strip.set(outlet, False)
+                    time.sleep(CUT_TIME)
+                finally:
+                    # It can be off even if that failed.
+                    strip.set(outlet, True)
+            else:
+                strip.set(outlet, action == "on")
             result, details = "done", f"by {who}"
         except strips.Error as err:
             details = str(err)
@@ -877,6 +887,24 @@ class Collector:
             if other and other is not run:
                 raise Refused(f"{name} is running a test: {other.title}")
 
+    def is_busy(self):
+        """Is there something that leaves a host without power or a cable disconnected if it does not end. Needs the lock."""
+        return bool(self.running or self.switching or self.turning)
+
+    def finish(self):
+        """Stops the tests and waits until they have put everything back. Nothing new is started after this."""
+        with self.changed:
+            self.stopping = True
+            for run in self.running.values():
+                run.stop.set()
+            while self.is_busy():
+                self.changed.wait(1)
+
+    def check_stopping(self, run=None):
+        """The tests that are running can still do everything. Needs the lock."""
+        if self.stopping and not run:
+            raise Refused("the collector is stopping")
+
     def start_run(self, spec, who):
         """Starts a test, returns ID of it."""
         run = tests.create(self, self.topology(), spec, who)
@@ -885,6 +913,7 @@ class Collector:
             for name in run.hosts:
                 self.wait_previous(self.find_agent(name), only_reads=True)
             self.check_running(run.hosts)
+            self.check_stopping()
             run.last = self.database.last_message()
             run.number = self.database.add_run(run.contents())
             self.running.update(dict.fromkeys(run.hosts, run))
@@ -1991,10 +2020,23 @@ def run(args):
           f"SHA-256 of it: {certificates.fingerprint(store.certificate)}\n"
           f"Password for the page: {store.password}\n"
           f"Password for changes:  {store.change_password}", file=sys.stderr)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        finish(server)
+
+
+def finish(server):
+    """Hosts must not be left without power or traced, and so on."""
+    with server.collector.changed:
+        is_busy = server.collector.is_busy()
+    if is_busy:
+        print("Stopping the tests, press Ctrl-C again to quit right now", file=sys.stderr)
+    # The tests need the agents for that.
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with contextlib.suppress(KeyboardInterrupt):
+        server.collector.finish()
 
 
 def reset(args):

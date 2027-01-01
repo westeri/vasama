@@ -1237,6 +1237,11 @@ class Runs(unittest.TestCase):
         self.assertEqual(self.turned, [("3", True), ("1", False), ("1", True)])
         self.collector.set_outlet("s", "2", "off", "me")
         self.assertEqual(states(), [True, False, True])
+        self.turned.clear()
+        with unittest.mock.patch.object(self.collector.strips["s"], "is_on", side_effect=[True, strips.Error("x"), True, True, True, True]), \
+                self.assertRaisesRegex(links.Refused, "x"):
+            self.collector.set_outlet("s", "3", "cycle", "me")
+        self.assertEqual(self.turned[-1], ("3", True))
         self.strip_error = "broken"
         with self.assertRaisesRegex(links.Refused, "broken"):
             self.collector.set_outlet("s", "2", "on", "me")
@@ -1244,7 +1249,8 @@ class Runs(unittest.TestCase):
         self.assertEqual((found["strips"][0]["error"], states()), ("broken", [None] * 3))
         self.assertEqual([(e["host"], e["action"], e["what"], e["details"]) for e in found["history"]
                           if e["what"].startswith(("Turn", "Power"))], [
-            ("lab2", "failed", "Turn on lab2", "broken"), ("lab2", "done", "Turn off lab2", "by me"),
+            ("lab2", "failed", "Turn on lab2", "broken"), ("", "failed", "Power cycle hub", "x"),
+            ("lab2", "done", "Turn off lab2", "by me"),
             ("lab1", "done", "Power cycle lab1", "by me"), ("", "done", "Turn on hub", "by me")])
         for name, outlet in (("x", "1"), ("s", "4")):
             with self.assertRaisesRegex(links.Refused, "there is no"):
@@ -1277,6 +1283,34 @@ class Runs(unittest.TestCase):
         self.collector.stop_run(number)
         self.assertEqual(self.wait(number)["outcome"], "stopped")
         self.assertTrue(self.on["1"])
+
+    def test_collector_stops(self):
+        """The hosts must have power after that."""
+        self.connect()
+        self.add_strip(starts=False)
+        number = self.start("power-cut", hosts=["lab1"], off=60)
+        while self.on["1"]:
+            time.sleep(0.01)
+        self.collector.finish()
+        self.assertTrue(self.on["1"])
+        self.assertEqual(self.collector.database.runs(1, number)[0]["outcome"], "stopped")
+        self.assertFalse(self.collector.is_busy())
+        for start in (lambda: self.start("power-cut", hosts=["lab1"]), lambda: self.collector.set_outlet("s", "1", "off", "me"),
+                      lambda: self.collector.set_switch("s", "1", "me")):
+            with self.assertRaisesRegex(links.Refused, "the collector is stopping"):
+                start()
+
+    def test_collector_stops_during_cycle(self):
+        self.connect()
+        self.add_strip(starts=False)
+        with unittest.mock.patch.object(collector, "CUT_TIME", 0.3):
+            thread = threading.Thread(target=self.collector.set_outlet, args=("s", "1", "cycle", "me"))
+            thread.start()
+            while self.on["1"]:
+                time.sleep(0.01)
+            self.collector.finish()
+            self.assertTrue(self.on["1"])
+            thread.join()
 
     def test_power_cut_problems(self):
         self.connect()
@@ -1388,6 +1422,11 @@ class Runs(unittest.TestCase):
         restarted = self.start_collector()
         restarted.switches = {"one": switch}
         self.assertEqual(restarted.lab()["switches"][0]["port"], "2")
+        # It is not known what was connected if the collector ended in the middle.
+        with unittest.mock.patch.object(switch, "connect", lambda port: found.append(self.start_collector())):
+            found = []
+            self.collector.set_switch("one", "2", "me")
+        self.assertEqual(found[0].positions, {})
         switch.identity = lambda: ""
         version = self.collector.version
         self.assertEqual(state(), [None, False, True])
