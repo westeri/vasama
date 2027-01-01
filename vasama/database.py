@@ -228,6 +228,9 @@ class Database:
             self.connection.executescript(
                 f"BEGIN; {missing} PRAGMA user_version = {VERSION}; COMMIT;")
         self.added = PRUNE
+        self.peers_lock = threading.Lock()
+        self.last_read = 0  # Last topology that is in these
+        self.owners, self.seen = {}, {}  # Hosts by UUID, and UUIDs of the hosts that the others have seen
 
     def close(self):
         self.connection.close()
@@ -288,6 +291,45 @@ class Database:
                 f"SELECT {', '.join(EVENT)} FROM events WHERE time BETWEEN ? AND ? "
                 "ORDER BY time DESC, id DESC LIMIT ?", (since, until, limit)).fetchall()
         return [dict(zip(EVENT, row)) for row in rows]
+
+    def link_events(self):
+        """Returns time, host, action, what and details of the events that tell about the links."""
+        with self.lock:
+            return self.connection.execute(
+                "SELECT time, host, action, what, details FROM events WHERE action IN "
+                "('added', 'removed', 'changed', 'requested', 'done', 'failed', 'booted') "
+                f"AND {NOT_BUS} ORDER BY time, id").fetchall()
+
+    def peers(self):
+        """Returns names of the hosts that were connected to the others, by time, host and device.
+
+        Reading all the topologies takes a while so only the new ones are read after the first time.
+        """
+        with self.peers_lock:
+            while True:
+                with self.lock:
+                    rows = self.connection.execute(
+                        "SELECT id, time, host, topology FROM topologies WHERE id > ? ORDER BY id LIMIT 500",
+                        (self.last_read,)).fetchall()
+                if not rows:
+                    break
+                for number, time, host, data in rows:
+                    for n in json.loads(zlib.decompress(data))["nodes"]:
+                        if n["kind"] == "xdomain":
+                            self.seen[time, host, n["id"]] = n["uuid"]
+                        elif not n["route"] and n["uuid"]:
+                            self.owners[n["uuid"]] = host
+                    self.last_read = number
+            return {place: self.owners[uuid] for place, uuid in self.seen.items() if uuid in self.owners}
+
+    def port_resets(self):
+        """Returns time, host, device and adapter of the ports that were reset."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT time, host, command FROM changes WHERE action = 'done' AND command LIKE '%\"reset-port\"%' "
+                "ORDER BY time, id").fetchall()
+        found = [(time, host, json.loads(command)) for time, host, command in rows]
+        return [(time, host, c["device"], c["adapter"]) for time, host, c in found]
 
     def open_problems(self, host):
         """Returns what and details of the problems that have been found but are not gone."""

@@ -610,6 +610,13 @@ kernels. Two builds of the same release are different kernels. A value is marked
 is clearly worse than with the kernel before it, but only if both were measured at least
 three times.
 
+"How links come up" is made from the history, so it does not need any tests. It tells for
+each port and device how many times the link has come up and how fast it was, how long it
+took after the port was reset or a switch connected it, and how many times the link went
+down and came back in a few seconds without a reason. If the cable is behind a switch each
+port of the switch is on its own line, so the cables can be compared. The bars show the
+latest 30 times, a lower bar is a slower link and a dot below it means that the link dropped.
+
 "Over time" shows how everything that has been measured in the tests has changed, for
 example if the margin of a receiver gets lower week by week. Each point is one test and
 opens it. A value is marked if the last three tests are clearly worse than all the ones before them.

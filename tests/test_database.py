@@ -233,6 +233,14 @@ class Database(unittest.TestCase):
         self.assertEqual(self.database.state_at("a", 499)["id"], number)
         self.assertIsNone(self.database.state_at("a", 550))
 
+    def test_peers(self):
+        (router,) = host()["nodes"]
+        peer = {**router, "id": "0-1", "kind": "xdomain", "route": 1, "uuid": "other"}
+        self.database.save_topology(5, "a", host(nodes=[router, peer]))
+        self.assertEqual(self.database.peers(), {})  # It is not known what that is
+        self.database.save_topology(6, "b", host("other"))
+        self.assertEqual(self.database.peers(), {(5, "a", "0-1"): "b"})
+
     def test_events_text(self):
         for i, what in enumerate(("Dock (0-1)", "Dock_2 (0-3)", "100% (0-5)")):
             self.database.add_events(i, "alpha", [("added", what, "20 Gb/s x2"), ("removed", what, "")])

@@ -30,8 +30,8 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, counters, database, expected, export,
-               history, image, kernellog, kernels, lab, links, names, notify, page, power,
-               registers, report, search, states, streams, strips, suspend, switches, tests, traces,
+               history, image, kernellog, kernels, lab, links, linkups, names, notify, page,
+               power, registers, report, search, states, streams, strips, suspend, switches, tests, traces,
                trends, users)
 from .links import Refused
 
@@ -995,6 +995,12 @@ class Collector:
     def compare_kernels(self):
         return kernels.compare(self.database.runs(MAX_RUNS, results=True))
 
+    def find_linkups(self, days=None):
+        """Returns how the links have come up during the last days, or always."""
+        runs = sorted(self.database.runs(-1), key=lambda r: r["time"])
+        return linkups.find(self.database.link_events(), self.database.port_resets(), runs,
+                            time.time() - days * 24 * 3600 if days else 0, self.database.peers())
+
     def find_trends(self):
         return trends.find(self.database.runs(MAX_RUNS, results=True))
 
@@ -1599,6 +1605,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         self.reply_json(found)
 
+    def find_linkups(self, query):
+        days = query.get("days", [""])[0]
+        if not re.fullmatch("[0-9]{0,4}", days, flags=re.ASCII):
+            self.reply(http.HTTPStatus.BAD_REQUEST)
+            return
+        self.reply_json(self.server.collector.find_linkups(int(days or 0)))
+
     def compare_states(self, query):
         numbers = [query.get(k, [""])[0] for k in ("before", "after")]
         if not all(re.fullmatch("[0-9]{1,18}", n) for n in numbers):
@@ -1852,6 +1865,7 @@ VIEWS = {
     "/api/events": Handler.find_events,
     "/api/runs": Handler.find_runs,
     "/api/kernels": lambda self, query: self.reply_json(self.server.collector.compare_kernels()),
+    "/api/linkups": Handler.find_linkups,
     "/api/trends": lambda self, query: self.reply_json(self.server.collector.find_trends()),
     "/api/crashes": Handler.find_crashes,
     "/api/registers": Handler.find_reads,

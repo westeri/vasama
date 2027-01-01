@@ -477,6 +477,38 @@ class Page(unittest.TestCase):
         self.assertEqual(self.texts("#change-margins details tbody td")[:1], ["LANE_ADP_CS_1"])
         self.open()  # The live one asks for changes all the time
 
+    def test_linkups_days(self):
+        """The time is selected next to the views, and only when it is used."""
+        data = lab.combine([{**host(TUNNELS), "online": True, "last_seen": 0}])
+        data |= {"sequence": "x-1", "log": [], "checks": [], "registers": [], "names": names.find(data["hosts"])}
+        link = {"host": "alpha", "device": "0-0", "adapter": 1, "name": "Hub", "title": "Hub", "cable": None, "times": 1, "slower": 0,
+                "speeds": [], "dropped": 0, "reset": None, "connect": None, "last": 5, "latest": []}
+        pages = {"/live": page.render(data).replace("<head>", ERRORS, 1), "/api/runs": "[]", "/api/kernels": json.dumps({"kernels": [], "tests": []}),
+                 "/api/linkups?days=": json.dumps([link]), "/api/linkups?days=7": json.dumps([{**link, "name": "Dock"}])}
+        self.server.pages.update(pages)
+        for path in pages:
+            self.addCleanup(self.server.pages.pop, path)
+        self.open("/live")
+        self.click("#tab-tests")
+        self.wait_for("#tests-bar:not([hidden]) button")
+        shown = "return document.getElementById('linkups-days').offsetWidth > 0"
+        self.assertFalse(self.browser.run(shown))
+        self.click("#show-linkups")
+        self.wait_for("#linkup-list td")
+        self.assertTrue(self.browser.run(shown))
+        self.assertEqual(self.texts("#linkup-list td")[1], "Hub")
+        self.browser.run("""const days = document.getElementById("linkups-days");
+            days.value = "7"; days.dispatchEvent(new Event("change"))""")
+        for _ in range(100):
+            if self.texts("#linkup-list td")[1:2] == ["Dock"]:
+                break
+            self.browser.drawn()
+        self.assertEqual(self.texts("#linkup-list td")[1], "Dock")
+        self.click("#show-kernels")
+        self.assertFalse(self.browser.run(shown))
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
+
     def wait_for(self, selector):
         for _ in range(100):
             if self.texts(selector):
@@ -1013,6 +1045,23 @@ class Page(unittest.TestCase):
                 {"runs": [2, 1], "passed": 1, "failed": 1, "measured": [value]}, None]}]})
         self.assertEqual(self.texts("#kernels th"), ["Test", "7.4.0+ #12Tue Dec 30 10:00:00 EET 2026", "7.4.0"])
         self.assertEqual(self.texts("#kernels td"), [EVIL, "✓ 1 passed, ✗ 1 failed⚠ Back: 2.5 s (2 – 3)", "–"])
+
+    def test_linkups(self):
+        link = {"host": "alpha", "device": "0-0", "adapter": 1, "name": "Hub", "title": "Hub", "cable": "C-Switch port 4", "times": 4, "slower": 1,
+                "speeds": [{"speed": "20 Gb/s x2", "count": 3}, {"speed": "10 Gb/s x2", "count": 1}], "dropped": 0,
+                "reset": 1.5, "connect": None, "last": 5,
+                "latest": [{"time": 1, "speed": "20 Gb/s x2", "share": 1, "dropped": False}, {"time": 3, "speed": "10 Gb/s x2", "share": .5, "dropped": True},
+                           {"time": 5, "speed": "unknown speed", "share": 0, "dropped": False}]}
+        self.open()
+        self.browser.run("document.getElementById('linkups').hidden = false; drawLinkups(arguments[0])", [link])
+        cells = self.texts("#linkup-list td")
+        self.assertEqual(cells[:4] + cells[5:10], [
+            "alpha 0-0 port 1", "Hub", "C-Switch port 4", "4", "20 Gb/s x2: 310 Gb/s x2: 1", "⚠ 25 %", "1.5 s", "–", "–"])
+        bars = self.browser.run("return [...document.querySelectorAll('#linkup-list .ups rect:not(.hit)')].map(r => [r.getAttribute('class'), +r.getAttribute('height')])")
+        self.assertEqual(bars, [["", 18], ["slower", 9], ["unknown", 3]])
+        self.assertEqual(self.browser.run("return document.querySelectorAll('#linkup-list .ups circle').length"), 1)
+        self.browser.run("drawLinkups([])")
+        self.assertEqual(self.texts("#linkup-list"), ["No links have come up during this time"])
 
     def test_trends(self):
         """Everything that has been measured is shown over time."""

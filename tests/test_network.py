@@ -768,6 +768,9 @@ class Network(unittest.TestCase):
         self.assertEqual(post("/api/outlet", outlet, "wrong")[0], 403)
 
         self.assertEqual(self.get("/api/runs"), (200, b"[]"))
+        self.assertEqual(self.get("/api/linkups?days=x")[0], 400)
+        for query in "", "?days=7":
+            self.assertEqual(self.get(f"/api/linkups{query}")[0], 200)
         self.assertEqual(self.get("/api/kernels"), (200, b'{"kernels": [], "tests": []}'))
         self.assertEqual(self.get("/api/runs?id=1")[0], 404)
         self.assertEqual(self.get("/api/runs?id=x")[0], 400)

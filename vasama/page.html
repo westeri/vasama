@@ -238,6 +238,17 @@ dialog input, dialog select { font: inherit; color: var(--ink); background: var(
 #trends .lower td:last-child { color: var(--bad); }
 .tests-pane .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
 .tests-pane .bar [aria-pressed=true] { background: var(--hover); border-color: var(--ink-2); font-weight: 600; }
+#linkups-days[hidden] { display: none; }
+#linkups td:is(:nth-child(1), :nth-child(3), :nth-child(6), :nth-child(7)) { white-space: nowrap; }
+#linkups .ups { display: block; }
+#linkups .ups rect { fill: var(--focus); }
+#linkups .ups .slower { fill: var(--busy); }
+#linkups .ups .unknown { fill: var(--off); }
+#linkups .ups circle { fill: var(--bad); }
+#linkups .ups .hit { fill: transparent; }
+#linkups .ups g:hover .hit { fill: var(--line); }
+#linkups .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 8px; }
+#linkups .legend span { display: flex; gap: 6px; align-items: center; }
 .compare .differs td { font-weight: 600; color: var(--ink); background: var(--hover); }
 .compare .field td:first-child { padding-left: 16px; color: var(--ink-2); }
 .write-fields { max-height: 40vh; overflow: auto; margin: 10px -4px; padding: 4px 6px 4px 4px; }
@@ -295,7 +306,7 @@ dialog .buttons button { min-width: 84px; padding: 6px 14px; }
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--focus); font-weight: 600; }
 .log-tools { display: flex; gap: 8px; padding-bottom: 8px; }
-.log-tools input, .log-tools select { font: inherit; font-size: 13px; line-height: 18px; color: var(--ink); background: var(--page);
+:is(.log-tools, .tests-pane .bar) :is(input, select) { font: inherit; font-size: 13px; line-height: 18px; color: var(--ink); background: var(--page);
                                       border: 1px solid var(--link); border-radius: 6px; padding: 4px 8px; }
 .tabs [hidden], .log-tools[hidden], .log-tools [hidden], .pane[hidden] { display: none; }
 #tunnels, #history { padding-right: 16px; }
@@ -564,10 +575,12 @@ tr:has(+ .paths) td { border-bottom: 0; }
       <div class="pane regs" id="registers" role="tabpanel" aria-labelledby="tab-registers" tabindex="0" hidden></div>
       <div class="pane trace" id="trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden></div>
       <div class="pane tests-pane" id="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden>
-        <div class="bar" id="tests-bar" hidden><button type="button" id="show-runs" aria-pressed="true">All tests</button><button type="button" id="show-kernels" aria-pressed="false">Compare kernels</button><button type="button" id="show-trends" aria-pressed="false">Over time</button></div>
+        <div class="bar" id="tests-bar" hidden><button type="button" id="show-runs" aria-pressed="true">All tests</button><button type="button" id="show-kernels" aria-pressed="false">Compare kernels</button><button type="button" id="show-trends" aria-pressed="false">Over time</button><button type="button" id="show-linkups" aria-pressed="false">How links come up</button>
+          <select id="linkups-days" aria-label="Show" hidden><option value="">Everything</option><option value="30">Last 30 days</option><option value="7">Last week</option><option value="1">Last day</option></select></div>
         <div id="runs"></div>
         <div id="kernels" hidden></div>
         <div id="trends" hidden></div>
+        <div id="linkups" hidden></div>
       </div>
       <div class="pane buses" id="buses" role="tabpanel" aria-labelledby="tab-buses" tabindex="0" hidden></div>
       <div class="pane log" id="log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
@@ -4904,20 +4917,26 @@ async function showRuns() {
     cells: [marginTime(r.time), r.title, marked(r.outcome === "passed" && r.reason || r.outcome === "interrupted" ? "warning" : r.outcome, outcomeText(r)), r.summary || "–",
             r.end ? duration(r.end - r.time) : "–"],
   })), "No tests have been run. Select a link or a host to start one.");
-  if (!live || !runs.length) return;
-  const views = { runs: null, kernels: drawKernels, trends: drawTrends };
+  if (!live) return;
+  const views = { runs: null, kernels: drawKernels, trends: drawTrends, linkups: drawLinkups };
   const show = async view => {
     for (const name in views) {
       $(name).hidden = name !== view;
       $(`show-${name}`).setAttribute("aria-pressed", name === view);
     }
+    const days = $("linkups-days"), { value } = days;
+    days.hidden = view !== "linkups";
     // It is the same after the page is loaded again.
     try { sessionStorage.setItem("tests-view", view); } catch { }
     if (!views[view]) return;
-    try { views[view](await readJson(`/api/${view}`)); } catch (err) { $(view).textContent = `Could not get the results: ${err.message}`; }
+    try {
+      const found = await readJson(`/api/${view}${days.hidden ? "" : `?days=${value}`}`);
+      if (days.value === value) views[view](found);
+    } catch (err) { $(view).textContent = `Could not get the results: ${err.message}`; }
   };
   $("tests-bar").hidden = false;
   for (const name in views) $(`show-${name}`).addEventListener("click", () => show(name));
+  $("linkups-days").addEventListener("change", () => show("linkups"));
   let view = null;
   try { view = sessionStorage.getItem("tests-view"); } catch { }
   if (view in views && views[view]) show(view);
@@ -4964,6 +4983,54 @@ function drawKernels({ kernels, tests }) {
     }
   }
   add(box, "p", { class: "summary" }, "The usual value, and the lowest and highest. ⚠ is clearly worse than with the kernel before it, both need at least three measurements.");
+}
+const UP_STEP = 6, UP_HIGH = 18;
+// The oldest is the first. The height is the speed, so that the color is not needed to see it.
+function drawUps(latest) {
+  const width = latest.length * UP_STEP, slower = latest.filter(u => u.share && u.share < 1).length, dropped = latest.filter(u => u.dropped).length;
+  const svg = add(document.createDocumentFragment(), "svg", { class: "ups", width, height: UP_HIGH + 8, viewBox: `0 0 ${width} ${UP_HIGH + 8}`, role: "img",
+                                                             "aria-label": `The latest ${latest.length}: ${slower} slower, ${dropped} dropped` });
+  latest.forEach((u, i) => {
+    const g = add(svg, "g"), high = Math.max(3, u.share * UP_HIGH), x = i * UP_STEP;
+    add(g, "title", {}, `${marginTime(u.time)}: ${u.speed}${u.dropped ? ", dropped just before this" : ""}`);
+    add(g, "rect", { class: "hit", x, y: 0, width: UP_STEP, height: UP_HIGH + 8 });
+    add(g, "rect", { class: !u.share ? "unknown" : u.share < 1 ? "slower" : "", x: x + 1, y: UP_HIGH - high, width: UP_STEP - 2, height: high, rx: 1 });
+    if (u.dropped) add(g, "circle", { cx: x + UP_STEP / 2, cy: UP_HIGH + 5, r: 2.5 });
+  });
+  return svg;
+}
+// From the history, so the tests are not needed for this.
+function drawLinkups(found) {
+  const box = $("linkups"), seconds = s => s === null ? "–" : `${s} s`;
+  box.replaceChildren();
+  if (found.length) {
+    const legend = add(box, "div", { class: "legend summary" });
+    for (const [text, share, dropped] of [["Full speed", 1], ["Slower", .5], ["Dropped and came back", 1, true]]) {
+      const item = add(legend, "span"), svg = drawUps([{ share, dropped }]);
+      svg.setAttribute("aria-hidden", "true");
+      svg.querySelector("title").remove();
+      item.append(svg, text);
+    }
+  }
+  add(box, "div", { id: "linkup-list" });
+  const speeds = l => {
+    const lines = document.createDocumentFragment();
+    for (const s of l.speeds) add(lines, "div", {}, `${s.speed}: ${s.count}`);
+    return lines;
+  };
+  const share = l => `${Math.max(1, Math.round(100 * l.slower / l.times))} %`;
+  table("linkup-list", ["Port", "Device", "Cable", "Times", "Latest", "Speeds", "Slower", "After reset", "After connect", "Dropped", "Last"], found.map(l => ({
+    what: l, run: () => {
+      $("history-show").value = "changes";
+      $("history-text").value = `${l.host} ${l.title} (${l.device.split("-")[0]}-`;
+      openTab("history");
+      showHistory();
+    },
+    cells: [`${l.host} ${portName(l.device, l.adapter)}`, l.name, l.cable || "–", `${l.times}`, drawUps(l.latest), speeds(l),
+            l.slower ? marked("warning", share(l)) : "–", seconds(l.reset), seconds(l.connect), l.dropped ? marked("warning", `${l.dropped}`) : "–", marginTime(l.last)],
+  })), "No links have come up during this time");
+  add(box, "p", { class: "summary" }, "Latest has one bar for each time the link came up, the newest is on the right and the height is the speed. Slower is compared to the fastest the same device has been in the port. The times are the usual ones after the port was reset or the switch connected it from here. "
+    + "Dropped ones came back in a few seconds and nothing was done from here at that time. The cable is known only if it is behind a switch.");
 }
 // How the results have changed. The chart has one point for each test, and the selected one is kept.
 function drawTrends(series) {
