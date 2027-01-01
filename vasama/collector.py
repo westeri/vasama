@@ -347,11 +347,8 @@ class Collector:
                 compared = history.keep_registers(self.compared[agent], host)
                 changes += history.device_changes(self.compared[agent], compared)
                 changes += history.bus_changes(self.compared[agent], compared)
-            self.compared[agent] = compared
-            if host["complete"]:
-                if agent in self.complete:
-                    changes += history.tunnel_changes(self.complete[agent], host)
-                self.complete[agent] = host
+            if host["complete"] and agent in self.complete:
+                changes += history.tunnel_changes(self.complete[agent], host)
             now = time.time() - age
             # These come in the right order but how long it takes to get here is not always the same.
             if 0 < self.updated.get(agent, 0) - now < JITTER:
@@ -360,6 +357,11 @@ class Collector:
             name = self.agents[agent]["name"]
             self.save_topology(agent, name, host, now, changes)
             self.database.add_events(now, name, changes)
+            # If saving failed the agent sends this again, and then the changes must still be found.
+            self.updated[agent] = now
+            self.compared[agent] = compared
+            if host["complete"]:
+                self.complete[agent] = host
             self.hosts[agent] = host
             self.version += 1
             self.refresh()

@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -1127,6 +1128,21 @@ class Network(unittest.TestCase):
                     reader.start_change()
                     result = json.loads(agent.receive_answer(network, {"id": "5"}))
                     self.assertEqual((result["done"], result["message"]), (False, "the previous change is still going on"))
+
+    def test_saving_fails(self):
+        """The agent sends the same one again."""
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        self.send(self.client, host())
+        database, changed = self.server.collector.database, host()
+        changed["nodes"].append({**host()["nodes"][0], "id": "0-1", "route": 1, "uuid": "x", "parent": "0-0", "parent_adapter": 1})
+        found = lambda: [e["what"] for e in database.events(100) if "0-1" in e["what"]]
+        with unittest.mock.patch.object(database, "add_events", side_effect=sqlite3.OperationalError("disk is full")), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(OSError):
+            self.send(self.client, changed)
+        self.assertEqual(found(), [])
+        self.send(self.client, changed)
+        self.assertEqual(len(found()), 1)
 
     def test_program_is_stuck(self):
         with unittest.mock.patch.object(changes, "run", side_effect=subprocess.TimeoutExpired("modprobe", 10)):
