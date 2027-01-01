@@ -12,7 +12,8 @@ devices, or to each other.
 
 - Topology of all the hosts with links, retimers, tunnels, adapters and credits,
   updated when something is connected or changed
-- Paths of the tunnels through the routers with the adapters, HopIDs, credits and packets
+- Paths of the tunnels through the routers with the adapters, HopIDs, credits and packets,
+  and how much bandwidth of each link is allocated
 - History of everything that has changed. Any earlier moment can be opened again with
   its topology, registers and kernel log, and compared to another one
 - Registers of the routers, adapters and sideband with names from the USB4 spec
@@ -23,6 +24,7 @@ devices, or to each other.
 - Tests of the links: receiver margining, retraining, port reset and sending data between hosts.
   Tests of the hosts: suspend, hibernation, reboot, power cut, and disks and monitors behind tunnels. Tests of the
   switches: unplug and plug, and other devices during suspend
+- How fast and how often each link comes up with different devices and cables
 - Cables can be changed from the page if there is a switch for them, and the power of a host
   can be cut if it is in a power strip that is controlled through USB
 - PCIe and USB devices of the hosts, which of them are behind a USB4 tunnel, and which do
@@ -386,6 +388,9 @@ enables lane 1 by itself if there is another host.
 All changes are in the history with the user name given to the browser and the address.
 The name is not checked. The agent checks that the device is still the same one before
 doing anything.
+
+If the collector is stopped with Ctrl-C or SIGTERM when a test is running, it stops the test
+first and waits until the power and the cables are back. Another Ctrl-C quits right away.
 
 ## Switches
 
