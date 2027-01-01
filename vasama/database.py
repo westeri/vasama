@@ -233,7 +233,8 @@ class Database:
         self.owners, self.seen = {}, {}  # Hosts by UUID, and UUIDs of the hosts that the others have seen
 
     def close(self):
-        self.connection.close()
+        with self.lock:  # Python crashes if another thread is using it
+            self.connection.close()
 
     def import_files(self, events, changes):
         """Moves what the earlier versions had in files to the database."""
