@@ -20,8 +20,8 @@ devices, or to each other.
 - Common problems are found from the registers and the trace, for example a link that is
   slower than it could be. Crashes and warnings of the kernel are there too
 - Tests of the links: receiver margining, retraining, port reset and sending data between hosts.
-  Tests of the hosts: suspend, hibernation, reboot, power cut and disks behind tunnels. Tests of the switches: unplug and
-  plug, and other devices during suspend
+  Tests of the hosts: suspend, hibernation, reboot, power cut, and disks and monitors behind tunnels. Tests of the
+  switches: unplug and plug, and other devices during suspend
 - Cables can be changed from the page if there is a switch for them, and the power of a host
   can be cut if it is in a power strip that is controlled through USB
 - PCIe and USB devices of the hosts, which of them are behind a USB4 tunnel, and which do
@@ -343,6 +343,10 @@ By default nothing can be changed from the page. Start the agent with
   hosts, so compare it to the earlier ones
 - Reading disks that are behind PCIe and USB 3 tunnels. Everything is read twice and
   compared. Nothing is written, and disks that are mounted are not read
+- Monitors that are behind the links. The links are reset, or the host is suspended or
+  hibernated, and all the monitors must have a DisplayPort tunnel again with at least the
+  same bandwidth as before. In the bandwidth allocation mode this is what the graphics
+  driver has allocated. What is on the screen is not checked
 - Suspend of the host. The real time clock wakes it up, so that needs to work. If it
   does not, somebody has to go there
 - Hibernation of the host (S4). This is woken up by the clock too. The host needs a swap

@@ -14,7 +14,7 @@ import unittest
 import unittest.mock
 
 from vasama import client, collector, lab, links, runs, states, streams, strips, switches, tests, traces
-from vasama.tests import link as link_test, plug as plug_test, powercut, reset as reset_test
+from vasama.tests import display as display_test, link as link_test, plug as plug_test, powercut, reset as reset_test
 from vasama.tests import reboot as reboot_test, suspend as suspend_test, swap as swap_test
 
 from . import test_packets
@@ -857,6 +857,189 @@ class Runs(unittest.TestCase):
             self.start("hibernate", hosts=["lab1"])
         with self.assertRaisesRegex(links.Refused, "too old"):
             self.collector.change("lab1", self.commands[0][1], "me")
+
+    # Monitors
+
+    def monitors(self, rate=8100, lanes=4, src="0-0:5", plugged=True, tunnel=True, details=True, allocated=None):
+        """Host that has a dock with a monitor."""
+        out = {"adapter": 11, "kind": "DisplayPort OUT", "state": "Enabled", "plugged": plugged, "errors": None}
+        return {**host(HOST_UUID, {**device("0-1", "x"), "adapters": [out]}), "tunnels": [{
+            "kind": "DisplayPort", "src": src, "dst": "0-1:11", "route": ["0-0", "0-1"], "paths": [],
+            "details": {"group": 1, "estimated": 20000, "allocated": allocated, "requested": 0} if allocated is not None else
+                       {"link_rate": rate, "lanes": lanes} if details else None}] if tunnel else []}
+
+    def run_display(self, found=(), **settings):
+        """Found is what there is after each time."""
+        self.sleep = {"seconds": 20, "resume": 1, "hardware": None, "woken": None}
+        found = list(found)
+
+        def answer(name, command):
+            if found:
+                self.now["a"] = found.pop(0)
+            return {"sleep": self.sleep} if command["operation"] == "suspend" else {}
+        self.answer = answer
+        with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
+              unittest.mock.patch.multiple(display_test, SETTLE=0.01, BACK_TIME=0.1)):
+            return self.run_test("display", hosts=["lab1"], **{"count": 2, "pause": 0, **settings})
+
+    def test_display(self):
+        self.connect(self.monitors())
+        self.assertIn("display", self.collector.lab()["available"]["lab1"])
+        self.assertNotIn("display", self.collector.lab()["available"]["lab2"])
+        run = self.run_display()
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(self.commands, [("lab1", {"operation": "reset-port", "device": "0-0", "uuid": HOST_UUID, "adapter": 1})] * 2)
+        # It is fine if it is faster or comes from another adapter.
+        for after in self.monitors(rate=10000), self.monitors(src="0-0:6"), self.monitors(rate=16200, lanes=2):
+            self.now["a"] = self.monitors()
+            self.assertEqual(self.run_display([after])["outcome"], "passed")
+
+    def test_display_sleep(self):
+        self.connect(self.monitors())
+        for after, state, seconds in ("s2idle", "s2idle", 20), ("deep", "deep", 20), ("disk", "disk", 180):
+            self.commands.clear()
+            self.assertEqual(self.run_display(after=after, count=1)["outcome"], "passed")
+            self.assertEqual(self.commands, [("lab1", {"operation": "suspend", "state": state, "seconds": seconds})])
+
+    def test_display_fails(self):
+        self.connect(self.monitors())
+        name = "the monitor in lab1 0-1 adapter 11"
+        for after, reason in (
+                (self.monitors(tunnel=False), f"{name} did not come back, it is connected but there is no tunnel"),
+                (self.monitors(tunnel=False, plugged=False), f"{name} did not come back, it is not detected"),
+                (host(HOST_UUID), f"{name} did not come back"),
+                (self.monitors(rate=5400), f"bandwidth of {name} is 5.4 Gb/s x4, it was 8.1 Gb/s x4"),
+                (self.monitors(lanes=2), f"bandwidth of {name} is 8.1 Gb/s x2, it was 8.1 Gb/s x4"),
+                (self.monitors(details=False), f"bandwidth of {name} is not known, it was 8.1 Gb/s x4")):
+            self.now["a"] = self.monitors()
+            self.send("a")
+            run = self.run_display([after])
+            self.assertEqual((run["outcome"], run["reason"]), ("failed", f"{reason} (time 1 of 2)"))
+
+    def test_display_allocated(self):
+        """The graphics driver tells how much it needs."""
+        self.connect(self.monitors(allocated=8500))
+        name = "the monitor in lab1 0-1 adapter 11"
+        for after, reason in (
+                (self.monitors(allocated=8500), ""), (self.monitors(allocated=9000), ""),
+                (self.monitors(allocated=8250), f"bandwidth of {name} is 8.25 Gb/s, it was 8.5 Gb/s (time 1 of 1)"),
+                (self.monitors(allocated=0), f"bandwidth of {name} is not known, it was 8.5 Gb/s (time 1 of 1)"),
+                (self.monitors(), f"bandwidth allocation mode of {name} is not used anymore (time 1 of 1)")):
+            self.now["a"] = self.monitors(allocated=8500)
+            run = self.run_display([after], count=1)
+            self.assertEqual((run["outcome"], run["reason"]), ("failed" if reason else "passed", reason))
+        self.now["a"] = self.monitors()
+        self.assertEqual(self.run_display([self.monitors(allocated=8500)], count=1)["outcome"], "passed")
+
+    def test_display_gpu_in_device(self):
+        """The link of the monitor is reset, the one of the GPU only if there is no other."""
+        def behind(name, parent, adapter):
+            return {**device(name, name, parent, adapter), "ports": [port(1, upstream=True), port(3), port(5)]}
+        root = host(HOST_UUID)
+        root["nodes"][0]["ports"] = [port(1), port(3)]
+        root["nodes"] += [behind("0-1", "0-0", 1), behind("0-3", "0-0", 3), behind("0-301", "0-1", 3), behind("0-501", "0-1", 5),
+                          behind("0-50301", "0-301", 5)]
+        self.connect(root)
+        data = self.collector.lab()
+        for gpu, monitor, where in (
+                ("0-0", "0-1", ("0-0", 1)), ("0-0", "0-50301", ("0-0", 1)),  # In the host
+                ("0-1", "0-3", ("0-0", 3)), ("0-301", "0-501", ("0-1", 5)), ("0-301", "0-3", ("0-0", 3)),
+                ("0-1", "0-301", ("0-1", 3)), ("0-301", "0-50301", ("0-301", 5)),
+                ("0-301", "0-1", ("0-1", 3)),  # Everything is behind the monitor
+                ("0-301", "0-301", ("0-1", 3))):
+            found = display_test.find_port(data, "lab1", {"src": f"{gpu}:5", "dst": f"{monitor}:11"})
+            self.assertEqual((found[1], found[3]), where, (gpu, monitor))
+        self.assertIsNone(display_test.find_port(data, "lab1", {"src": "0-0:5", "dst": "0-0:11"}))
+
+        tunnel = {"kind": "DisplayPort", "src": "0-1:13", "dst": "0-3:11", "route": ["0-1", "0-0", "0-3"], "paths": [],
+                  "details": {"link_rate": 8100, "lanes": 4}}
+        self.now["a"] = {**root, "tunnels": [tunnel]}
+        self.send("a", self.now["a"])
+        run = self.run_display(count=1)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(self.commands, [("lab1", {"operation": "reset-port", "device": "0-0", "uuid": HOST_UUID, "adapter": 3})])
+
+    def test_display_ports(self):
+        """The first reset disconnects the other ports that are behind the same one."""
+        nodes = [{"id": name, "parent": parent, "parent_adapter": adapter} for name, parent, adapter in (
+            ("0-0", None, None), ("0-1", "0-0", 1), ("0-3", "0-0", 3), ("0-301", "0-1", 3), ("0-50301", "0-301", 5))]
+        data = {"hosts": [{"name": name, "nodes": nodes} for name in ("a", "b")]}
+
+        def leave(*ports):
+            return [p[:2] + p[3:] for p in display_test.leave_outer(data, [(h, d, "uuid", a) for h, d, a in ports])]
+        first, second, third, last = ("a", "0-0", 1), ("a", "0-0", 3), ("a", "0-1", 3), ("a", "0-301", 5)
+        self.assertEqual(leave(last, third, first, second, first), [first, second])
+        self.assertEqual(leave(last, second), [second, last])
+        self.assertEqual(leave(last, third), [third])
+        # Another port of the same device, and another host.
+        self.assertEqual(leave(last, ("a", "0-1", 5), ("b", "0-0", 1)), [("a", "0-1", 5), last, ("b", "0-0", 1)])
+
+    def test_display_tracing(self):
+        """What is there during tracing is from before it."""
+        self.connect(self.monitors())
+        self.assertEqual(self.run_display([{**self.monitors(rate=1620), "tracing": True}], count=1)["reason"],
+                         "the monitors cannot be read because somebody is tracing lab1")
+        with self.assertRaisesRegex(links.Refused, "stop tracing lab1"):
+            self.start("display", hosts=["lab1"])
+
+    def test_display_at_start(self):
+        self.connect(self.monitors(details=False))
+        run = self.run_display()
+        self.assertEqual((run["outcome"], run["reason"]), (
+            "passed", "bandwidth of the monitor in lab1 0-1 adapter 11 was not known, so it is not checked"))
+        self.now["a"] = self.monitors(tunnel=False)
+        run = self.run_display()
+        self.assertEqual((run["outcome"], run["reason"]), ("failed", "the monitors were disconnected before this started"))
+
+    def test_display_goes_away(self):
+        """It is not enough that the tunnel is there once."""
+        self.connect(self.monitors())
+        seen = []
+
+        def find_problems(test, expected, data):
+            seen.append(len(seen))
+            return ["it is gone"] if len(seen) == 2 else []
+        with unittest.mock.patch.object(display_test.DisplayTest, "find_problems", find_problems):
+            self.assertEqual(self.run_display(count=1)["outcome"], "passed")
+        self.assertEqual(len(seen), 4)
+
+    def test_display_refused(self):
+        self.connect(self.monitors())
+        with self.assertRaisesRegex(links.Refused, "no monitors behind the links of lab2"):
+            self.start("display", hosts=["lab2"])
+        self.allowed["a"].remove("suspend")
+        self.send("a")
+        with self.assertRaisesRegex(links.Refused, "not allowed on lab1"):
+            self.start("display", hosts=["lab1"], after="s2idle")
+        self.send("a", {**self.monitors(), "hibernation": {"possible": False, "details": "there is no swap"}})
+        with self.assertRaisesRegex(links.Refused, "there is no swap"):
+            self.start("display", hosts=["lab1"], after="disk")
+
+    def test_display_time(self):
+        """The dock goes away with the monitor."""
+        self.connect(self.monitors())
+
+        def answer(name, command):
+            self.now["a"] = self.monitors(details=False)
+            self.send("a", host(HOST_UUID))
+            time.sleep(0.3)
+            self.send("a", self.monitors(details=False))
+            # The speed is known later.
+            threading.Timer(0.2, self.now.update, ({"a": self.monitors()},)).start()
+            return {}
+        with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
+              unittest.mock.patch.multiple(display_test, SETTLE=0.01, BACK_TIME=5)):
+            self.answer = answer
+            run = self.run_test("display", hosts=["lab1"], count=2, pause=0)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        values = {}
+        for v in run["results"]["values"]:
+            values.setdefault(v["label"], []).append(v["value"])
+        self.assertEqual({label: len(v) for label, v in values.items()},
+                         {"Time until the tunnels are back": 2, "Time until the monitors are ready": 2})
+        for tunnels, ready in zip(*values.values()):
+            self.assertTrue(0.2 <= tunnels < 5 and ready >= tunnels + 0.1, values)
+        self.assertRegex(run["summary"], "^2 of 2 times, monitors ready in ")
 
     # Reboot test
 

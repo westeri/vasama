@@ -387,6 +387,14 @@ class Database:
                 "(SELECT DISTINCT host FROM topologies) hosts) ORDER BY host", (time,)).fetchall()
         return {host: json.loads(zlib.decompress(data)) for host, data in rows}
 
+    def topologies_after(self, host, time):
+        """Returns time and topology of each change after the given time."""
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT time, topology FROM topologies WHERE host = ? AND time >= ? ORDER BY time, id",
+                (host, round(time, 1))).fetchall()
+        return [(when, json.loads(zlib.decompress(data))) for when, data in rows]
+
     def first_topology(self):
         """Returns when the oldest one was saved."""
         with self.lock:

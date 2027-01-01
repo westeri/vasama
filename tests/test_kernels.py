@@ -46,10 +46,11 @@ class Kernels(unittest.TestCase):
     def test_not_the_same(self):
         link = {"peers": [], "device": {"uuid": "1"}}
         found = self.compare(run(1, "#1"), run(2, "#2", title="Test reset of beta"), {**run(3, "#2"), "link": link},
-                             run(4, "#2", settings={"count": 3}), run(5, "#2", settings={"state": "deep"}))
+                             run(4, "#2", settings={"count": 3}), run(5, "#2", settings={"state": "deep"}),
+                             run(6, "#2", settings={"after": "deep"}))
         self.assertEqual(sorted([c and c["runs"] for c in t["kernels"]] for t in found["tests"] if None not in t["kernels"]),
                          [[[4], [1]]])
-        self.assertEqual(len(found["tests"]), 4)
+        self.assertEqual(len(found["tests"]), 5)
 
     def test_earlier_run(self):
         """The first tests did not save the build, nor all of the results."""

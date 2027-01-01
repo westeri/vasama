@@ -5,7 +5,7 @@ import statistics
 
 MAX_KERNELS = 6
 # The others only tell how long or how many times it was run.
-SETTINGS = ("both", "state", "ports")
+SETTINGS = ("both", "state", "ports", "after")
 # How much it needs to change, and how many times it has to be measured before that can be told.
 SLOWER, LOWER = 1.3, .8
 ENOUGH = 3
