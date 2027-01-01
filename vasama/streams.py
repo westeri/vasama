@@ -177,8 +177,13 @@ class Receiver:
             return
         if number == LAST:
             if self.total is None:
-                self.total = struct.unpack_from("<Q", frame, HEADER.size)[0] if i == 0 else self.position
-                self.lost += max(0, self.total - self.position)
+                if i == 0:
+                    self.total = struct.unpack_from("<Q", frame, HEADER.size)[0]
+                    self.lost += max(0, self.total - self.position)
+                else:
+                    # The one that has the total was lost, so at least these are missing.
+                    self.total = self.position
+                    self.lost += i
                 self.position = 0
             return
         position = number * FRAMES + i

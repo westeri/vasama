@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Sending data through a link."""
 
+import collections
 import contextlib
 import errno
 import os
@@ -87,6 +88,20 @@ class Data(unittest.TestCase):
         for lost in ({3}, {0}, {15, 16}, {5, 40, 41, 42}, set(range(20, 60))):
             result = self.transfer(lambda n, f: None if n in lost else f)
             self.assertEqual([result[k] for k in ("lost", "wrong", "problem")], [len(lost), 0, ""], lost)
+
+    def test_end_is_lost(self):
+        """The frame that tells how many there are can be lost too. Otherwise there would not be enough to read."""
+        held = collections.deque()
+
+        def relay(number, frame):
+            number, i = streams.HEADER.unpack_from(frame)[1:]
+            if number == streams.LAST:
+                return None if i < 3 else frame
+            held.append(frame)
+            return held.popleft() if len(held) > streams.FRAMES - 3 else None
+
+        result = self.transfer(relay)
+        self.assertEqual([result[k] for k in ("lost", "wrong", "problem")], [3, 0, ""])
 
     def test_wrong(self):
         def change(number, frame):
