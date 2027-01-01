@@ -221,6 +221,7 @@ class Database:
         self.connection.execute("PRAGMA synchronous = NORMAL")
         version = self.connection.execute("PRAGMA user_version").fetchone()[0]
         if not 0 <= version <= VERSION:
+            self.connection.close()
             raise ValueError(f"{self.path} is from another version of vasama")
         if version != VERSION:
             missing = "" if version else SCHEMA

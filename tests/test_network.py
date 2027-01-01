@@ -68,6 +68,7 @@ class Network(unittest.TestCase):
         self.store = collector.Store(self.directory / "collector")
         self.store.create(["127.0.0.1", "localhost"])
         self.server = collector.Server(("127.0.0.1", 0), self.store)
+        self.addCleanup(self.server.collector.database.close)  # Python warns about it in the middle of the other output
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -307,7 +308,13 @@ class Network(unittest.TestCase):
     def test_first_run(self):
         directory = self.directory / "new"
         args = types.SimpleNamespace(directory=directory, address="127.0.0.1", port=0, notify=None)
-        with (unittest.mock.patch.object(collector.Server, "serve_forever") as serve,
+
+        def close(server):
+            server.server_close()
+            server.collector.database.close()
+
+        with (unittest.mock.patch.object(collector.Server, "serve_forever", autospec=True,
+                                         side_effect=close) as serve,
               contextlib.redirect_stdout(io.StringIO()),
               contextlib.redirect_stderr(io.StringIO()) as output):
             collector.run(args)

@@ -93,6 +93,11 @@ class Runs(unittest.TestCase):
         self.addCleanup(started.database.close)
         return started
 
+    def later(self, delay, function, *args):
+        timer = threading.Timer(delay, function, args)
+        timer.start()
+        self.addCleanup(timer.join)  # It needs the database
+
     def connect(self, first=None, second=None):
         self.hosts = {
             "a": first or host(HOST_UUID, peer("0-1", PEER_UUID, 1)),
@@ -119,8 +124,9 @@ class Runs(unittest.TestCase):
                 return
             command = request["command"]
             if command == lab.REFRESH:
-                self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "margins": []})
+                # The earlier one can be less than a second old, and that is accepted too.
                 self.send(agent, {**(self.now.get(agent) or self.hosts[agent]), "time": time.time()})
+                self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "margins": []})
                 continue
             if traces.is_read(command):
                 self.collector.set_result(agent, {"id": request["id"], "done": True, "message": "", "trace": self.trace})
@@ -585,7 +591,7 @@ class Runs(unittest.TestCase):
             number = len(self.commands)
             self.send("a", host(HOST_UUID))
             if number not in lost:
-                threading.Timer(0.05, self.send, "a").start()
+                self.later(0.05, self.send, "a")
             return {}
         self.answer = answer
 
@@ -649,7 +655,7 @@ class Runs(unittest.TestCase):
         def answer(name, command):
             if command["operation"] == "reset-port":
                 self.send("a", host(HOST_UUID))
-                threading.Timer(0.05, self.send, "a").start()
+                self.later(0.05, self.send, "a")
             return {}
         self.answer = answer
         with unittest.mock.patch.object(reset_test, "INTERVAL", 0.01):
@@ -697,7 +703,7 @@ class Runs(unittest.TestCase):
             if command["operation"] == "trace":
                 return {"done": False, "message": "tracing is on already"}
             self.send("a", host(HOST_UUID))
-            threading.Timer(0.05, self.send, "a").start()
+            self.later(0.05, self.send, "a")
             return {}
         self.answer = answer
         with unittest.mock.patch.object(reset_test, "INTERVAL", 0.01):
@@ -715,7 +721,7 @@ class Runs(unittest.TestCase):
             if command["operation"] == "trace":
                 return {"done": False, "message": message} if command["enabled"] else {}
             self.send("a", host(HOST_UUID))
-            threading.Timer(0.05, self.send, "a").start()
+            self.later(0.05, self.send, "a")
             return {}
         self.answer, self.trace = answer, self.packets()
         with unittest.mock.patch.object(reset_test, "INTERVAL", 0.01):
@@ -1125,7 +1131,7 @@ class Runs(unittest.TestCase):
             time.sleep(0.3)
             self.send("a", self.monitors(details=False))
             # The speed is known later.
-            threading.Timer(0.2, self.now.update, ({"a": self.monitors()},)).start()
+            self.later(0.2, self.now.update, {"a": self.monitors()})
             return {}
         with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
               unittest.mock.patch.multiple(display_test, SETTLE=0.01, BACK_TIME=5)):
@@ -1152,7 +1158,7 @@ class Runs(unittest.TestCase):
 
     def reboot(self, answer=None, **values):
         def reboot(name, command):
-            threading.Timer(0.05, self.boot, ({"lab1": "a", "lab2": "b"}[name],)).start()
+            self.later(0.05, self.boot, {"lab1": "a", "lab2": "b"}[name])
             return {}
         self.answer = answer or reboot
         with (unittest.mock.patch.multiple(runs, INTERVAL=0.01, BACK_TIME=0.3),
@@ -1275,7 +1281,7 @@ class Runs(unittest.TestCase):
             def turn(self, outlet, on):
                 test.turned.append((outlet, on))
                 if on and not test.on[outlet] and starts and outlet in "12":
-                    threading.Timer(0.05, test.boot, ("ab"[int(outlet) - 1],)).start()
+                    test.later(0.05, test.boot, "ab"[int(outlet) - 1])
                 test.on[outlet] = on
 
         self.on, self.turned, self.strip_error = {"1": True, "2": True, "3": False}, [], ""

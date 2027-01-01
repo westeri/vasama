@@ -321,7 +321,9 @@ class States(test_network.Network):
         self.assertEqual(messages(lab(time.time() + 1)), ["Dock (0-1) is missing"])
         self.assertEqual(messages(lab(time.time() - 5)) if lab(time.time() - 5)["hosts"] else [], [])
         # It is kept when the collector is restarted.
-        self.assertEqual(list(collector.Collector(self.store).expected.values()),
+        again = collector.Collector(self.store)
+        self.addCleanup(again.database.close)
+        self.assertEqual(list(again.expected.values()),
                          list(self.server.collector.expected.values()))
         self.assertEqual(self.post("/api/expected", {"host": "lab2", "save": False})[0], 200)
         self.assertEqual(messages(lab()), [])
