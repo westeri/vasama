@@ -666,6 +666,101 @@ class Page(unittest.TestCase):
         self.assertEqual((found["Link rate"], found["Lanes"]), ("8100 Mb/s", "4"))
         self.assertEqual(self.browser.run("return document.querySelectorAll('#map .tunnel.traced').length"), 1)
 
+    def test_zoom(self):
+        """The topology can be made larger and moved, and the routers can still be selected."""
+        def act(*actions, key=None):
+            kind = "wheel" if actions[0]["type"] == "scroll" else "pointer"
+            sources = [{"type": kind, "id": kind, "actions": list(actions)}]
+            if key:
+                sources[0]["actions"] = [{"type": "pause"}, *actions, {"type": "pause"}]
+                sources.append({"type": "key", "id": "key", "actions": [
+                    {"type": "keyDown", "value": key}, *[{"type": "pause"}] * len(actions), {"type": "keyUp", "value": key}]})
+            self.browser.call("POST", self.browser.session + "/actions", {"actions": sources})
+            self.browser.drawn()
+
+        def scroll(x, y, **keys):
+            act({"type": "scroll", "x": x, "y": y, "deltaX": 0, "deltaY": -100}, **keys)
+
+        def drag(start, end):
+            move = {"type": "pointerMove", "duration": 0}
+            act({**move, "x": start[0], "y": start[1]}, {"type": "pointerDown", "button": 0},
+                {**move, "x": end[0], "y": end[1], "duration": 50}, {"type": "pointerUp", "button": 0})
+
+        def sizes():
+            return self.browser.run("""const map = document.getElementById("map");
+                const r = map.querySelector("svg[aria-label=Topology]").getBoundingClientRect();
+                return {width: r.width, left: map.scrollLeft, top: map.scrollTop, fits: map.scrollHeight <= map.clientHeight};""")
+
+        def place(selector):
+            return self.browser.run("""const r = document.querySelector(arguments[0]).getBoundingClientRect();
+                return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)];""", selector)
+
+        router = "#map .node.router rect"
+        self.open(height=700)
+        normal = sizes()["width"]
+        at = place(router)
+        scroll(*at)
+        self.assertEqual(sizes()["width"], normal)  # Only scrolls
+        self.browser.run("document.getElementById('map').scrollTo(0, 0)")
+        for _ in range(4):
+            scroll(*at, key="\ue009")
+        large = sizes()
+        self.assertGreater(large["width"], 2 * normal)
+        # The router is still there, unless it was so close to the edge that there is nothing to scroll.
+        moved = place(router)
+        self.assertLess(abs(moved[0] - at[0]), 150)
+        self.browser.reload()
+        self.browser.drawn()
+        self.assertEqual(sizes()["width"], large["width"])
+
+        self.browser.run("document.getElementById('map').scrollTo(150, 100)")
+        box = self.browser.run("const r = document.getElementById('map').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]")
+        empty = self.browser.run("""const [x, y, w, h] = arguments[0], map = document.getElementById("map");
+            for (let j = y + 60; j < y + h - 80; j += 5) for (let i = x + 60; i < x + w - 80; i += 5) {
+              const e = document.elementFromPoint(i, j);
+              if (e.closest("#map svg[aria-label=Topology]") && !e.closest("[role=button]")) return [Math.round(i), Math.round(j)];
+            }""", box)
+        self.assertTrue(empty)
+        before = sizes()
+        drag(empty, (empty[0] + 40, empty[1] + 30))
+        after = sizes()
+        self.assertEqual((before["left"] - after["left"], before["top"] - after["top"]), (40, 30))
+        self.assertFalse(self.browser.run("return document.getElementById('map').classList.contains('moving')"))
+
+        self.click("#zoom-fit")
+        self.assertTrue(sizes()["fits"])
+        self.assertEqual(self.browser.run("return document.getElementById('zoom-fit').getAttribute('aria-pressed')"), "true")
+        x, y = place(router)
+        drag((x, y), (x, y))  # The same as a click
+        self.assertEqual(self.browser.run("return document.querySelector('#details h2 svg').getAttribute('class')"), "icon router")
+        self.click("#zoom-fit")
+        self.assertEqual(sizes()["width"], normal)
+        self.click("#zoom-in")
+        self.assertGreater(sizes()["width"], normal)
+        self.click("#zoom-out")
+        self.assertAlmostEqual(sizes()["width"], normal, delta=3)
+
+    def test_waiting(self):
+        """The buttons stay in the corner when something is told above the topology."""
+        def show(hosts=(host(TUNNELS),), **values):
+            data = lab.combine([{**h, "online": True, "last_seen": 0} for h in hosts])
+            data |= {"sequence": "x-1", "log": [], "checks": [], "registers": [], "names": names.find(data["hosts"]), **values}
+            self.server.pages["/live"] = page.render(data).replace("<head>", ERRORS, 1)
+            self.open("/live")
+            return self.browser.run("""const r = document.getElementById("zoom-fit").getBoundingClientRect();
+                return r.height && r.top - document.getElementById("map").getBoundingClientRect().top;"""), self.texts("#map .awaited")
+
+        top, shown = show()
+        self.assertEqual(shown, [])
+        self.assertGreater(top, 0)
+        pending = {"host": "gamma", "id": "0123456789abcdef", "address": "192.0.2.1"}
+        for values in {"awaited": ["beta"]}, {"pending": [pending]}:
+            found, shown = show(**values)
+            self.assertEqual((found, len(shown)), (top, 1))
+        self.assertEqual(show([], awaited=["beta"])[0], 0)  # There is nothing to zoom
+        self.open()  # The live one asks for changes all the time
+        self.server.asked.clear()
+
     def test_icons(self):
         """The icon of the details tells what is selected."""
         icon = "return document.querySelector('#details h2 svg')?.getAttribute('class')"
