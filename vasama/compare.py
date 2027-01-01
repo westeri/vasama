@@ -4,7 +4,7 @@
 import collections
 import re
 
-from . import registers
+from . import registers, states
 
 # These are different each time even if nothing has changed.
 VARIES = re.compile("LocalTime|TimeOffset|FreqOffset|Time Stamp|Propagation Delay|Counter$|Pending Packets|RxTimeToWire|"
@@ -53,13 +53,14 @@ def compare(before, after, everything=False):
     places, routers = [], []
     for contents in (before, after):
         try:
-            state = tbtools.State.parse(contents.decode())
+            with states.parsing():
+                state = tbtools.State.parse(contents.decode())
+                places.append({tuple(r[k] for k in ("device", "uuid", "adapter", "retimer", "space")):
+                               keyed(r["registers"]) for r in registers.from_state("", state)})
+                routers.append({(d.kernel_name, d.unique_id): d.device_name or ""
+                                for d in state.find_devices() if d.is_router})
         except OSError as err:
             raise ValueError(f"could not read the state: {err}") from None
-        places.append({tuple(r[k] for k in ("device", "uuid", "adapter", "retimer", "space")):
-                       keyed(r["registers"]) for r in registers.from_state("", state)})
-        routers.append({(d.kernel_name, d.unique_id): d.device_name or ""
-                        for d in state.find_devices() if d.is_router})
     result = {"registers": [], "hidden": 0}
     for key, (ours, others) in (("removed", routers), ("added", routers[::-1])):
         result[key] = [{"device": r[0], "name": name} for r, name in ours.items() if r not in others]

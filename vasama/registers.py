@@ -8,7 +8,7 @@ option of its own in the agent.
 import re
 import warnings
 
-from . import lab
+from . import lab, states
 
 COMMAND = {
     "operation": str, "device": str, "uuid": str, "adapter": int, "space": str,
@@ -255,7 +255,8 @@ def from_contents(contents, command):
     except ImportError:
         raise ValueError("the collector needs the Python module of tbtools for this") from None
     try:
-        return find(tbtools.State.parse(contents.decode()), command)
+        with states.parsing():
+            return find(tbtools.State.parse(contents.decode()), command)
     except ValueError as err:
         if command["space"] == "sideband":
             raise ValueError("sideband registers were not saved") from err

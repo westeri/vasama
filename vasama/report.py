@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MIT
 """Creates a report of a problem. It is one page that can be opened without the collector."""
 
+import contextlib
 import json
 import re
 import time
 
-from . import lab, page, registers, tests, traces
+from . import lab, page, registers, states, tests, traces
 from .names import find as find_names
 
 AFTER = 60  # Seconds after the moment, the kernel log can tell more then
@@ -27,7 +28,8 @@ def read_state(database, host):
         return None
     found = database.find_state(host["state"]["id"])
     try:
-        return found and tbtools.State.parse(found[2].decode())
+        with states.parsing():
+            return found and tbtools.State.parse(found[2].decode())
     except (OSError, ValueError):
         return None  # The problems tell about this
 
@@ -38,7 +40,11 @@ def find_trace(database, name, check, state, since, until):
     trace = number and database.find_trace(number)
     if trace and trace["entries"]:
         return {k: trace[k] for k in ("host", "time", "entries", "registers", "lost")}
-    return state and traces.from_state(name, state)
+    try:
+        with states.parsing():
+            return state and traces.from_state(name, state)
+    except ValueError:
+        return None
 
 
 def find_runs(database, names, since, until, number):
@@ -95,7 +101,8 @@ def collect(collector, names, when=None, before=600, number=None):
     for host in hosts:
         state = read_state(database, host)
         if state:
-            found += registers.from_state(host["name"], state)
+            with contextlib.suppress(ValueError), states.parsing():
+                found += registers.from_state(host["name"], state)
         check = next(c for c in checks if c["host"] == host["name"])
         trace = find_trace(database, host["name"], check, state, since, until)
         if trace:

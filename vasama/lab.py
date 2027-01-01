@@ -15,7 +15,8 @@ VERSION = 3
 # anything goes, and a tuple is a list of alternatives.
 OPTIONAL_STR = (str, type(None))
 OPTIONAL_INT = (int, type(None))
-LINK = {"mode": OPTIONAL_STR, "rx_speed": None, "rx_lanes": None, "tx_speed": None, "tx_lanes": None}
+SPEED = (int, float, type(None))
+LINK = {"mode": OPTIONAL_STR, "rx_speed": SPEED, "rx_lanes": OPTIONAL_INT, "tx_speed": SPEED, "tx_lanes": OPTIONAL_INT}
 # Speeds are generations of the link that the port supports, target is the highest one it tries to
 # use. Lanes is how many of them are enabled. These are not known for all routers.
 # CL states are the low power states of the link. The ones that are enabled are used when it is idle.

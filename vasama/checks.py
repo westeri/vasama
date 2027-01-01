@@ -10,7 +10,7 @@ itself reports when something is badly wrong is always the same, kernel_findings
 import json
 import re
 
-from . import drom, history, spec
+from . import drom, history, spec, states
 
 SEVERITIES = ("error", "warning", "note")
 EVERYTHING = "Everything"  # Nothing could be checked
@@ -667,7 +667,8 @@ def from_contents(name, contents, trace=None, settled=True):
         contents = json.dumps({**json.loads(contents), "trace": raw.decode().splitlines() if raw else None})
     else:
         contents, last = contents.decode(), None
-    return from_state(name, tbtools.State.parse(contents), last, settled)
+    with states.parsing():
+        return from_state(name, tbtools.State.parse(contents), last, settled)
 
 
 def from_state(name, state, last=None, settled=True):

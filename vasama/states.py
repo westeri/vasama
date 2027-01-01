@@ -4,6 +4,7 @@
 The collector and the agent both use this.
 """
 
+import contextlib
 import json
 
 from . import lab, traces
@@ -29,6 +30,20 @@ def check_state(contents):
     if (not isinstance(state, dict) or not lab.matches(state.get("format"), int)
             or not lab.matches(state.get("devices"), [None])):
         raise ValueError("not a saved state")
+
+
+@contextlib.contextmanager
+def parsing():
+    """Raises ValueError if tbtools does not expect what is in the state.
+
+    It can panic then, and that is not an Exception. The type of it is not available anywhere.
+    """
+    try:
+        yield
+    except BaseException as err:
+        if type(err).__name__ != "PanicException":
+            raise
+        raise ValueError(f"tbtools could not read the state: {err}"[:200]) from None
 
 
 def to_line(state):

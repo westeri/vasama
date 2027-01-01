@@ -3346,7 +3346,7 @@ table("links", ["Link", "Host", "Speed", "Mode", "Enabled CL states"], edges.map
   if (counted.length) {
     table("counters", ["Path", "Host", "Comes in from", "Packets", "Dropped"], counted.map(({ t, p, h }) => ({
       what: t, kind: t.kind_, run: t.open,
-      cells: [p.name, t.host.name, `${h.router} adapter ${h.in_adapter} HopID ${h.in_hop}`, h.received.toLocaleString(), h.dropped.toLocaleString()],
+      cells: [p.name, t.host.name, `${h.router} adapter ${h.in_adapter} HopID ${h.in_hop}`, h.received.toLocaleString(), (h.dropped ?? "unknown").toLocaleString()],
     })), "");
     add($("counters"), "p", { class: "summary" }, "Packets since the tunnel was created or the counters were cleared. They are dropped when there is no room for them in the buffers of the router.");
   }

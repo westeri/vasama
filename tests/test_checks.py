@@ -641,6 +641,23 @@ class Live(test_network.Network):
         self.assertEqual(found["findings"], [])
         self.assertEqual(found["skipped"][0]["check"], "Everything")
 
+    def test_tbtools_panics(self):
+        """A state can have anything, and everything else must still work."""
+        self.send(self.client, test_network.host())
+        self.send_state()
+        before = self.database.state_at("lab2", time.time())["id"]
+        (adapter,) = HOST_ROUTER["adapters"]
+        self.send_state(devices=[{**HOST_ROUTER, "adapters": [{**adapter, "paths": [register(0x10, 1, 0, 0), register(0x11, 2, 0, 0)]}]}])
+        (skipped,) = self.checks()["skipped"]
+        self.assertEqual(skipped["check"], "Everything")
+        self.assertIn("tbtools could not read the state: ", skipped["reason"])
+        after = self.database.state_at("lab2", time.time())["id"]
+        for path, status in (("search?text=adapter", 200), (f"report?host=lab2&time={time.time():.1f}", 200),
+                             (f"compare?before={before}&after={after}", 400),
+                             (f"registers?state={after}&device=0-0&uuid={HOST_ROUTER['unique_id']}&adapter=3&space=path", 400)):
+            with self.subTest(path):
+                self.assertEqual(self.get(f"/api/{path}")[0], status)
+
     def test_kernel(self):
         def send(boot, seq, text, level=4):
             now = time.time()

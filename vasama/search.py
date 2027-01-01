@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Finds registers from the saved states. Only the collector uses this."""
 
-from . import registers, topology
+from . import registers, states, topology
 
 MIN_TEXT = 2
 MAX_FOUND = 500
@@ -61,16 +61,17 @@ def find(database, text):
         state = database.find_state(number)
         if state is None:
             continue
+        places = {}
         try:
-            parsed = tbtools.State.parse(state[2].decode())
+            with states.parsing():
+                parsed = tbtools.State.parse(state[2].decode())
+                devices = {router_key(name, d.kernel_name, d.route, d.unique_id): d
+                           for d in parsed.find_devices() if d.is_router}
+                devices = {k: d for k, d in devices.items() if tries.get(k, 0) < MAX_TRIES}
+                for place in registers.from_state(name, parsed) if devices else []:
+                    places.setdefault(place["device"], []).append(place)
         except (OSError, ValueError):
             continue  # It can be from another version of tbtools
-        devices = {router_key(name, d.kernel_name, d.route, d.unique_id): d
-                   for d in parsed.find_devices() if d.is_router}
-        devices = {k: d for k, d in devices.items() if tries.get(k, 0) < MAX_TRIES}
-        places = {}
-        for place in registers.from_state(name, parsed) if devices else []:
-            places.setdefault(place["device"], []).append(place)
         for key, router in devices.items():
             tries[key] = tries.get(key, 0) + 1
             if router.kernel_name in places:
