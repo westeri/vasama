@@ -10,6 +10,7 @@ import time
 import traceback
 
 from . import history, lab, links
+from .lab import NO_ANSWER, NO_RESULT
 from .links import Refused
 from .spec import packets
 from .topology import ERRORS
@@ -22,6 +23,8 @@ MIDDLE = 0.5  # Part of the sleep when something is done during it
 LOG_WAIT = 1  # Until the last messages from the kernel are here
 SAVE = 10
 MAX_SAVES = 10
+# The change may have been done, or it is done later.
+UNKNOWN_RESULTS = (NO_RESULT, NO_ANSWER)
 
 
 class Failure(Exception):
@@ -279,12 +282,16 @@ class Run:
         if self.stop.wait(seconds):
             raise Stopped
 
-    def change(self, host, command):
+    def try_change(self, host, command):
         """Makes one change, returns the result. It is not a failure if it was not done."""
         try:
-            result = self.collector.make_change(host, command, self.who, self)
+            return self.collector.make_change(host, command, self.who, self)
         except Refused as err:
-            result = {"done": False, "message": str(err), "margins": [], "time": time.time()}
+            return {"done": False, "message": str(err), "margins": [], "time": time.time()}
+
+    def change(self, host, command):
+        """Same as above but ends the test if the kernel has crashed."""
+        result = self.try_change(host, command)
         self.check_kernel()
         return result
 
@@ -310,12 +317,15 @@ class Run:
             for name in hosts:
                 if name in untraced:
                     continue
-                result = self.change(name, {"operation": "trace", "enabled": True})
+                result = self.try_change(name, {"operation": "trace", "enabled": True})
                 if result["done"]:
                     started.append(name)
-                    continue
-                with self.lock:
-                    untraced[name] = result["message"]
+                else:
+                    with self.lock:
+                        untraced[name] = result["message"]
+                    if result["message"] in UNKNOWN_RESULTS:
+                        self.stop_trace(name)
+                self.check_kernel()
             yield
         finally:
             # It must not be left on whatever happened.
@@ -323,18 +333,18 @@ class Run:
         if problems:
             raise Failure("; ".join(problems))
 
-    def check_trace(self, name, nodes, check, many):
-        """Stops tracing and checks what is there. Returns the reason if that was not possible."""
+    def stop_trace(self, name):
         end = time.monotonic() + LINK_WAIT
         while True:
-            try:
-                result = self.collector.make_change(name, {"operation": "trace", "enabled": False}, self.who, self)
-            except Refused as err:
-                result = {"done": False, "message": str(err)}
+            result = self.try_change(name, {"operation": "trace", "enabled": False})
             # The host may not have connected again yet.
             if result["done"] or time.monotonic() > end:
-                break
+                return result
             time.sleep(INTERVAL)
+
+    def check_trace(self, name, nodes, check, many):
+        """Stops tracing and checks what is there. Returns the reason if that was not possible."""
+        result = self.stop_trace(name)
         if not result["done"]:
             return f"could not stop tracing {name}: {result['message']}"
         if not result["trace"]:

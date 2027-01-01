@@ -11,6 +11,9 @@ import pathlib
 
 VERSION = 3
 
+# These tell that it is not known if the change was done, the first one comes from the agent.
+NO_ANSWER, NO_RESULT = "no answer", "no result, it may have been done"
+
 # What a host sends. The page depends on these so check them before use. None as a type means that
 # anything goes, and a tuple is a list of alternatives.
 OPTIONAL_STR = (str, type(None))

@@ -708,7 +708,7 @@ def empty_answer(request):
     command = request["command"]
     contents = ({"trace": None} if traces.is_read(command) else {"state": None} if states.is_read(command)
                 else {"registers": []} if registers.is_read(command) else {"margins": []})
-    return {"id": request["id"], "done": False, "message": "no answer", **contents}
+    return {"id": request["id"], "done": False, "message": lab.NO_ANSWER, **contents}
 
 
 def send_all(client, queue):

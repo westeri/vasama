@@ -658,7 +658,7 @@ class Collector:
             self.wait_result(agent, request, suspend.time_limit(command) if suspend.is_suspend(command) else 0)
             result = request["result"]
             if not result:
-                result = {"done": False, "margins": [], "message": "no result, it may have been done"
+                result = {"done": False, "margins": [], "message": lab.NO_RESULT
                           if request["started"] else "the host did not answer, nothing was done"}
             trace = None
             if result["done"] and changes.is_trace(command) and agent in self.hosts:

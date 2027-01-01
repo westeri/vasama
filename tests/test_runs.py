@@ -687,6 +687,44 @@ class Runs(unittest.TestCase):
         self.assertEqual(self.operations(), ["trace", "reset-port", "reset-port"])
         self.assertIn("USB4 spec was not checked on lab1: tracing is on already", client.report(run))
 
+    def reset_untraced(self, message):
+        """The answer can be late or lost, and then it must be stopped too."""
+        self.connect()
+
+        def answer(name, command):
+            if command["operation"] == "trace":
+                return {"done": False, "message": message} if command["enabled"] else {}
+            self.send("a", host(HOST_UUID))
+            threading.Timer(0.05, self.send, "a").start()
+            return {}
+        self.answer, self.trace = answer, self.packets()
+        with unittest.mock.patch.object(reset_test, "INTERVAL", 0.01):
+            run = self.run_test("reset", count=2, pause=0, spec=True)
+        self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
+        self.assertEqual(run["results"]["spec"]["untraced"], {"lab1": message})
+        self.assertEqual(self.operations(), ["trace", "trace", "reset-port", "reset-port"])
+        self.assertFalse(self.commands[1][1]["enabled"])
+
+    def test_tracing_answer_is_late(self):
+        self.reset_untraced(lab.NO_ANSWER)
+
+    def test_tracing_answer_is_lost(self):
+        self.reset_untraced(lab.NO_RESULT)
+
+    def test_tracing_is_stopped_after_crash(self):
+        """The crash can be from before the tracing was started."""
+        self.connect()
+        self.trace = self.packets()
+
+        def answer(name, command):
+            if command == {"operation": "trace", "enabled": True}:
+                self.log("a", "BUG: unable to handle page fault", 1)
+            return {}
+        self.answer = answer
+        run = self.run_test("reset", count=1, spec=True)
+        self.assertIn("the kernel of lab1 crashed", run["reason"])
+        self.assertEqual([c["enabled"] for _, c in self.commands], [True, False])
+
     def test_packets_are_checked_by_default(self):
         for test in "reset", "suspend":
             (setting,) = [s for s in tests.TESTS[test].all_settings() if s.name == "spec"]
