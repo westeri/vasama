@@ -241,7 +241,10 @@ class Collector:
         except FileNotFoundError:
             modified = None
         if modified != self.modified:
-            self.agents = self.store.read(self.store.agents)
+            before, self.agents = self.agents, self.store.read(self.store.agents)
+            for i, agent in before.items():
+                if i not in self.agents and self.online.get(i):
+                    self.database.add_events(time.time(), agent["name"], [("removed", "Agent", "offline")])
             self.modified = modified
             self.version += 1
 
@@ -1434,8 +1437,8 @@ class Collector:
             approved = {a["name"] for a in self.agents.values()}
         for name, host in self.database.find_topologies(when).items():
             offline = self.database.offline_since(name, when)
-            # It was not there any more, and it has been removed after that.
-            if offline is not None and name not in approved:
+            # It was not there any more, and it has been removed after that. That was not always saved.
+            if name not in approved and (offline is not None or when > self.database.last_change(name) + 1):
                 continue
             hosts.append({**host, "name": name, "online": offline is None,
                           "last_seen": int(offline or 0),

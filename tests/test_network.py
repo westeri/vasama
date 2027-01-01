@@ -591,6 +591,25 @@ class Network(unittest.TestCase):
         self.assertEqual(len(other.past_lab(now + 5)["hosts"]), 1)
         self.assertEqual(other.past_lab(now + 20)["hosts"], [])
 
+    def test_removed_when_online(self):
+        """It must not stay in the history forever."""
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        self.client.post("/agent/state", json.dumps(host()).encode(), 5)
+        running, database = self.server.collector, self.server.collector.database
+        now = time.time()
+        self.assertEqual(len(running.past_lab(now + 20)["hosts"]), 1)
+        collector.remove(types.SimpleNamespace(directory=self.store.directory, id=agent.agent_id(self.key)[:16]))
+        with running.changed:
+            running.refresh()
+        self.assertEqual(database.events(1)[0]["details"], "offline")
+        self.assertEqual(len(running.past_lab(now - 2)["hosts"]), 1)
+        self.assertEqual(running.past_lab(now + 20)["hosts"], [])
+        # Removed when the collector is not running, the last topology tells when it was there
+        database.connection.execute("DELETE FROM events WHERE what = 'Agent'")
+        self.assertEqual(len(running.past_lab(now - 4.5)["hosts"]), 1)
+        self.assertEqual(running.past_lab(now + 20)["hosts"], [])
+
     def test_monitor(self):
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")

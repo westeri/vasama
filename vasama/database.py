@@ -357,6 +357,12 @@ class Database:
                 "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
         return row[0] if row and row[1:] == ("removed", "Agent") else None
 
+    def last_change(self, host):
+        """Returns time of the last topology or event of the host."""
+        with self.lock:
+            return max(self.connection.execute(f"SELECT MAX(time) FROM {table} WHERE host = ?", (host,)).fetchone()[0] or 0
+                       for table in ("topologies", "events"))
+
     def save_topology(self, time, host, topology, replace=None):
         """Adds topology of the host, or replaces an earlier one. Returns ID of it."""
         data = zlib.compress(json.dumps(topology, separators=(",", ":")).encode())
