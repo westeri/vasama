@@ -1473,13 +1473,17 @@ class Runs(unittest.TestCase):
         self.connect()
         self.add_switch()
         switch = self.collector.switches["one"]
-        state = lambda: [self.collector.lab()["switches"][0][k] for k in ("port", "known", "missing")]
+        def state():
+            self.collector.check_switches()
+            return [self.collector.lab()["switches"][0][k] for k in ("port", "known", "missing")]
+
         switch.identity = lambda: "1"
         self.assertEqual(state(), [None, False, False])  # Not known when it was used
         self.collector.set_switch("one", "2", "me")
         self.assertEqual(state(), ["2", True, False])
         restarted = self.start_collector()
         restarted.switches = {"one": switch}
+        restarted.check_switches()
         self.assertEqual(restarted.lab()["switches"][0]["port"], "2")
         # It is not known what was connected if the collector ended in the middle.
         with unittest.mock.patch.object(switch, "connect", lambda port: found.append(self.start_collector())):
@@ -1493,9 +1497,32 @@ class Runs(unittest.TestCase):
         # It is there again, also when nobody noticed that it was gone.
         switch.identity = lambda: "2"
         self.assertEqual(state(), [None, False, False])
+        restarted.check_switches()
         self.assertFalse(restarted.lab()["switches"][0]["known"])
         self.collector.set_switch("one", "2", "me")
         self.assertEqual(state(), ["2", True, False])
+
+        # The others do not wait for the USB, and what was read before the switch was used is not for it.
+        def identity():
+            switch.identity = lambda: "3"
+            thread = threading.Thread(target=self.collector.set_switch, args=("one", "1", "me"))
+            thread.start()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            return ""
+        switch.identity = identity
+        self.assertEqual(state(), ["1", True, False])
+
+    def test_checking_switches_continues(self):
+        """The disk can be full for a while."""
+        class Done(Exception):
+            pass
+        with (unittest.mock.patch.object(self.collector, "check_switches", side_effect=[OSError("disk is full"), None, Done]) as check,
+              unittest.mock.patch("vasama.collector.SWITCH_CHECK_TIME", 0), contextlib.redirect_stderr(io.StringIO()) as output,
+              self.assertRaises(Done)):
+            self.collector.follow_switches()
+        self.assertEqual(check.call_count, 3)
+        self.assertIn("disk is full", output.getvalue())
 
     def test_two_switches(self):
         self.connect()

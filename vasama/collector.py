@@ -53,6 +53,7 @@ SHOWN_EVENTS = 200
 MAX_EVENTS = 2000
 MAX_RUNS = 200
 MAX_TEXT = 200  # What is searched
+SWITCH_CHECK_TIME = 1
 WRITE_SIZE = 1 << 16
 JITTER = 1
 CLOCK_COUNT = 50
@@ -219,8 +220,6 @@ class Collector:
             print(f"Could not use {store.strips}: {err}", file=sys.stderr)
         self.outlets = {}  # Which of the outlets are on in each power strip, or why that is not known
         self.turning = set()  # Outlets that are used now
-        if self.strips:
-            threading.Thread(target=self.follow_outlets, daemon=True).start()
         self.checking = threading.Lock()
         self.checked = {}  # What was found from each state and trace
         self.problems = {}  # What is shown now
@@ -229,6 +228,11 @@ class Collector:
         self.instance = secrets.token_hex(4)
         self.version = 0
         store.write(store.pending, {})
+        # These use the others, so they must be the last ones.
+        if self.strips:
+            threading.Thread(target=self.follow_outlets, daemon=True).start()
+        if self.switches:
+            threading.Thread(target=self.follow_switches, daemon=True).start()
 
     def refresh(self):
         """Updates what depends on time and on the other commands. Needs the lock."""
@@ -256,7 +260,6 @@ class Collector:
             self.online = online
             self.version += 1
 
-        self.check_switches()
         awaited = self.find_awaited(now)
         if not self.waited and time.monotonic() - self.started >= OFFLINE:
             self.waited = True
@@ -354,7 +357,6 @@ class Collector:
             # These come in the right order but how long it takes to get here is not always the same.
             if 0 < self.updated.get(agent, 0) - now < JITTER:
                 now = self.updated[agent]
-            self.updated[agent] = now
             name = self.agents[agent]["name"]
             self.save_topology(agent, name, host, now, changes)
             self.database.add_events(now, name, changes)
@@ -743,19 +745,34 @@ class Collector:
                           "place": place if place in ends else None})
         return found
 
+    def follow_switches(self):
+        while True:
+            try:
+                self.check_switches()
+            except OSError as err:  # The disk can be full, but this must continue after that
+                print(f"Could not check the switches: {err}", file=sys.stderr)
+            time.sleep(SWITCH_CHECK_TIME)
+
     def check_switches(self):
-        """Forgets what is connected if the switch was without power. Needs the lock."""
-        found = {name: s.identity() for name, s in self.switches.items() if name not in self.switching}
-        missing = {name for name, identity in found.items() if identity == ""}
-        lost = {name for name, identity in found.items()
-                if name in self.positions and identity != self.identities.get(name)}
-        if lost:
-            for name in lost:
-                del self.positions[name]
-            self.store.write(self.store.positions, self.positions)
-        if lost or missing != self.missing:
-            self.missing = missing
-            self.version += 1
+        """Forgets what is connected if the switch was without power."""
+        # This can take a while if something is wrong with the USB, so the others must not wait for it.
+        used = dict(self.identities)
+        found = {name: s.identity() for name, s in self.switches.items()}
+        with self.changed:
+            # Not the ones that were used at the same time.
+            found = {name: identity for name, identity in found.items()
+                     if name not in self.switching and used.get(name) == self.identities.get(name)}
+            missing = {name for name, identity in found.items() if identity == ""}
+            lost = {name for name, identity in found.items()
+                    if name in self.positions and identity != self.identities.get(name)}
+            if lost:
+                for name in lost:
+                    del self.positions[name]
+                self.store.write(self.store.positions, self.positions)
+            if lost or missing != self.missing:
+                self.missing = missing
+                self.version += 1
+                self.changed.notify_all()
 
     def find_switches(self):
         """Finds where the switches are from what changed after they were used. Needs the lock."""
@@ -826,12 +843,13 @@ class Collector:
                     self.places.get(name, {}).get(port) in link["ends"] for link in links.links(data)):
                 del self.places[name][port]
         what = f"Disconnect {name}" if port is None else f"Connect port {port} of {name}"
-        action, details = "failed", "the collector failed"
+        action, details, identity = "failed", "the collector failed", ""
         try:
             with self.changed:
                 # It is not known if the collector ends during this.
                 self.store.write(self.store.positions, self.positions)
             switch.connect(port)
+            identity = switch.identity()
             action, details = "done", f"by {who}"
         except switches.Error as err:
             details = str(err)
@@ -841,7 +859,7 @@ class Collector:
                 self.switching.remove(name)
                 if action == "done":
                     self.positions[name] = port
-                    self.identities[name] = switch.identity()
+                    self.identities[name] = identity
                     self.store.write(self.store.identities, self.identities)
                     self.find_switches()
                 self.store.write(self.store.positions, self.positions)
