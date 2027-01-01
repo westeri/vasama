@@ -493,6 +493,41 @@ class Live(test_network.Network):
         self.database.add_log("lab2", name, [
             {"seq": 0, "time": when + 5, "timestamp": 5, "level": 6, "text": "hello"}])
 
+    def test_from_topology(self):
+        """These are shown right away, but are in the history only if they last."""
+        what, message = "Access to alpha", "Could not read: Connection timed out"
+        broken = test_network.host(errors=["0-0: Connection timed out"])
+        collector, notified = self.server.collector, []
+
+        def events():
+            return [(e["action"], e["what"], e["details"]) for e in self.database.events(100) if e["action"] in ("found", "gone")][::-1]
+
+        with (unittest.mock.patch("vasama.history.title", lambda node: "alpha"),
+              unittest.mock.patch.object(collector.notifier, "send", lambda *args: notified.append(args[:2]))):
+            self.send(self.client, broken)
+            (finding,) = self.checks()["findings"]
+            self.assertEqual((finding["severity"], finding["message"], finding["node"], finding["host"]),
+                             ("error", message, "0-0", "lab2"))
+            self.assertEqual((events(), notified), ([], []))
+            agent, = collector.agents
+            with unittest.mock.patch("vasama.collector.SETTLED", 0):
+                collector.update_lasting(agent)
+                self.assertTrue(self.is_changed())
+                self.send(self.client, {**broken, "time": 2})
+                self.assertEqual(events(), [("found", what, message)])
+                self.assertEqual(notified, [("problem", f"{what} of lab2")])
+            # The collector does not remember after it is started again, but the history does.
+            collector.since.clear()
+            self.send(self.client, test_network.host(time=3))
+            self.assertEqual(events(), [("found", what, message), ("gone", what, message)])
+            self.assertEqual(self.checks()["findings"], [])
+            # Went away too soon.
+            self.send(self.client, {**broken, "time": 4})
+            self.send(self.client, test_network.host(time=5))
+            with unittest.mock.patch("vasama.collector.SETTLED", 0):
+                collector.update_lasting(agent)
+            self.assertEqual((len(events()), len(notified)), (2, 1))
+
     def test_checks(self):
         self.send(self.client, test_network.host())
         found = self.checks()

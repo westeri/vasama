@@ -31,7 +31,7 @@ import time
 import urllib.parse
 
 from . import (certificates, changes, checks, compare, counters, database, expected, export,
-               history, image, kernellog, kernels, lab, links, linkups, names, notify, page,
+               history, image, kernellog, kernels, lab, links, linkups, live, names, notify, page,
                power, registers, report, search, states, streams, strips, suspend, switches, tests, traces,
                trends, users)
 from .links import Refused
@@ -174,6 +174,7 @@ class Collector:
         self.expected = store.read(store.expected)  # What should be connected to each agent
         self.power = {}  # Runtime PM status, not in the topology because it changes often
         self.updated = {}  # Time of the last topology
+        self.since = {}  # When each of the problems in the topology was seen the first time
         self.clocks = {}  # Last differences to the clock of each agent
         self.seen = {}
         self.pending = {}
@@ -362,6 +363,7 @@ class Collector:
             self.hosts[agent] = host
             self.version += 1
             self.refresh()
+            self.follow_problems(agent)
             self.find_switches()
             self.changed.notify_all()
 
@@ -536,6 +538,42 @@ class Collector:
             with self.changed:
                 self.version += 1
                 self.changed.notify_all()
+
+    def follow_problems(self, agent):
+        """Finds the problems in the topology. Needs the lock."""
+        host = self.hosts[agent]
+        if not host["complete"]:
+            return
+        before, now = self.since.get(agent), time.monotonic()
+        self.since[agent] = since = {event: (before or {}).get(event, now) for event in live.events(host)}
+        if before != {} or since:
+            self.add_lasting_problems(agent)
+        if since.keys() - (before or {}).keys():
+            timer = threading.Timer(SETTLED + 1, self.update_lasting, (agent,))
+            timer.daemon = True
+            timer.start()
+
+    def update_lasting(self, agent):
+        with self.changed, contextlib.suppress(sqlite3.ProgrammingError):  # The database was closed
+            if agent in self.agents and self.online.get(agent):
+                self.add_lasting_problems(agent)
+
+    def add_lasting_problems(self, agent):
+        """Adds the problems to the history if they did not go away soon. Needs the lock."""
+        name, host, limit = self.agents[agent]["name"], self.hosts[agent], time.monotonic() - SETTLED
+        lasting = [event for event, since in self.since[agent].items() if since <= limit]
+        gone, found = live.changes(self.database.open_problems(name), lasting, host)
+        if not gone and not found:
+            return
+        now = time.time()
+        # Nothing else may have changed, and then it would not be there when this time is opened.
+        contents = {k: v for k, v in host.items() if k not in lab.FLAGS}
+        self.saved[agent, name] = self.database.save_topology(now, name, contents, None), contents
+        self.database.add_events(now, name, gone + found)
+        self.version += 1
+        self.changed.notify_all()
+        for _, what, message in found:
+            self.notifier.send("problem", f"{what} of {name}", f"{message}\n{time.ctime(now)}")
 
     def set_version(self, agent, version):
         with self.changed:
@@ -1167,15 +1205,15 @@ class Collector:
             self.changed.notify_all()
         return {}
 
-    def add_expected(self, found, hosts, when=None):
-        """Returns results of the checks with what is missing from the hosts that are online."""
+    def add_current(self, found, hosts, when=None):
+        """Returns results of the checks with what is missing or wrong in the topology of the hosts that are online."""
         with self.changed:
             saved = {a["name"]: self.expected.get(i) for i, a in self.agents.items()}
-        problems = {}
+        problems = {h["name"]: live.findings(h) for h in hosts if h["online"]}
         for h in hosts:
             data = saved.get(h["name"])
             if data and h["online"] and (when is None or data["time"] <= when):
-                problems[h["name"]] = expected.problems(h["name"], data, h)
+                problems[h["name"]] += expected.problems(h["name"], data, h)
         return [{**c, "findings": problems.get(c["host"], []) + c["findings"]} for c in found]
 
     def compare_states(self, before, after, everything):
@@ -1361,7 +1399,7 @@ class Collector:
             combined = lab.combine(hosts)
             combined["switches"] = self.current_switches(combined)
             combined["strips"] = self.current_strips()
-        return {**combined, "checks": self.add_expected(self.current_problems([h["name"] for h in hosts]), hosts),
+        return {**combined, "checks": self.add_current(self.current_problems([h["name"] for h in hosts]), hosts),
                 "sequence": sequence, "history": events, "awaited": awaited, "names": names.find(hosts),
                 "pending": pending,
                 "running": list(running.values()), "tests": [t.describe() for t in tests.TESTS.values()],
@@ -1383,7 +1421,7 @@ class Collector:
                           "state": self.database.state_at(name, when)})
         with self.checking:
             found = [self.find_problems(h["name"], when) for h in hosts]
-        found = self.add_expected(found, hosts, when)
+        found = self.add_current(found, hosts, when)
         return {**lab.combine(hosts), "checks": found, "sequence": self.sequence(), "past": when,
                 "names": names.find(hosts),
                 "tbtrace": export.find_tbtrace() is not None,

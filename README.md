@@ -18,7 +18,8 @@ devices, or to each other.
 - Registers of the routers, adapters and sideband with names from the USB4 spec
 - Trace of the control packets, also from two hosts at the same time
 - Common problems are found from the registers and the trace, for example a link that is
-  slower than it could be. Crashes and warnings of the kernel are there too
+  slower than it could be. Too much allocated bandwidth, what the agent could not read, and crashes and
+  warnings of the kernel are there too
 - Tests of the links: receiver margining, retraining, port reset and sending data between hosts.
   Tests of the hosts: suspend, hibernation, reboot, power cut, and disks and monitors behind tunnels. Tests of the
   switches: unplug and plug, and other devices during suspend
