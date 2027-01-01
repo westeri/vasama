@@ -4,6 +4,8 @@
 import pathlib
 import shlex
 
+from . import version
+
 PACKAGE = pathlib.Path(__file__).parent
 
 INIT = """\
@@ -92,7 +94,8 @@ def create(directory, collector, certificate, secret, allow_changes=False, allow
 
     for source in sorted(PACKAGE.iterdir()):
         if source.suffix in (".py", ".html"):
-            write(f"usr/share/vasama/vasama/{source.name}", source.read_text(encoding="utf-8"))
+            write(f"usr/share/vasama/vasama/{source.name}",
+                  source.read_text(encoding="utf-8").replace(version.ARCHIVE, version.version()))
     arguments = " ".join(["--allow-changes"] * allow_changes
                          + ["--allow-register-writes"] * allow_writes)
     write("etc/default/vasama",

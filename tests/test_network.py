@@ -25,6 +25,7 @@ import unittest.mock
 
 from vasama import (
     agent, certificates, changes, collector, counters, database, export, image, lab, registers, traces,
+    version,
 )
 
 from .test_topology import HOST_UUID, PEER_UUID
@@ -336,6 +337,10 @@ class Network(unittest.TestCase):
             [sys.executable, "-B", "-c", "import sys; sys.modules['sqlite3'] = None; "
              "sys.argv = ['vasama', 'agent', '--help']; from vasama.__main__ import main; main()"],
             check=True, cwd=output / "usr/share/vasama", stdout=subprocess.DEVNULL)
+        # There is no git on the hosts.
+        shown = subprocess.run([sys.executable, "-B", "-m", "vasama", "--version"], cwd=output / "usr/share/vasama",
+                               check=True, stdout=subprocess.PIPE, text=True).stdout
+        self.assertEqual(shown, f"vasama {version.version()}\n")
 
     def test_without_tbtools(self):
         # It may not be there when the agent is installed or a test is started.

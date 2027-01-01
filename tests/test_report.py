@@ -6,7 +6,7 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import page, report
+from vasama import page, report, version
 
 from . import test_network
 from .test_network import host
@@ -48,8 +48,9 @@ class Report(unittest.TestCase):
     def read(self, query):
         status, contents = self.get(f"/api/report?{query}")
         self.assertEqual(status, 200, contents)
-        before, after = page.TEMPLATE.read_text(encoding="utf-8").split("@LAB@")
+        before, after = page.render("@LAB@").split('"@LAB@"')
         text = contents.decode()
+        self.assertIn(f'content="Vasama {version.version()}"', before)
         self.assertTrue(text.startswith(before) and text.endswith(after))
         return json.loads(text[len(before):len(text) - len(after)])
 

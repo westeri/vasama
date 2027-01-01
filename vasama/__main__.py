@@ -8,7 +8,7 @@ import os
 import pathlib
 import sys
 
-from . import lab, page
+from . import lab, page, version
 
 
 def parse_state(arg):
@@ -245,6 +245,7 @@ def add_test(commands):
 
 def main():
     parser = argparse.ArgumentParser(prog="vasama", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"vasama {version.version()}")
     commands = parser.add_subparsers(required=True)
 
     command = commands.add_parser("view", help="show topology of saved states")

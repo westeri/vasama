@@ -4,6 +4,8 @@
 import json
 import pathlib
 
+from .version import version
+
 TEMPLATE = pathlib.Path(__file__).with_name("page.html")
 WIDTH = 200
 
@@ -30,4 +32,4 @@ def render(lab, is_readable=False):
     data = readable(lab) if is_readable else json.dumps(lab, separators=(",", ":"))
     # Names of the devices can have anything so make sure they cannot end the script.
     data = data.replace("<", "\\u003c")
-    return TEMPLATE.read_text(encoding="utf-8").replace("@LAB@", data)
+    return TEMPLATE.read_text(encoding="utf-8").replace("@VERSION@", version()).replace("@LAB@", data)
