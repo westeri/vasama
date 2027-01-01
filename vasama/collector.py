@@ -53,6 +53,7 @@ SHOWN_EVENTS = 200
 MAX_EVENTS = 2000
 MAX_RUNS = 200
 MAX_TEXT = 200  # What is searched
+WRITE_SIZE = 1 << 16
 JITTER = 1
 CLOCK_COUNT = 50
 CLOCK_CHANGED = 1  # Seconds, the clock of the host was set
@@ -1472,7 +1473,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for name, value in headers:
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        # The timeout is for each write, and the big ones can take longer.
+        for i in range(0, len(body), WRITE_SIZE):
+            self.wfile.write(body[i:i + WRITE_SIZE])
 
     def reply_json(self, data):
         self.reply(http.HTTPStatus.OK, json.dumps(data).encode(), "application/json")

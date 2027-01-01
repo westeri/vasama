@@ -1144,6 +1144,16 @@ class Network(unittest.TestCase):
         self.send(self.client, changed)
         self.assertEqual(len(found()), 1)
 
+    def test_slow_download(self):
+        """The timeout is not for all of it."""
+        size, sent = 3 * collector.WRITE_SIZE + 5, []
+        handler = collector.Handler.__new__(collector.Handler)
+        handler.request_version, handler.requestline, handler.close_connection = "HTTP/1.1", "", False
+        handler.wfile = unittest.mock.Mock(write=lambda data: sent.append(bytes(data)))
+        handler.reply(200, bytes(size))
+        self.assertLessEqual(max(map(len, sent)), collector.WRITE_SIZE)
+        self.assertTrue(b"".join(sent).endswith(b"\r\n\r\n" + bytes(size)))
+
     def test_program_is_stuck(self):
         with unittest.mock.patch.object(changes, "run", side_effect=subprocess.TimeoutExpired("modprobe", 10)):
             result = agent.make_change({"id": "1", "command": {"operation": "clear-counters"}})
