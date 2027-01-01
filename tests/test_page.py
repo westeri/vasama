@@ -5,6 +5,7 @@ These need Firefox and geckodriver, and are skipped if they are not there. The h
 nothing is read from this one.
 """
 
+import hashlib
 import contextlib
 import http.server
 import json
@@ -478,6 +479,38 @@ class Page(unittest.TestCase):
         self.assertIn(compare, self.server.asked)
         self.assertEqual(self.texts("#change-margins details tbody td")[:1], ["LANE_ADP_CS_1"])
         self.open()  # The live one asks for changes all the time
+
+    def test_room_for_tunnels(self):
+        """Nothing is on top of a link or a tunnel of another link, and the links do not cross without a reason."""
+        def connected(name, peer, tunnels):
+            ids = [hashlib.sha256(f"{n}{i}".encode()).hexdigest()[:36] for n in (name, peer) for i in range(2)]
+            routers = [{**node(0, "Router", ports=[port(1, route=1)]), "id": f"{d}-0", "domain": d, "uuid": ids[d]} for d in range(2)]
+            peers = [{**node(1, peer, f"{d}-0", 1, kind="xdomain"), "id": f"{d}-1", "domain": d, "uuid": ids[2 + d]} for d in range(2)]
+            return {**host([{"kind": "DMA", "src": f"{d}-0:{i}", "dst": f"{d}-0:1", "route": [f"{d}-0", f"{d}-1"], "paths": [],
+                             "details": None} for d in range(2) for i in range(tunnels)]), "name": name, "nodes": [*routers, *peers]}
+
+        data = lab.combine([connected("alpha", "beta", 3), connected("beta", "alpha", 0)])
+        self.assertEqual(len(data["connections"]), 2)
+        self.server.pages["/room"] = page.render(data).replace("<head>", ERRORS, 1)
+        self.open("/room")
+        vertical = self.browser.run("""return [...document.querySelectorAll("#map .edge .hit, #map .tunnel")].map(e => {
+            const p = e.getAttribute("d").slice(1).split("L").map(q => q.split(" ").map(Number));
+            return [e.classList.contains("hit"), p.find((q, i) => i && q[0] === p[i - 1][0])[0]]; })""")
+        places = sorted((x, is_link) for is_link, x in vertical)
+        self.assertEqual([is_link for _, is_link in places], [False] * 3 + [True] + [False] * 3 + [True])
+        self.assertGreaterEqual(min(b[0] - a[0] for a, b in zip(places, places[1:])), 5)
+
+        hub = node(1, "Hub", "0-0", 1, ports=[port(1, upstream=True), port(3), port(5, route=0x501), port(7, route=0x701)])
+        peers = [{**node(route, "Peer", "0-1", adapter, kind="xdomain"), "uuid": str(adapter)} for adapter, route in ((5, 0x501), (7, 0x701))]
+        tunnels = [{"kind": "DMA", "src": f"0-0:{i}", "dst": f"0-1:{r // 256}", "route": ["0-1", f"0-{r:x}"], "paths": [], "details": None}
+                   for r in (0x501, 0x701) for i in range(4)]
+        data = lab.combine([{**host(tunnels), "nodes": [node(0, "Router", ports=[port(1, route=1)]), hub, *peers]}])
+        self.server.pages["/room"] = page.render(data).replace("<head>", ERRORS, 1)
+        self.open("/room")
+        starts = sorted(self.browser.run("""return [...document.querySelectorAll("#map .edge .hit, #map .tunnel")].map(e =>
+            e.getAttribute("d").slice(1).split("L")[0].split(" ").map(Number)).filter(([x]) => x > 300).map(([, y]) => y)"""))
+        self.assertEqual(len(starts), 10)
+        self.assertGreaterEqual(min(b - a for a, b in zip(starts, starts[1:])), 5)
 
     def test_linkups_days(self):
         """The time is selected next to the views, and only when it is used."""

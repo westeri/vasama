@@ -734,9 +734,14 @@ function dromLines({ unused, embedded, rank, usb, preferred_lane: lane }) {
 }
 const hasRanks = lab.hosts.some(h => h.nodes.some(n => n.adapters.some(a =>
   isDp(a) && dromAdapter(h, n, a.adapter).rank?.performance !== undefined)));
-const W = 190, H = (hasDp ? 92 : 72) + (hasRanks ? 10 : 0), ROW = H + 36, PAD = 14, HEAD = 50;
+// Tunnels need room between the ports.
+const PORTS = Math.max(1, ...lab.hosts.flatMap(h => h.nodes.map(n => n.ports.filter(p => !p.upstream).length)));
+const W = 190, H = Math.max((hasDp ? 92 : 72) + (hasRanks ? 10 : 0), 30 + 31 * (PORTS - 1)), ROW = H + 36, PAD = 14, HEAD = 50;
 const SIDE = 34;  // Room for the retimers of a device next to the router
-const LANE = 26;  // Height of a loop below the routers
+// The tunnels are drawn next to the link, so a link with many of them needs more room.
+const LINK = 6, TEXT = 20;
+const sideways = (i, count) => count < 3 ? 8 + i * 7 : 7 + i * 5;
+const besides = count => Math.max(12, count ? sideways(count - 1, count) + 4 : 0);
 const index = new Map(), edges = [], tunnels = [];
 // Link that is at the adapter of the node, either end of it if there is a host at both.
 const isAt = (e, key, adapter) => (e.from === key && e.node.parent_adapter === adapter) ||
@@ -747,12 +752,21 @@ const between = lab.connections.filter(c => c.length === 2).map(ends => ends.map
   const host = lab.hosts.find(h => h.name === e.host);
   return { host, node: host.nodes.find(n => n.id === e.node), key: `${e.host}/${e.node}` };
 }));
+for (const ends of between) {
+  ends.count = new Set(ends.flatMap(e => e.host.tunnels.filter(t => t.route.includes(e.node.id)))).size;
+}
 const connected = new Set(between.flat().map(e => e.key));
 const isLoop = ([a, b]) => a.host === b.host;  // A cable from the host back to itself
-const GAP = between.some(ends => !isLoop(ends)) ? 48 : 20;  // Links between the hosts need room for the text
 
 // Always in the same order so that the hosts stay in place when the links between them change.
 const hosts = [...lab.hosts].sort((a, b) => a.name < b.name ? -1 : 1);
+
+// Space below the host. The links between the hosts need room there for the text.
+function gapBelow(host) {
+  const links = between.filter(ends => !isLoop(ends));
+  const own = links.filter(ends => hosts.indexOf(host) === Math.min(...ends.map(e => hosts.indexOf(e.host))));
+  return links.length ? Math.max(48, own.reduce((sum, ends) => sum + TEXT + besides(ends.count), 20)) : 20;
+}
 
 const live = lab.sequence !== undefined;
 const past = typeof lab.past === "number" ? lab.past : null;  // This is how it was then
@@ -803,8 +817,9 @@ const { columns, bend } = (() => {
       if (!from) continue;
       let level = 0;
       for (let p = parent(from); p && level < nodes.length; p = parent(p)) level++;
-      const links = nodes.filter(c => c.parent === from.id).length + between.length;
-      const corners = Math.max(BEND[0], 14 * last(from, false) + 10) + 12 * (links - 1);
+      const counts = [...nodes.filter(c => c.parent === from.id).map(c =>
+        host.tunnels.filter(t => t.route.includes(c.id) && t.route.includes(from.id)).length), ...between.map(ends => ends.count)];
+      const corners = Math.max(BEND[0], 14 * last(from, false) + 10) - 12 + counts.reduce((sum, c) => sum + LINK + besides(c), -LINK);
       const text = 6 * speed(n.link).length + 6, end = last(n, true) ? 14 * last(n, true) + 12 : 8;
       least[level] = Math.min(MOST, Math.max(least[level] || 0, W + corners + text + end));
     }
@@ -843,15 +858,16 @@ for (const host of hosts) {
   host.empty = !row;
   // A loop between two columns goes below the routers. In the same column it needs room at the right.
   host.lanes = 0;
-  for (const [a, b] of between.filter(ends => isLoop(ends) && ends[0].host === host)) {
+  for (const ends of between.filter(ends => isLoop(ends) && ends[0].host === host)) {
+    const [a, b] = ends;
     const from = index.get(key(a.node.parent)), to = index.get(key(b.node.parent));
     if (from.x === to.x) host.box.w = Math.max(host.box.w, from.x + W + 170 - host.box.x);
-    else host.lanes++;
+    else host.lanes += TEXT + besides(ends.count);
   }
-  const lanes = host.lanes ? host.lanes * LANE + 8 : 0;
+  const lanes = host.lanes ? host.lanes + 8 : 0;
   host.box.h += lanes;
   width = Math.max(width, host.box.x + host.box.w);
-  y = top + host.box.h + GAP;
+  y = top + host.box.h + gapBelow(host);
 
   shown.filter(n => !n.ghost && index.has(key(n.parent))).forEach(n =>
     edges.push({ host, from: key(n.parent), to: key(n.id), node: n, tunnels: [] }));
@@ -882,7 +898,8 @@ function portY(place, adapter) {
   const ports = place.node.ports.filter(p => !p.upstream);
   if (!ports.length) return place.y + H / 2;  // Could not be read
   const i = ports.findIndex(p => p.adapter === adapter);
-  return place.y + H * (Math.max(i, 0) + 1) / (ports.length + 1);
+  const gap = Math.min(H / 3, (H - 30) / Math.max(ports.length - 1, 1));
+  return place.y + H / 2 + (Math.max(i, 0) - (ports.length - 1) / 2) * gap;
 }
 for (const e of edges) {
   const a = index.get(e.from), b = index.get(e.to);
@@ -900,14 +917,15 @@ for (const [key, place] of index) {
   const down = place.node.ports.filter(p => !p.upstream).map(p => p.adapter);
   const last = Math.max(0, ...place.node.retimers.filter(r => down.includes(r.adapter) && !atOtherEnd(place, r))
                                                  .map(r => r.index));
-  turns.set(key, place.x + W + Math.max(bend, 14 * last + 10));  // Room for the retimers
+  turns.set(key, place.x + W + Math.max(bend, 14 * last + 10) - 12);  // Room for the retimers
 }
-// Next free place in the column for a line that goes through the hosts from first to last.
-function turn(column, first, last) {
+// Next free place in the column for a link that goes through the hosts from first to last. The tunnels are
+// on the left side of a link that goes down.
+function turn(column, first, last, { tunnels }, isUp = false) {
   const keys = [...index].filter(([, p]) => p.x === column && hosts.indexOf(p.host) >= first &&
                                             hosts.indexOf(p.host) <= last).map(([key]) => key);
-  const x = Math.max(...keys.map(k => turns.get(k)));
-  keys.forEach(k => turns.set(k, x + 12));
+  const room = besides(tunnels.length), x = Math.max(...keys.map(k => turns.get(k))) + (isUp ? 12 : room);
+  keys.forEach(k => turns.set(k, x + (isUp ? room : LINK)));
   return x;
 }
 // Links between the hosts go between the columns, so they never go behind a router.
@@ -915,29 +933,46 @@ const lanesUsed = new Map();
 edges.filter(e => e.loop).forEach(e => {
   const from = index.get(e.from), to = index.get(e.to), at = hosts.indexOf(e.host);
   if (from.x === to.x) {
-    e.mid = e.mid2 = turn(from.x, at, at);
+    e.mid = e.mid2 = turn(from.x, at, at, e);
     e.gap = (e.y1 + e.y2) / 2;
     return;
   }
-  [e.mid, e.mid2] = [turn(from.x, at, at), turn(to.x, at, at)];
-  const lane = lanesUsed.get(e.host) || 0;
-  lanesUsed.set(e.host, lane + 1);
-  e.gap = e.host.box.y + e.host.box.h - 16 - lane * LANE;
+  [e.mid, e.mid2] = [turn(from.x, at, at, e), turn(to.x, at, at, e, true)];
+  const used = (lanesUsed.get(e.host) || 0) + besides(e.tunnels.length);
+  e.gap = e.host.box.y + e.host.box.h - 4 - used;
+  lanesUsed.set(e.host, used + TEXT);
 });
-edges.filter(e => e.other && !e.loop).forEach((e, i) => {
-  const from = index.get(e.from), to = index.get(e.to);
-  const first = hosts.indexOf(from.host), last = hosts.indexOf(to.host);
-  if (from.x === to.x) e.mid = e.mid2 = turn(from.x, first, last);
-  else [e.mid, e.mid2] = [turn(from.x, first, first), turn(to.x, first + 1, last)];
-  const box = index.get(e.from).host.box;
-  e.gap = box.y + box.h + GAP / 2 + (between.length > 1 ? (i % 3 - 1) * 12 : 0);
-});
+{
+  const column = k => index.get(k).x, span = e => hosts.indexOf(index.get(e.to).host) - hosts.indexOf(e.host);
+  // The ones that are inside the others turn first, so that they do not cross.
+  const links = edges.filter(e => e.other && !e.loop).sort((a, b) => span(a) - span(b) || b.y1 - a.y1 || a.y2 - b.y2);
+  for (const e of links) {
+    const first = hosts.indexOf(e.host), last = first + span(e);
+    if (column(e.from) === column(e.to)) e.mid = e.mid2 = turn(column(e.from), first, last, e);
+    else [e.mid, e.mid2] = [turn(column(e.from), first, first, e), turn(column(e.to), first + 1, last, e)];
+  }
+  // The same between the hosts. The tunnels are above a link that goes to the left, and the text is below it.
+  for (const host of hosts) {
+    let top = host.box.y + host.box.h + 10;
+    const own = links.filter(e => e.host === host), isLeft = e => e.mid2 < e.mid;
+    for (const e of [...own.filter(e => !isLeft(e)).reverse(), ...own.filter(isLeft)]) {
+      const room = besides(e.tunnels.length);
+      e.gap = top + (isLeft(e) ? room : TEXT);
+      top += TEXT + room;
+    }
+  }
+}
 for (const from of index.keys()) {
   const group = edges.filter(e => e.from === from && !e.other).sort((a, b) => a.y1 - b.y1);
-  group.forEach((e, i) => {
-    const slot = e.y2 < e.y1 ? i : group.length - 1 - i;
-    e.mid = turns.get(from) + slot * 12;
-  });
+  let up = turns.get(from), down = up;
+  for (const e of group.filter(e => e.y2 < e.y1)) {
+    e.mid = up + 12;
+    up = e.mid + besides(e.tunnels.length);
+  }
+  for (const e of group.filter(e => e.y2 >= e.y1).reverse()) {
+    e.mid = down + besides(e.tunnels.length);
+    down = e.mid + LINK;
+  }
 }
 for (const e of edges) {
   const points = e.other
@@ -948,6 +983,7 @@ for (const e of edges) {
     const a = points[i - 1], b = points[i + 1];
     return !a || !b || !((a[0] === p[0] && p[0] === b[0]) || (a[1] === p[1] && p[1] === b[1]));
   });
+  width = Math.max(width, ...e.points.map(([x]) => x + LINK));
 }
 // Moves the line sideways by d. The corners move too so that the lines stay parallel.
 function line(e, d = 0) {
@@ -2869,8 +2905,7 @@ for (const e of edges) {
 }
 for (const e of edges) {
   e.tunnels.forEach((t, i) => {
-    const d = 7 + i * 5;
-    const p = add(svg, "path", { class: `tunnel kind-${t.kind_.id}`, d: line(e, d), stroke: color(t.kind_),
+    const p = add(svg, "path", { class: `tunnel kind-${t.kind_.id}`, d: line(e, sideways(i, e.tunnels.length)), stroke: color(t.kind_),
                                  "stroke-dasharray": t.kind_.dash, "pointer-events": "none" });
     mark(t, p);
   });
