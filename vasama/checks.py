@@ -10,7 +10,7 @@ itself reports when something is badly wrong is always the same, kernel_findings
 import json
 import re
 
-from . import drom, spec
+from . import drom, history, spec
 
 SEVERITIES = ("error", "warning", "note")
 EVERYTHING = "Everything"  # Nothing could be checked
@@ -31,6 +31,7 @@ ANSWER_TIME = 2.5
 TRAINING_TIME = 0.5
 STATE_TRAINING = 1
 
+OLDER_TRACE = "Older part of the trace"
 # First kernel that has the DROM in debugfs.
 DROM_KERNEL = (6, 14)
 
@@ -105,6 +106,7 @@ def finding(severity, message, domain, route, adapter=None, retimer=None, timest
         "severity": severity, "message": message, "domain": domain, "route": route,
         "adapter": adapter, "retimer": retimer, "timestamp": timestamp, "reference": reference,
         "drom": None,  # Offset of the entry if it is about the DROM
+        "link_to": None,  # Route of the router at the other end if it is about the link
     }
 
 
@@ -144,9 +146,15 @@ class Link:
         """
         return next((a for a in (self.down, self.up, *self.lane1()) if a.link_generation), None)
 
+    def is_known(self):
+        try:
+            return self.active() is not None
+        except OSError:
+            return False
+
     def finding(self, severity, message, reference=None):
-        return finding(severity, message, self.parent.domain, self.parent.route,
-                       self.down.number, reference=reference)
+        return {**finding(severity, message, self.parent.domain, self.parent.route, self.down.number,
+                          reference=reference), "link_to": self.device.route}
 
 
 def links(routers):
@@ -537,6 +545,35 @@ CHECKS = {
 }
 
 
+# These are about what happened during the trace, the rest about how the host is now.
+OF_TRACE = {title for title, check in CHECKS.items() if check in (check_operations, check_sleep, check_inter_domain)}
+OF_TRACE.add(OLDER_TRACE)
+
+
+def problem_changes(known, result, nodes):
+    """Returns events of the problems that were found or are gone, and the new ones that are errors.
+
+    Known has the ones that were there before, see Database.open_problems(). They are not gone if it
+    was not possible to check that, or if the device is not there any more.
+    """
+    titles = {n["id"]: f"Problem in {history.title(n)}" for n in nodes}
+    found = {}
+    for f in result["findings"]:
+        node = f["node"] if f["link_to"] is None else f"{f['domain']}-{f['link_to']:x}"
+        if f["timestamp"] is not None or node not in titles:
+            continue
+        place = f" adapter {f['adapter']}" if f["link_to"] is None and f["adapter"] is not None else ""
+        found[titles[node] + place, f["message"]] = f["severity"]
+    new = [key for key in found if key not in known]
+    gone = []
+    if all(s["check"] in OF_TRACE for s in result["skipped"]):
+        checked = [titles[n] for n in result["readable"] if n in titles]
+        gone = [key for key in known if key not in found
+                and any(key[0] == title or key[0].startswith(f"{title} adapter ") for title in checked)]
+    return ([("gone", *key) for key in gone] + [("found", *key) for key in new],
+            [key for key in new if found[key] == "error"])
+
+
 def is_crash(text):
     """Does the kernel report with this that something is badly wrong."""
     return bool(WARNINGS.search(text) or CRASHES.search(text))
@@ -607,7 +644,7 @@ def lost_entries(state):
 
 def nothing(name, reason):
     """Returns the same as from_state() when there is nothing to check."""
-    return {"host": name, "findings": [], "rules": None, "drom": {},
+    return {"host": name, "findings": [], "rules": None, "drom": {}, "readable": [],
             "skipped": [{"check": EVERYTHING, "reason": reason}]}
 
 
@@ -642,7 +679,7 @@ def from_state(name, state, last=None, settled=True):
     findings, skipped = [], []
     lost = lost_entries(state) if data.entries else 0
     if lost:
-        skipped.append({"check": "Older part of the trace", "reason": f"{lost} entries were overwritten"})
+        skipped.append({"check": OLDER_TRACE, "reason": f"{lost} entries were overwritten"})
     for title, check in CHECKS.items():
         try:
             findings += check(data)
@@ -657,4 +694,8 @@ def from_state(name, state, last=None, settled=True):
         f["node"] = f"{f['domain']}-{f['route']:x}"
         f["time"] = None if f["timestamp"] is None else round(start + f["timestamp"], 6)
     findings.sort(key=lambda f: (f["timestamp"] or 0, SEVERITIES.index(f["severity"])))
-    return {"host": name, "findings": findings, "skipped": skipped, "rules": data.rules, "drom": read_droms(data)}
+    # Speed and width of these could not be checked.
+    unknown = {(k.device.domain, k.device.route) for k in links(data.routers) if not k.is_known()}
+    return {"host": name, "findings": findings, "skipped": skipped, "rules": data.rules, "drom": read_droms(data),
+            "readable": [f"{domain}-{route:x}" for (domain, route), router in data.routers.items()
+                         if is_answering(router) and (domain, route) not in unknown]}

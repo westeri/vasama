@@ -108,7 +108,8 @@ Then open `https://192.168.1.10:8443` with a browser. The password is in
 ## History and saved states
 
 The history has everything that has been connected, removed or changed, boots of the
-hosts, crashes and warnings of the kernel, and notes that can be added to it. Select a
+hosts, crashes and warnings of the kernel, when the problems in the Problems tab were found
+and when they were gone, and notes that can be added to it. Select a
 line to see how everything was after it, or give any other time. The filter finds for example when a
 device was connected. The kernel log and
 the trace, if there is one, start from the same time then. Log on the line opens the log directly.
@@ -134,14 +135,15 @@ and trace can have even more. Check them before giving them to anyone else.
 
 ## Notifications
 
-The collector can run a program when a test has ended or the kernel of a host has crashed:
+The collector can run a program when a test has ended, the kernel of a host has crashed or
+a new problem that is an error was found:
 
 ```
 $ make run NOTIFY=~/bin/notify-lab
 ```
 
-It gets `passed`, `failed` or `crash` and a title as arguments, and the details from the
-standard input. `examples/notify-mail.sh` sends mail, but only about the problems.
+It gets `passed`, `failed`, `crash` or `problem` and a title as arguments, and the details
+from the standard input. `examples/notify-mail.sh` sends mail, but only about the problems.
 
 Nothing is sent about tests that were stopped from the page. The details have names of
 the hosts and lines from the kernel log, so take that into account if they are sent

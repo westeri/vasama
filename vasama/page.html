@@ -176,7 +176,7 @@ td .low, dd .low, dd .powered { font-weight: 600; }
 .adapters .disabled, .adapters .none { color: var(--off); }
 :is(.adapters, dd) .inactive { color: var(--bad); }
 .history .removed, .history .failed, .history .error { color: var(--bad); }
-.history .warning { color: var(--busy); }
+.history .warning, .history .found { color: var(--busy); }
 .actions { margin-top: 14px; border-top: 1px solid var(--line); container-type: inline-size; }
 .actions > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .actions > div:last-child { border-bottom: 0; }
@@ -524,7 +524,7 @@ tr:has(+ .paths) td { border-bottom: 0; }
         <input id="buses-text" type="search" placeholder="Filter" aria-label="Filter devices">
       </div>
       <form class="log-tools" id="history-tools" hidden>
-        <select id="history-show" aria-label="Show"><option value="">Everything</option><option value="changes">Without operations</option><option value="problems">Boots and kernel problems</option><option value="notes">Notes</option></select>
+        <select id="history-show" aria-label="Show"><option value="">Everything</option><option value="changes">Without operations</option><option value="problems">Boots and kernel problems</option><option value="found">Problems found and gone</option><option value="notes">Notes</option></select>
         <input id="history-text" type="search" placeholder="Filter" aria-label="Filter history" title="For example name of a device">
         <button type="button" id="history-note">Add note</button>
         <label for="history-time">Show topology at</label>
@@ -3754,7 +3754,7 @@ if (past !== null) {
   }
   // What happened then. The devices are more interesting than the tunnels through them.
   const then = lab.history.filter(e => e.time <= past && past - e.time < 1);
-  const main = then.find(e => e.action === "note") || then.filter(e => !e.what.endsWith(" tunnel")).pop() || then[0];
+  const main = then.find(e => e.action === "note") || then.filter(e => !e.what.endsWith(" tunnel") && !["found", "gone"].includes(e.action)).pop() || then[0];
   if (main && live) {
     const what = main.action === "note" ? main.what : `${main.host}: ${main.what} ${main.action}`;
     add($("past-text"), "span", { class: "what" }, `${what}${then.length > 1 ? ` and ${then.length - 1} more` : ""}`);

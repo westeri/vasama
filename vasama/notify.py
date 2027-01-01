@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Runs a program when a test ends or a kernel crashes, so that nobody needs to look at the page."""
+"""Runs a program when a test ends, a kernel crashes or an error is found, so that nobody needs to look at the page."""
 
 import queue
 import shutil
@@ -27,7 +27,7 @@ class Notifier:
             threading.Thread(target=self.serve, daemon=True).start()
 
     def send(self, kind, title, text):
-        """Kind is passed, failed or crash."""
+        """Kind is passed, failed, crash or problem."""
         if not self.program:
             return
         try:

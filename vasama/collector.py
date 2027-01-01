@@ -407,10 +407,8 @@ class Collector:
                 self.version += 1  # The page shows the last one
                 self.changed.notify_all()
             self.update_problems(name)
-            # Some of the problems are not told before this.
-            timer = threading.Timer(max(SETTLED + 1 - age, 0), self.update_settled, (name,))
-            timer.daemon = True
-            timer.start()
+            self.add_problem_events(name)
+            self.check_settled(name, age)
 
     def find_problems(self, name, when):
         """Checks how the host was at the given time. Needs the checking lock."""
@@ -429,13 +427,7 @@ class Collector:
         trace = self.database.trace_at(name, booted, when)
         # The same devices can be there after a boot.
         is_old = state["time"] < booted
-        read = state["time"] + SAME_READ
-        changed = self.database.next_topology(name, read)
-        settled = (changed or time.time()) - state["time"] >= SETTLED
-        if not changed and not settled:
-            # It was read again and nothing had changed for a while before that either.
-            since = self.database.topology_time(name, read)
-            settled = since is not None and state["time"] - since >= SETTLED
+        settled = self.is_settled(name, state)
         key = name, state["id"], is_old, trace, settled
         if key not in self.checked:
             try:
@@ -451,6 +443,16 @@ class Collector:
                 del self.checked[next(iter(self.checked))]
             self.checked[key] = {**result, "trace": trace and trace[0]}
         return self.checked[key]
+
+    def is_settled(self, name, state):
+        """Returns True if nothing changed right after the state was read."""
+        read = state["time"] + SAME_READ
+        changed = self.database.next_topology(name, read)
+        if (changed or time.time()) - state["time"] >= SETTLED:
+            return True
+        # It was read again and nothing had changed for a while before that either.
+        since = self.database.topology_time(name, read)
+        return not changed and since is not None and state["time"] - since >= SETTLED
 
     def trace_contents(self, number):
         """Returns the raw trace, and time of the last packet."""
@@ -504,9 +506,34 @@ class Collector:
                 self.version += 1
                 self.changed.notify_all()
 
+    def check_settled(self, name, age=0):
+        """Some of the problems are not told before this. Needed after each state because the last one is used."""
+        timer = threading.Timer(max(SETTLED + 1 - age, 0), self.update_settled, (name,))
+        timer.daemon = True
+        timer.start()
+
     def update_settled(self, name):
         with contextlib.suppress(sqlite3.ProgrammingError):  # The database was closed
             self.update_problems(name)
+            self.add_problem_events(name)
+
+    def add_problem_events(self, name):
+        """Adds the problems that were found or are gone to the history. The state must be settled."""
+        now = time.time()
+        with self.checking:
+            state, last = self.database.state_at(name, now), self.database.last_topology(name)
+            if not state or not last or not self.is_settled(name, state):
+                return
+            changes, errors = checks.problem_changes(
+                self.database.open_problems(name), self.check_state(name, now), last[1]["nodes"])
+            # Before anybody else can find the same ones.
+            self.database.add_events(state["time"], name, changes)
+        for what, message in errors:
+            self.notifier.send("problem", f"{what} of {name}", f"{message}\n{time.ctime(state['time'])}")
+        if changes:
+            with self.changed:
+                self.version += 1
+                self.changed.notify_all()
 
     def set_version(self, agent, version):
         with self.changed:
@@ -655,6 +682,7 @@ class Collector:
                     print(f"Could not save state of {name}: {err}", file=sys.stderr)
         if contents:
             self.database.add_state(now, name, topology, "failed", contents)
+            self.check_settled(name)
             if run:
                 run.saved_hosts.add(name)
         kept = ("done", "message", "margins", "data", "sleep", "disks")
@@ -1023,6 +1051,7 @@ class Collector:
             state = self.read_state(agent, {"operation": "state", **contents})
             now, topology = time.time(), self.topology_of(agent, name)
         number = self.database.add_state(now, name, topology, "saved", state)
+        self.check_settled(name)
         with self.changed:
             self.database.add_events(now, name, [("saved", "State", f"by {who}")])
             self.version += 1

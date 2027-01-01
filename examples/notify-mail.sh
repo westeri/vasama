@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Sends mail when a test has failed or a kernel has crashed:
+# Sends mail when a test has failed, a kernel has crashed or an error was found:
 #
 #   make run NOTIFY=examples/notify-mail.sh
 

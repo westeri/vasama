@@ -197,9 +197,13 @@ class Links(unittest.TestCase):
         # Lane 0 is just leaving a low power state.
         self.lane0 = GEN2_X2 & ~CL0 | TRAINING
         self.assertEqual(len(self.findings()), 1)
-        # The link is not up.
+        routers = [self.router(0, "0-1", 1, 7), self.router(1, "0-701", 0x701, 1)]
+        self.assertEqual(check(routers)["readable"], ["0-1", "0-701"])
+        # The link is not up, so it is not known if there still is the problem.
         self.lane1 = self.lane0
         self.assertEqual(self.findings(), [])
+        routers = [self.router(0, "0-1", 1, 7), self.router(1, "0-701", 0x701, 1)]
+        self.assertEqual(check(routers)["readable"], ["0-1"])
 
     def test_width(self):
         def uses_one(severity, reason):
@@ -526,6 +530,78 @@ class Live(test_network.Network):
                                "errors": [], "devices": [HOST_ROUTER]}).encode()
         self.database.add_state(time.time() + 1, "lab2", topology, "saved", contents)
         self.assertEqual(self.checks()["trace"], number)
+
+    def test_problems_in_history(self):
+        found, skipped, readable = [], [], ["0-0", "0-1"]
+
+        def check(name, contents, trace, settled):
+            return {"host": name, "findings": list(found), "skipped": list(skipped), "rules": None, "drom": {},
+                    "readable": list(readable)}
+
+        def send(host, age=0):
+            self.client.post("/agent/state", json.dumps(host).encode(), age)
+            self.client.post("/agent/full-state", b'{"format": 1, "devices": []}', age)
+
+        def events(show="found"):
+            return [(e["action"], e["what"], e["details"]) for e in reversed(self.database.events(100, show))]
+
+        def problem(message, adapter=None, severity="warning", **values):
+            return {**checks.finding(severity, message, 0, 0, adapter), "node": "0-0", "time": None, **values}
+
+        notified = []
+        self.server.collector.notifier.send = lambda *values: notified.append(values[:2])
+        (router,) = test_network.host()["nodes"]
+        device = {**router, "id": "0-1", "route": 1, "uuid": test_network.PEER_UUID, "name": "Hub", "parent": "0-0",
+                  "parent_adapter": 1}
+        both, alone = test_network.host(nodes=[router, device]), test_network.host()
+        first, error, link = ("found", "Problem in 0001:0001 (0-0) adapter 3", "a"), (
+            "found", "Problem in 0001:0001 (0-0)", "b"), ("found", "Problem in Hub (0-1)", "slow")
+        found += [problem("a", 3), problem("slow", 1, link_to=1), problem("in the trace", timestamp=5)]
+        with unittest.mock.patch("vasama.checks.from_contents", check):
+            send(both)
+            self.assertEqual(events(), [])  # Something can still change
+            with unittest.mock.patch("vasama.collector.SETTLED", 0):
+                send(both)
+                self.assertEqual(events(), [first, link])
+                self.assertEqual(notified, [])
+                # The same ones are not told again.
+                found.append(problem("b", severity="error"))
+                send(both)
+                self.assertEqual(events(), [first, link, error])
+                self.assertEqual(notified, [("problem", "Problem in 0001:0001 (0-0) of lab2")])
+                # The device went away, its problems did not.
+                del found[:]
+                found += [problem("a", 3), problem("b", severity="error")]
+                readable.remove("0-1")
+                send(alone)
+                self.assertEqual(len(events()), 3)
+                # Nothing is known about these.
+                del found[:], readable[:]
+                send(alone)
+                readable.append("0-0")
+                skipped.append({"check": "Contents of the DROM", "reason": "why"})
+                send(alone)
+                self.assertEqual(len(events()), 3)
+                # There usually is no trace.
+                skipped[0]["check"] = "Operations that do not complete"
+                send(alone)
+                gone = [("gone", *e[1:]) for e in (first, error)]
+                self.assertEqual(events(), [first, link, error, *gone])
+                # It came back, one of them did not.
+                found.append(problem("a", 3))
+                readable.append("0-1")
+                send(both)
+                self.assertEqual(events()[5:], [("gone", *link[1:]), first])
+                self.assertEqual(self.database.open_problems("lab2"), [first[1:]])
+        self.assertEqual(len(notified), 1)
+        # These states stay, so that the page can show what was wrong.
+        times = {t for t, in self.database.connection.execute("SELECT time FROM states")}
+        self.assertLessEqual({e["time"] for e in self.database.events(100, "found")}, times)
+        self.assertEqual(self.get("/api/events?show=found")[0], 200)
+        offline = self.database.events(1)[0]["time"] + 1
+        self.database.add_events(offline, "lab2", [("removed", "Agent", "offline")])
+        self.database.add_events(offline + 1, "lab2", [("found", "Problem", "x")])
+        self.assertEqual(self.database.offline_since("lab2", offline + 2), offline)
 
     def test_boot(self):
         now = time.time()

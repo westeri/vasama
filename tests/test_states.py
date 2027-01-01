@@ -79,7 +79,7 @@ class States(test_network.Network):
     def test_read_again(self):
         """Problems are found from the last state even if the topology is the same."""
         def found(name, contents, trace, settled):
-            return {"host": name, "findings": [], "skipped": [], "rules": None, "settled": settled,
+            return {"host": name, "findings": [], "skipped": [], "rules": None, "readable": [], "settled": settled,
                     "text": json.loads(contents)["text"]}
 
         self.client.post("/agent/ping")
@@ -115,7 +115,7 @@ class States(test_network.Network):
     def test_settled(self):
         """Tells to the checks if something changed right after the state was read."""
         def found(name, contents, trace, settled):
-            return {"host": name, "findings": [], "skipped": [], "rules": None, "settled": settled}
+            return {"host": name, "findings": [], "skipped": [], "rules": None, "readable": [], "settled": settled}
 
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
@@ -136,7 +136,7 @@ class States(test_network.Network):
     def test_page_after_settled(self):
         """The page is updated when there is a problem that was not told right away."""
         def found(name, contents, trace, settled):
-            return {"host": name, "findings": [], "skipped": [], "rules": {"settled": settled}}
+            return {"host": name, "findings": [], "skipped": [], "readable": [], "rules": {"settled": settled}}
 
         self.client.post("/agent/ping")
         self.approve(self.key, "lab2")
@@ -149,6 +149,15 @@ class States(test_network.Network):
             status, _ = self.get(f"/api/changes?after={before['sequence']}")
             self.assertEqual(status, 200)
             self.assertTrue(json.loads(self.get("/api/lab")[1])["checks"][0]["rules"]["settled"])
+
+    def test_settled_after_saving(self):
+        """The last state is used, so the problems are looked for after each of them."""
+        collector = self.server.collector
+        with unittest.mock.patch.object(states, "read", lambda command: CONTENTS), \
+                unittest.mock.patch.object(collector, "check_settled") as check:
+            self.start_agent()
+            self.assertEqual(self.save()[0], 200)
+        self.assertIn(unittest.mock.call("lab2"), check.call_args_list)
 
     def test_forbidden(self):
         line = agent.STATE + CONTENTS.encode()

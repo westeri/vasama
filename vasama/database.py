@@ -20,7 +20,8 @@ topologies  What the agent sent each time it changed, compressed JSON. The histo
             how everything was connected at a given time.
 states      Everything that can be read from the host, in the format of tbtools. Topology is ID in
             topologies, or NULL. That one may have been removed already. If the host is read many
-            times with the same topology, the first and the last one with reason "change" are kept.
+            times with the same topology, the first and the last one with reason "change" are kept, and
+            the ones that have the same time as a "found" or "gone" event.
 runs        Tests that the collector has run. Link, hosts, settings and results are JSON.
 
 Times are seconds since 1970 in the clock of the collector. Hosts are names, not IDs of the agents.
@@ -137,6 +138,7 @@ SHOWN = {
     "": "1",
     "changes": "action NOT IN ('requested', 'done', 'failed')",
     "problems": "action IN ('error', 'warning', 'booted')",
+    "found": "action IN ('found', 'gone')",
     "notes": "action = 'note'",
 }
 INTERRUPTED = "the collector was restarted"
@@ -151,6 +153,7 @@ SHOWN_TRACES = 50
 SHOWN_STATES = 1000
 MAX_TOPOLOGIES = 20000  # Around 60 MB
 MAX_STATES = 5000  # Around 150 MB, only the ones that were saved because of a change
+ROUNDED = .05  # Precision of the times is 0.1 seconds
 NEAR_STATE = 15  # Seconds, it is read after everything has settled
 
 
@@ -285,6 +288,15 @@ class Database:
                 "ORDER BY time DESC, id DESC LIMIT ?", (since, until, limit)).fetchall()
         return [dict(zip(EVENT, row)) for row in rows]
 
+    def open_problems(self, host):
+        """Returns what and details of the problems that have been found but are not gone."""
+        with self.lock:
+            # The others are from the same row as the maximum.
+            rows = self.connection.execute(
+                "SELECT what, details, action, MAX(id) FROM events WHERE host = ? "
+                "AND action IN ('found', 'gone') GROUP BY what, details ORDER BY 4", (host,)).fetchall()
+        return [(what, details) for what, details, action, _ in rows if action == "found"]
+
     def offline_since(self, host, time):
         """Returns when the host went offline, None if it was online at the given time.
 
@@ -294,7 +306,7 @@ class Database:
         with self.lock:
             row = self.connection.execute(
                 "SELECT time, action, what FROM events WHERE host = ? AND time <= ? "
-                "AND action NOT IN ('note', 'error', 'warning', 'requested', 'done', 'failed') "
+                "AND action NOT IN ('note', 'error', 'warning', 'found', 'gone', 'requested', 'done', 'failed') "
                 "AND what != 'Expected topology' "
                 "ORDER BY time DESC, id DESC LIMIT 1", (host, time)).fetchone()
         return row[0] if row and row[1:] == ("removed", "Agent") else None
@@ -349,10 +361,12 @@ class Database:
                        # The others can change so often that there would be nothing from a quiet host.
                        "AND id NOT IN (SELECT MAX(id) FROM states GROUP BY host)", (MAX_STATES,))
             if reason == "change":
-                # It is read many times. The first and the last one are enough for each topology.
+                # It is read many times. The first and the last one are enough for each topology, and the
+                # ones where a problem was found or was gone.
                 db.execute("DELETE FROM states WHERE topology = ? AND reason = 'change' AND id != ? AND id != "
-                           "(SELECT MIN(id) FROM states WHERE topology = ? AND reason = 'change')",
-                           (topology, number, topology))
+                           "(SELECT MIN(id) FROM states WHERE topology = ? AND reason = 'change') AND time NOT IN "
+                           "(SELECT time FROM events WHERE host = ? AND action IN ('found', 'gone'))",
+                           (topology, number, topology, host))
         return number
 
     def state_at(self, host, time):
@@ -361,6 +375,7 @@ class Database:
         None if there is nothing that was saved with the same topology, or right after. PCIe and USB
         devices can be different.
         """
+        time += ROUNDED  # The one that was just saved can look newer than this
         with self.lock:
             found = topology = None
             for number, data in self.connection.execute(
