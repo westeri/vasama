@@ -77,6 +77,9 @@ class Runs(unittest.TestCase):
         self.ended = False
         self.growth, self.reads = {}, {}
         self.now = {}  # What is sent after the host is asked to read the topology
+        # What the agents tell each time they wait for a request, the tests can remove some of these.
+        self.allowed = {agent: ["registers", "changes", "data", "suspend", "hibernate", "reboot", "refresh",
+                                "trace", "disks"] for agent in "ab"}
         self.addCleanup(setattr, self, "ended", True)
         self.answer = lambda name, command: {}
         for name, value in (("SETTLE", 0.01), ("LINK_WAIT", 0.3), ("LOG_WAIT", 0)):
@@ -110,8 +113,7 @@ class Runs(unittest.TestCase):
     def serve(self, agent):
         name = {"a": "lab1", "b": "lab2"}[agent]
         while not self.ended:
-            request = self.collector.take_request(agent, ["registers", "changes", "data", "suspend", "hibernate", "reboot",
-                                                         "refresh", "trace", "disks"])
+            request = self.collector.take_request(agent, self.allowed[agent])
             if not request:
                 return
             command = request["command"]
@@ -668,7 +670,7 @@ class Runs(unittest.TestCase):
                 self.start("suspend", hosts=hosts)
         with self.assertRaisesRegex(ValueError, "a test of a link"):
             self.start("reset", hosts=["lab1"])
-        self.collector.allowed["b"].remove("suspend")
+        self.allowed["b"].remove("suspend")
         with self.assertRaisesRegex(links.Refused, "not allowed on lab2"):
             self.start("suspend", hosts=["lab1", "lab2"])
 
@@ -773,7 +775,7 @@ class Runs(unittest.TestCase):
         self.send("a", {**self.now["a"], "hibernation": {"possible": False, "details": "there is no swap"}})
         with self.assertRaisesRegex(links.Refused, "lab1: there is no swap"):
             self.start("hibernate", hosts=["lab1"])
-        self.collector.allowed["a"].remove("hibernate")
+        self.allowed["a"].remove("hibernate")
         with self.assertRaisesRegex(links.Refused, "not allowed on lab1"):
             self.start("hibernate", hosts=["lab1"])
         with self.assertRaisesRegex(links.Refused, "too old"):
@@ -827,7 +829,7 @@ class Runs(unittest.TestCase):
 
     def test_reboot_refused(self):
         self.connect()
-        self.collector.allowed["b"].remove("reboot")
+        self.allowed["b"].remove("reboot")
         with self.assertRaisesRegex(links.Refused, "not allowed on lab2"):
             self.start("reboot", hosts=["lab2"])
         with self.assertRaisesRegex(links.Refused, "too old"):
@@ -881,7 +883,7 @@ class Runs(unittest.TestCase):
         self.connect_disks()
         with self.assertRaisesRegex(links.Refused, "lab2 does not have disks behind tunnels"):
             self.start("disk", hosts=["lab2"])
-        self.collector.allowed["a"].remove("disks")
+        self.allowed["a"].remove("disks")
         with self.assertRaisesRegex(links.Refused, "not allowed on lab1"):
             self.start("disk", hosts=["lab1"])
         with self.assertRaisesRegex(links.Refused, "too old"):
