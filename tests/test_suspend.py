@@ -53,6 +53,7 @@ class Suspend(unittest.TestCase):
             return write(path, text, **values)
         for patch in (unittest.mock.patch.multiple(suspend, POWER=self.power, RTC=root / "rtc", IRQ=root / "irq",
                                                         SWAPS=root / "swaps", MOUNTS=root / "mounts"),
+                      unittest.mock.patch.object(os, "sync", lambda: self.written.append(("sync", ""))),
                       unittest.mock.patch.object(time, "clock_gettime", lambda clock: self.now),
                       unittest.mock.patch.object(pathlib.Path, "write_text", write_text)):
             patch.start()
@@ -60,7 +61,7 @@ class Suspend(unittest.TestCase):
 
     def test_suspend(self):
         self.assertEqual(suspend.run(COMMAND), {"seconds": 21.25, "resume": 1.25, "hardware": 80.0, "woken": None})
-        self.assertEqual(self.written, [("wakeup", "enabled"), ("wakealarm", "0"), ("wakealarm", "+20"),
+        self.assertEqual(self.written, [("wakeup", "enabled"), ("sync", ""), ("wakealarm", "0"), ("wakealarm", "+20"),
                                         ("state", "freeze"), ("wakealarm", "0")])
 
     def test_not_measured(self):
@@ -70,7 +71,7 @@ class Suspend(unittest.TestCase):
     def test_deep(self):
         result = suspend.run({**COMMAND, "state": "deep"})
         self.assertIsNone(result["hardware"])
-        self.assertEqual(self.written[3:6], [("mem_sleep", "deep"), ("state", "mem"), ("mem_sleep", "s2idle")])
+        self.assertEqual(self.written[4:7], [("mem_sleep", "deep"), ("state", "mem"), ("mem_sleep", "s2idle")])
         (self.power / "mem_sleep").write_text("[s2idle]\n")
         self.written.clear()
         with self.assertRaisesRegex(ValueError, "does not support deep"):
@@ -81,7 +82,7 @@ class Suspend(unittest.TestCase):
         self.slept = 160
         result = suspend.run(HIBERNATE)
         self.assertEqual((result["resume"], result["hardware"], result["woken"]), (40, None, None))
-        self.assertEqual(self.written[2:6], [("wakealarm", "+120"), ("image_size", "0"), ("state", "disk"),
+        self.assertEqual(self.written[3:7], [("wakealarm", "+120"), ("image_size", "0"), ("state", "disk"),
                                              ("image_size", "1000")])
         self.error = errno.ENOSPC
         with self.assertRaisesRegex(ValueError, "could not hibernate: No space left"):

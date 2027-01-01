@@ -170,6 +170,8 @@ def run(command):
     alarm = clock / "wakealarm"
     with contextlib.suppress(OSError):
         (clock / "device/power/wakeup").write_text("enabled")
+    # The kernel does this too, but it forgets the alarm if that comes before everything is on the disk.
+    os.sync()
     before = hardware_sleep()
     # There can be only one.
     alarm.write_text("0")
