@@ -1227,6 +1227,7 @@ class Runs(unittest.TestCase):
         for answer, reason in (
                 ({"disks": [self.disk(wrong=2)]}, "nvme0n1 (0000:01:00.0) of lab1 returned different data 2 times"),
                 ({"disks": [self.disk(problem="in use", read=0, rate=0)]}, "nvme0n1 (0000:01:00.0) of lab1: in use"),
+                ({"disks": [self.disk(name="", problem="no disk", read=0, rate=0)]}, "0000:01:00.0 of lab1: no disk"),
                 ({"disks": [self.disk(read=0, rate=0)]}, "nothing could be read from nvme0n1 (0000:01:00.0) of lab1"),
                 ({"done": False, "message": "no disks", "disks": []}, "lab1: no disks")):
             self.answer = lambda name, command: answer

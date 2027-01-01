@@ -75,7 +75,7 @@ class Disks(unittest.TestCase):
         self.add("nvme0n1")
         self.add("nvme0c0n1", hidden=1)
         self.add("sda", "0000:03:00.0")
-        self.add("sdb", size=0)
+        self.add("sdb", size=0, removable=1)
         result = self.run_command()
         self.assertTrue(lab.matches(result, changes.DISK_RESULT))
         self.assertEqual((result["done"], result["message"]), (True, ""))
@@ -121,7 +121,27 @@ class Disks(unittest.TestCase):
             self.assertEqual(self.run_command()["disks"][0]["problem"], "does not answer")
 
     def test_no_disks(self):
+        # Controllers of SATA disks and card readers can be empty.
+        self.buses = found(pci("0000:00:07.0", 0x060400, usb4="0000:00:0d.2"), pci("0000:01:00.0", 0x010601, parent="0000:00:07.0"),
+                           usb("2-1", "usb2", drivers=["usb-storage"], usb4="0000:00:0d.2"))
+        self.add("sda", "2-1", size=0, removable=1)
         self.assertEqual(self.run_command()["message"], "there are no disks behind tunnels")
+
+    def test_without_disk(self):
+        self.buses["usb"].append(usb("2-1", "usb2", drivers=["uas"], usb4="0000:00:0d.2"))
+        empty = [{"device": d, "name": "", "read": 0, "rate": 0, "wrong": 0, "problem": "the kernel did not find the disk"}
+                 for d in (DISK, "2-1")]
+        result = self.run_command()
+        self.assertTrue(lab.matches(result, changes.DISK_RESULT))
+        self.assertEqual(result["disks"], empty)
+        self.add("sdb", "2-1", size=0, removable=0)
+        self.assertEqual([(d["name"], d["problem"]) for d in self.run_command()["disks"]], [
+            ("", "the kernel did not find the disk"), ("sdb", "the kernel could not read the size")])
+        # Only the hidden one is here if there can be many paths to the disk.
+        self.add("nvme0c0n1", hidden=1)
+        self.add("sda", "2-1")
+        self.assertEqual([(d["name"], d["problem"]) for d in self.run_command()["disks"]], [
+            ("sda", ""), ("sdb", "the kernel could not read the size")])
 
     def test_check(self):
         changes.check(COMMAND)

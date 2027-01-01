@@ -30,6 +30,7 @@ READERS = 4  # For each disk, one is not enough to fill the tunnel
 SECTOR = 512  # The size in sysfs is always in these
 MASS_STORAGE = 0x01
 USB_DRIVERS = {"usb-storage", "uas"}
+NVME = 0x0108  # There is always a disk in these, but not in the other controllers
 
 
 def is_read(command):
@@ -59,15 +60,26 @@ def behind_tunnels(found):
 
 
 def find(devices):
-    """Returns device, name and size of the disks. Card readers that are empty are not included."""
+    """Returns device, name and size of the disks.
+
+    Size is zero if there is nothing to read, like in an empty card reader, and None if there should be.
+    """
     found = []
     for path in sorted(BLOCK.iterdir()):
         parents = [p.name for p in path.resolve().parents]
         device = next((p for p in parents if p in devices), None)
         size = int(buses.read_file(path / "size") or 0) * SECTOR
-        if device and size >= BLOCK_SIZE and buses.read_file(path / "hidden") != "1":
-            found.append((device, path.name, size))
+        if device:
+            is_empty = (buses.read_file(path / "hidden") == "1" or 0 < size < BLOCK_SIZE
+                        or not size and buses.read_file(path / "removable") == "1")
+            found.append((device, path.name, 0 if is_empty else size or None))
     return found
+
+
+def without_disk(found, devices, known):
+    """Returns the devices that should have a disk but the kernel did not find any."""
+    other = {d["id"] for d in found["pci"] if d["class"] >> 8 != NVME}
+    return [d for d in devices if d not in other and d not in known]
 
 
 class Disk:
@@ -131,12 +143,18 @@ class Disk:
 
 def run(command):
     """Reads all the disks at the same time. Needs root."""
-    devices = behind_tunnels(buses.read())
+    connected = buses.read()
+    devices = behind_tunnels(connected)
     found = find(devices)
-    if not found:
+    broken = [(d, "", "the kernel did not find the disk") for d in without_disk(connected, devices, {d[0] for d in found})]
+    broken += [(device, name, "the kernel could not read the size") for device, name, size in found if size is None]
+    found = [d for d in found if d[2]]
+    if not found and not broken:
         raise ValueError("there are no disks behind tunnels")
     disks = [Disk(*d) for d in found[:MAX_DISKS]]
     deadline = time.monotonic() + command["seconds"]
     for disk in disks:
         disk.start(deadline)
-    return [disk.finish(deadline + GRACE) for disk in disks]
+    return [disk.finish(deadline + GRACE) for disk in disks] + [
+        {"device": device, "name": name, "read": 0, "wrong": 0, "rate": 0, "problem": problem}
+        for device, name, problem in broken[:MAX_DISKS]]

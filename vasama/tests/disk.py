@@ -54,12 +54,12 @@ class DiskTest(HostRun):
             if not result["done"]:
                 problems.append(f"{name}: {result['message']}")
                 continue
-            found = {(d["device"], d["name"]) for d in result["disks"]}
+            found = {(d["device"], d["name"]) for d in result["disks"] if d["name"]}
             # They can have other names if they were disconnected.
             for device, disk in sorted(self.found.setdefault(name, found) - found):
                 problems.append(f"{disk} ({device}) of {name} is not there any more")
             for d in result["disks"]:
-                title = f"{d['name']} ({d['device']}) of {name}"
+                title = f"{d['name']} ({d['device']}) of {name}" if d["name"] else f"{d['device']} of {name}"
                 with self.lock:
                     self.results["read"] += d["read"]
                 if d["wrong"]:
