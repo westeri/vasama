@@ -62,6 +62,25 @@ class Examples(unittest.TestCase):
         self.assertEqual(self.commands(*args, fail="link"), (1, both))
         self.assertEqual(self.commands(*args, fail="switch"), (2, both[:1]))
 
+    def test_copy_agent(self):
+        # Creates the same files as the real one.
+        self.program("python3", f'echo "$*" >> {self.root}/commands; mkdir -p "$6/usr/share/vasama/vasama"; '
+                                'echo agent > "$6/usr/share/vasama/vasama/agent.py"')
+        self.program("ssh", f'mkdir {self.root}/$3; tar x -C {self.root}/$3; echo "$4" > {self.root}/script; '
+                            'echo vasama v1; [ $3 != bad ]')
+        (self.root / "tbtools.abi3.so").write_text("module")
+        with unittest.mock.patch.dict(os.environ, TBTOOLS=str(self.root)):
+            found = self.run_example("copy-agent.sh", "bad", "good")
+            self.assertEqual((found.returncode, found.stdout), (1, "good: vasama v1\n"))
+            self.assertEqual((self.root / "good/vasama/agent.py").read_text(), "agent\n")
+            self.assertEqual((self.root / "good/tbtools.abi3.so").read_text(), "module")
+            self.assertFalse((self.root / "good/etc").exists())
+            subprocess.run(["sh", "-n", self.root / "script"], check=True)
+            (self.root / "tbtools.abi3.so").unlink()
+            self.assertEqual(self.run_example("copy-agent.sh", "other").returncode, 0)
+            self.assertFalse((self.root / "other/tbtools.abi3.so").exists())
+        self.assertEqual(self.run_example("copy-agent.sh").returncode, 2)
+
     def test_margins(self):
         margin = {"lane": 0, "margin": "low", "eye": None, "value": 80.5, "unit": "mV"}
         runs = [{"training": 1, "margins": [margin]}]

@@ -543,6 +543,8 @@ There are some short scripts in `examples` that can be used as a start:
 - `every-cable.sh` tests the link with each cable that is connected to a switch
 - `margins.py` writes margins of a link test as CSV
 - `check-state.py` shows problems of a saved state, this does not need the collector
+- `copy-agent.sh` updates the agent on hosts that are running, so that there is no need to create
+  the image again
 
 Each test is one file in `vasama/tests`. It tells what can be set and what it does, and the
 page and the command line are made from that. To add one:
