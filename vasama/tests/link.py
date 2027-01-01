@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 """Measures the margins of a link."""
 
-from .. import links, runs
+from .. import changes, links, runs
 from ..links import Refused
 from ..runs import Choice, Failure, Fatal, Flag, Number, Run
 
+NOT_POSSIBLE = ("not supported", "would cause errors")  # There is nothing wrong with these receivers
 TRIES = 4  # The driver is still setting up the link after the training, and retimers take longer
 
 
@@ -61,7 +62,13 @@ class LinkTest(Run):
         count = self.settings["trainings"]
         # This tells if the test works at all before anything is disconnected.
         self.measure(0)
-        if not any(r["runs"] for r in self.results["receivers"]):
+        receivers = self.results["receivers"]
+        broken = [f"{r['name']}: {message}" for r in receivers for message in dict.fromkeys(r["failed"].values())
+                  if changes.HAS_ERRORS in message]
+        if broken:
+            with self.attempt("the first measurement"):
+                raise Failure(", ".join(broken))
+        if not any(r["runs"] for r in receivers):
             raise Fatal("none of the receivers could be measured")
         for number in self.repeat(count):
             self.show(f"Training {number} of {count}, waiting for the link…", number / (count + 1))
@@ -114,6 +121,11 @@ class LinkTest(Run):
             if not result["done"] or is_possible(result["margins"]):
                 return result
         return {**result, "done": False, "message": "the result is more than the receiver can measure"}
+
+    def find_warnings(self):
+        return [f"{test} margin of {r['name']} could not be measured: {message}" for r in self.results["receivers"]
+                for test, message in r["failed"].items()
+                if not any(known in message for known in (*NOT_POSSIBLE, changes.HAS_ERRORS))]
 
     def summarize(self):
         lowest = {}

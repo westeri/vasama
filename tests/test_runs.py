@@ -13,7 +13,7 @@ import time
 import unittest
 import unittest.mock
 
-from vasama import client, collector, lab, links, runs, states, streams, strips, switches, tests, traces
+from vasama import changes, client, collector, lab, links, runs, states, streams, strips, switches, tests, traces
 from vasama.tests import display as display_test, link as link_test, plug as plug_test, powercut, reset as reset_test
 from vasama.tests import reboot as reboot_test, suspend as suspend_test, swap as swap_test
 
@@ -258,12 +258,32 @@ class Runs(unittest.TestCase):
         self.assertEqual(run["outcome"], "passed")
         self.assertEqual([r["failed"] for r in run["results"]["receivers"]],
                          [{"time": "no time"}, {"voltage": "no time", "time": "no time"}])
+        self.assertEqual(run["reason"].count("could not be measured: no time"), 3)
         # Not tried again after the training.
         self.assertEqual(self.operations(), [MARGINING] * 4 + [RETRAIN, MARGINING])
+        self.assertEqual(self.run_test(strict=True)["outcome"], "failed")
+        for message in "margining is not supported", "time margining would cause errors on the link":
+            self.answer = lambda name, c: {"done": False, "message": message, "margins": []} if name == "lab2" else {}
+            run = self.run_test(strict=True)
+            self.assertEqual((run["outcome"], run["reason"]), ("passed", ""))
 
         self.answer = lambda name, c: {"done": False, "message": "broken", "margins": []}
         run = self.run_test(trainings=1)
         self.assertEqual((run["outcome"], run["reason"]), ("failed", "none of the receivers could be measured"))
+
+    def test_errors_without_offset(self):
+        """The link does not work well if there are errors in the middle of the eye."""
+        self.connect()
+        message = f"lane 0 {changes.HAS_ERRORS}"
+        self.answer = lambda name, c: {"done": False, "message": message, "margins": []} if (
+            name == "lab2" and c["operation"] == MARGINING) else {}
+        run = self.run_test(trainings=2)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertRegex(run["reason"], f"^[^;,]+: {message} \\(the first measurement\\)$")
+        self.assertNotIn(RETRAIN, self.operations())
+        self.assertTrue(run["results"]["receivers"][0]["runs"])
+        run = self.run_test(trainings=2, keep_going=True)
+        self.assertEqual((run["outcome"], run["results"]["trainings"]), ("failed", 2))
 
     def test_known_margins(self):
         """What is known to fail is not tried."""

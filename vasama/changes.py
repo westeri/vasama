@@ -54,6 +54,7 @@ LINK_UP = range(2, 7)  # Adapter State is one of the CL states, not CLd
 SOFTWARE_TIME = 25
 HARDWARE_TRIES = 4  # If the result is not a real one
 SOFTWARE_TRIES = 3
+HAS_ERRORS = "has errors without any offset"
 
 
 def check(command):
@@ -207,7 +208,7 @@ def run_software(margining, test, lanes):
                         margining.margin = side
                     offset = find_offset(margining, int(lane), steps, deadline)
                     if offset is None:
-                        raise ValueError(f"lane {lane} has errors without any offset")
+                        raise ValueError(f"lane {lane} {HAS_ERRORS}")
                     margins.append({
                         "lane": int(lane), "margin": side or "minimum", "eye": eye,
                         "value": offset * limit / steps, "unit": unit, "exceeds": offset == steps,
