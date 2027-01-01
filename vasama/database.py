@@ -19,7 +19,8 @@ traces      Recorded control packets. Trace is compressed JSON and raw is the co
 topologies  What the agent sent each time it changed, compressed JSON. The history uses this to show
             how everything was connected at a given time.
 states      Everything that can be read from the host, in the format of tbtools. Topology is ID in
-            topologies, or NULL. That one may have been removed already.
+            topologies, or NULL. That one may have been removed already. If the host is read many
+            times with the same topology, the first and the last one with reason "change" are kept.
 runs        Tests that the collector has run. Link, hosts, settings and results are JSON.
 
 Times are seconds since 1970 in the clock of the collector. Hosts are names, not IDs of the agents.
@@ -336,11 +337,6 @@ class Database:
         with self.lock:
             return self.connection.execute("SELECT MIN(time) FROM topologies").fetchone()[0]
 
-    def has_state(self, topology):
-        with self.lock:
-            return self.connection.execute("SELECT 1 FROM states WHERE topology = ? LIMIT 1",
-                                           (topology,)).fetchone() is not None
-
     def add_state(self, time, host, topology, reason, contents):
         """Adds a saved state. Returns ID of it."""
         data = compress_state(contents)
@@ -352,6 +348,11 @@ class Database:
                        "WHERE reason = 'change' ORDER BY id DESC LIMIT 1 OFFSET ?) "
                        # The others can change so often that there would be nothing from a quiet host.
                        "AND id NOT IN (SELECT MAX(id) FROM states GROUP BY host)", (MAX_STATES,))
+            if reason == "change":
+                # It is read many times. The first and the last one are enough for each topology.
+                db.execute("DELETE FROM states WHERE topology = ? AND reason = 'change' AND id != ? AND id != "
+                           "(SELECT MIN(id) FROM states WHERE topology = ? AND reason = 'change')",
+                           (topology, number, topology))
         return number
 
     def state_at(self, host, time):
@@ -396,6 +397,12 @@ class Database:
                 if not topology or not history.is_same_state(topology, read_topology(data)):
                     return changed
         return None
+
+    def topology_time(self, host, time):
+        """Returns when the topology that was there at the given time was saved, None if it is not known."""
+        with self.lock:
+            return self.connection.execute("SELECT MAX(time) FROM topologies WHERE host = ? AND time <= ?",
+                                           (host, time)).fetchone()[0]
 
     def last_state(self, host):
         """Returns the same as state_at() of the newest state, None if there is nothing."""

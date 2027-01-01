@@ -501,9 +501,9 @@ class Live(test_network.Network):
         found = self.checks()
         self.assertEqual([s["reason"] for s in found["skipped"]], ["no trace"] * 3)
 
-        # The topology did not change so this is not saved.
+        # The registers can be different even if the topology is not.
         self.send_state()
-        self.assertFalse(self.is_changed())
+        self.assertTrue(self.is_changed())
         # Nothing new was found.
         self.send(self.client, test_network.host(nodes=[]))
         self.checks()

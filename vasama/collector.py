@@ -401,8 +401,7 @@ class Collector:
                 return
             name = self.agents[agent]["name"]
             topology = self.topology_of(agent, name)
-        # One is enough for each.
-        if topology is not None and not self.database.has_state(topology):
+        if topology is not None:
             self.database.add_state(time.time() - age, name, topology, "change", contents)
             with self.changed:
                 self.version += 1  # The page shows the last one
@@ -430,8 +429,13 @@ class Collector:
         trace = self.database.trace_at(name, booted, when)
         # The same devices can be there after a boot.
         is_old = state["time"] < booted
-        changed = self.database.next_topology(name, state["time"] + SAME_READ) or time.time()
-        settled = changed - state["time"] >= SETTLED
+        read = state["time"] + SAME_READ
+        changed = self.database.next_topology(name, read)
+        settled = (changed or time.time()) - state["time"] >= SETTLED
+        if not changed and not settled:
+            # It was read again and nothing had changed for a while before that either.
+            since = self.database.topology_time(name, read)
+            settled = since is not None and state["time"] - since >= SETTLED
         key = name, state["id"], is_old, trace, settled
         if key not in self.checked:
             try:

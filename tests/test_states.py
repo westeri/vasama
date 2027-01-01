@@ -58,21 +58,59 @@ class States(test_network.Network):
             (now - 50, json.dumps(other).encode()), (now - 45, line)])
         self.assertEqual(agent.send_all(self.client, queue), 204)
         rows = self.database_rows()
-        self.assertEqual([r[:2] for r in rows], [("lab2", "change")] * 2)
-        self.assertNotEqual(rows[0][2], rows[1][2])
+        self.assertEqual([r[:2] for r in rows], [("lab2", "change")] * 3)
+        self.assertEqual(rows[0][2], rows[1][2])
+        self.assertNotEqual(rows[1][2], rows[2][2])
 
         def state(age):
             found = json.loads(self.get(f"/api/lab?time={time.time() - age:.1f}")[1])["hosts"]
             return found and found[0]["state"]
 
         self.assertEqual(state(95), [])
-        self.assertEqual(state(60)["id"], 1)
+        self.assertEqual(state(85)["id"], 1)
+        self.assertEqual(state(60)["id"], 2)
         # It is read a bit later than the topology.
-        self.assertEqual(state(48)["id"], 2)
-        self.assertEqual(state(1)["id"], 2)
+        self.assertEqual(state(48)["id"], 3)
+        self.assertEqual(state(1)["id"], 3)
 
         for wrong in (b"", b"{}", b"[]", b'{"format": 1}', b"[" * 100000):
             self.assertEqual(self.client.post("/agent/full-state", wrong), 400)
+
+    def test_read_again(self):
+        """Problems are found from the last state even if the topology is the same."""
+        def found(name, contents, trace, settled):
+            return {"host": name, "findings": [], "skipped": [], "rules": None, "settled": settled,
+                    "text": json.loads(contents)["text"]}
+
+        self.client.post("/agent/ping")
+        self.approve(self.key, "lab2")
+        collector = self.server.collector
+        now = agent.uptime()
+
+        def send(age, text):
+            line = agent.STATE + json.dumps({**json.loads(CONTENTS), "text": text}).encode()
+            self.assertEqual(agent.send_all(self.client, collections.deque([
+                (now - age, json.dumps(host(time=100 - age)).encode()), (now - age, line)])), 204)
+
+        def check(age):
+            with collector.checking:
+                result = collector.check_state("lab2", time.time() - age)
+            return result["text"], result["settled"]
+
+        with unittest.mock.patch("vasama.checks.from_contents", found):
+            self.assertEqual(agent.send_all(self.client, collections.deque([
+                (now - 95, json.dumps(host(time=5)).encode())])), 204)
+            # This must not be used instead of the next ones.
+            number = collector.database.last_topology("lab2")[0]
+            collector.database.add_state(time.time() - 94, "lab2", number, "failed", CONTENTS.encode())
+            send(90, "first")
+            self.assertEqual(check(0), ("first", True))
+            send(50, "second")
+            send(5, "last")
+            self.assertEqual(check(0), ("last", True))
+            self.assertEqual(check(60), ("first", True))
+        self.assertEqual([r[1:] for r in self.database_rows()],
+                         [("failed", number), ("change", number), ("change", number)])
 
     def test_settled(self):
         """Tells to the checks if something changed right after the state was read."""
