@@ -228,6 +228,7 @@ class Database:
             self.connection.executescript(
                 f"BEGIN; {missing} PRAGMA user_version = {VERSION}; COMMIT;")
         self.added = PRUNE
+        self.next_trace = 0
         self.peers_lock = threading.Lock()
         self.last_read = 0  # Last topology that is in these
         self.owners, self.seen = {}, {}  # Hosts by UUID, and UUIDs of the hosts that the others have seen
@@ -652,10 +653,13 @@ class Database:
         data = zlib.compress(json.dumps({k: v for k, v in trace.items() if k != "raw"},
                                         separators=(",", ":")).encode())
         with self.lock, self.connection as db:
-            number = db.execute(
-                "INSERT INTO traces (time, host, packets, trace, raw) VALUES (?, ?, ?, ?, ?)",
-                (time, host, len(trace["entries"]), data, raw)).lastrowid
-            db.execute("DELETE FROM traces WHERE id <= ?", (number - MAX_TRACES,))
+            # The page can still show one that was removed, so do not use the ID of it again.
+            number = max(self.next_trace, db.execute("SELECT IFNULL(MAX(id), 0) + 1 FROM traces").fetchone()[0])
+            self.next_trace = number + 1
+            db.execute("INSERT INTO traces (id, time, host, packets, trace, raw) VALUES (?, ?, ?, ?, ?, ?)",
+                       (number, time, host, len(trace["entries"]), data, raw))
+            db.execute("DELETE FROM traces WHERE id <= (SELECT id FROM traces ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                       (MAX_TRACES,))
         return number
 
     def remove_trace(self, number):

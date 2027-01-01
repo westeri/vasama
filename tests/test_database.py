@@ -294,6 +294,19 @@ class Database(unittest.TestCase):
                 self.assertEqual(self.database.find_topologies(when), {"a": {"value": value}})
                 self.assertEqual(self.database.state_at("a", when)["time"], state)
 
+    def test_removed_trace(self):
+        """The ID is not used again, and the removed ones do not count."""
+        add = lambda: self.database.add_trace(1, "a", {"entries": [], "raw": ""})
+        with unittest.mock.patch.object(database, "MAX_TRACES", 2):
+            kept, removed = add(), add()
+            for _ in range(5):
+                self.database.remove_trace(removed)
+                self.assertGreater(number := add(), removed)
+                removed = number
+            self.assertEqual([t["id"] for t in self.database.traces("a")], [removed, kept])
+            last = add()
+            self.assertEqual([t["id"] for t in self.database.traces("a")], [last, removed])
+
     def test_traces_around(self):
         for i in range(10):
             self.database.add_trace(i, "a", {"entries": [], "raw": ""})
