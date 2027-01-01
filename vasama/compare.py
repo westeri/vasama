@@ -7,7 +7,8 @@ import re
 from . import registers
 
 # These are different each time even if nothing has changed.
-VARIES = re.compile("LocalTime|TimeOffset|FreqOffset|Time Stamp|Propagation Delay|Counter$|Pending Packets")
+VARIES = re.compile("LocalTime|TimeOffset|FreqOffset|Time Stamp|Propagation Delay|Counter$|Pending Packets|RxTimeToWire|"
+                    "Invalid HopID Errors")
 SIDEBAND = re.compile(r"PORT_CS_([1-9]|1[0-7])")  # What was accessed through these the last time
 ACTIVE = range(2, 7)  # States of a lane from CL0 to CL2, it goes from one to another all the time
 

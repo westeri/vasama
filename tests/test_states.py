@@ -410,6 +410,14 @@ class States(test_network.Network):
         self.assertEqual({r["name"] for r in everything["registers"]}, {"B", None, "T", "L", "C", "P"})
         self.assertEqual([s["id"] for s in json.loads(self.get("/api/state?host=lab2")[1])], [2, 1])
 
+    def test_compare_hides_what_varies(self):
+        def fields(value):
+            return {"fields": [{"name": name, "value": value, "text": None}
+                               for name in ("RxTimeToWire", "Invalid HopID Errors", "Lock")]}
+
+        self.assertEqual([f["name"] for f in compare.field_changes(fields(0), fields(1), False)], ["Lock"])
+        self.assertEqual(len(compare.field_changes(fields(0), fields(1), True)), 3)
+
     def test_compare_text(self):
         def drom(name, value=None):
             return {"fields": [{"name": "Value", "value": value, "text": name}]}
