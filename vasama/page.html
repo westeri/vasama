@@ -322,6 +322,26 @@ tr:has(+ .paths) td { border-bottom: 0; }
 .paths .peer { stroke-dasharray: 4 3; }
 .paths text.label { stroke: none; font-variant-numeric: tabular-nums; }
 .paths text.wrong { fill: var(--bad); font-weight: 600; }
+#bandwidth { padding: 12px 0; }
+#bandwidth h3 { margin: 0 0 6px; font-size: 14px; }
+#bandwidth button { border: 0; padding: 0; background: none; color: var(--focus); font: inherit; cursor: pointer; }
+#bandwidth .bad { color: var(--bad); }
+#bandwidth .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--ink-2); }
+#bandwidth .legend span { display: flex; gap: 6px; align-items: center; }
+#bandwidth .legend .part { width: 14px; height: 10px; }
+#bandwidth .bandwidth { margin-top: 10px; }
+#bandwidth .way { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) 17em; gap: 8px; align-items: center; margin-top: 3px; }
+#bandwidth .arrow { display: flex; gap: 5px; align-items: center; }
+#bandwidth .arrow svg { fill: none; stroke: currentColor; stroke-width: 2.5; }
+#bandwidth .whole { display: flex; height: 14px; position: relative; }
+#bandwidth .limit { position: absolute; top: -3px; bottom: -3px; width: 3px; background: var(--bad); outline: 1px solid var(--surface); }
+#bandwidth .part { box-sizing: border-box; border-right: 2px solid var(--surface); border-radius: 2px; }
+#bandwidth .of-tunnel { cursor: pointer; }
+#bandwidth .part.selected { outline: 2px solid var(--ink); outline-offset: 1px; border-right-color: transparent; z-index: 1; }
+#bandwidth .whole:has(.selected) .part:not(.selected) { opacity: 0.4; }
+#bandwidth .free { background: var(--line); }
+#bandwidth .guard { background: repeating-linear-gradient(45deg, var(--off) 0 2px, transparent 2px 6px); }
+#bandwidth p { margin: 4px 0 0; }
 .tunnel-tools { display: flex; justify-content: flex-end; padding: 4px 0; }
 .tunnel-tools label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: var(--ink-2); }
 .pane { height: 440px; overflow: auto; position: relative; padding-bottom: 12px; }
@@ -3312,6 +3332,76 @@ table("tunnels", ["Type", "Host", "From", "To", "Allocated"], tunnels.map(t => {
   return { what: t, kind: t.kind_, cells: [t.kind, t.host.name, t.src, t.dst, mbps], run: t.open,
            more: t.paths.length ? where => { drawings.set(t, where); drawPaths(where, t, 1000); } : null };
 }), starting ? "Waiting for the hosts" : "No tunnels");
+
+// How much of each link is allocated. The connection manager always leaves 10% of it free.
+const GUARD_BAND = 0.1;
+const ROUNDING = 1.005;  // Registers of USB 3 are not exact
+const gbps = mbps => `${+(mbps / 1000).toFixed(2)}`;
+function allocatedOn(e, t) {
+  const d = t.details && typeof t.details === "object" ? t.details : {};
+  const isDown = t.keys.indexOf(e.from) < t.keys.indexOf(e.to);
+  if (d.allocated_up !== undefined) return isDown ? { down: d.allocated_down, up: d.allocated_up } : { down: d.allocated_up, up: d.allocated_down };
+  // Encoding of DisplayPort is not sent through the tunnel.
+  const mbps = d.allocated !== undefined ? d.allocated
+    : d.link_rate && d.lanes ? d.link_rate * d.lanes * (d.link_rate >= 10000 ? 128 / 132 : 8 / 10) : null;
+  return mbps === null ? null : { [isDown ? "down" : "up"]: mbps };
+}
+function drawBandwidth() {
+  const found = edges.filter(e => !e.other && linkSpeeds(e)).map(e => ({
+    e, speeds: linkSpeeds(e), used: e.tunnels.map(t => ({ t, mbps: allocatedOn(e, t) })).filter(u => u.mbps),
+  })).filter(({ used }) => used.length);
+  if (!found.length) return;
+  const box = add($("tunnels"), "div", { id: "bandwidth" });
+  add(box, "h3", {}, "Bandwidth of the links");
+  const legend = add(box, "div", { class: "legend" });
+  for (const kind of KINDS.filter(k => found.some(({ used }) => used.some(u => u.t.kind_ === k)))) {
+    add(add(legend, "span"), "i", { class: "part", style: `background: ${color(kind)}` }).after(kind.label);
+  }
+  add(add(legend, "span"), "i", { class: "part free" }).after("Not allocated");
+  add(add(legend, "span"), "i", { class: "part guard" }).after("Guard band, 10% that is always left free");
+  const sum = (used, way) => used.reduce((total, u) => total + (u.mbps[way] || 0), 0);
+  const longest = Math.max(...found.flatMap(({ speeds, used }) => ["down", "up"].flatMap(way => [speeds[way], sum(used, way)])));
+  for (const { e, speeds, used } of found) {
+    const link = add(box, "div", { class: "bandwidth" });
+    add(link, "button", { type: "button" }, `${e.host.name} ${linkName(e)}`).addEventListener("click", () => e.open());
+    for (const [way, arrow] of [["down", "M8 2V14M3 9L8 14L13 9"], ["up", "M8 14V2M3 7L8 2L13 7"]]) {
+      const parts = used.filter(u => u.mbps[way]), total = sum(used, way);
+      const usable = speeds[way] * (1 - GUARD_BAND), row = add(link, "div", { class: "way" });
+      const name = add(row, "span", { class: "arrow", title: way === "down" ? "Away from the host" : "Towards the host" });
+      add(add(name, "svg", { viewBox: "0 0 16 16", width: 16, height: 16, "aria-hidden": "true" }), "path", { d: arrow });
+      name.append(way === "down" ? "Down" : "Up");
+      const bar = add(row, "div", { class: "whole" });
+      const part = (mbps, names, text, style = "") => {
+        return mbps > 0 ? add(bar, "div", { class: `part ${names}`, title: text, style: `width: ${100 * mbps / longest}%; ${style}` }) : null;
+      };
+      for (const { t, mbps } of parts) {
+        const element = part(mbps[way], `kind-${t.kind_.id}`, `${t.kind} ${t.src} → ${t.dst}: ${gbps(mbps[way])} Gb/s`, `background: ${color(t.kind_)}`);
+        element.classList.add("of-tunnel");
+        element.addEventListener("click", () => t.open());
+        mark(t, element);
+      }
+      part(usable - total, "free", `Not allocated: ${gbps(usable - total)} Gb/s`);
+      part(speeds[way] - Math.max(total, usable), "guard", `Guard band: ${gbps(speeds[way] * GUARD_BAND)} Gb/s`);
+      const isOver = total > usable * ROUNDING;
+      add(row, "span", { class: isOver ? "bad" : "" }, `${gbps(total)} of ${gbps(usable)} Gb/s` +
+        (isOver ? `, ${gbps(total - usable)} too much` : ""));
+      if (isOver) add(bar, "div", { class: "limit", style: `left: ${100 * usable / longest}%`, title: `The limit is ${gbps(usable)} Gb/s` });
+    }
+    for (const { t } of used) {
+      const { requested, estimated, allocated } = t.details;
+      if (estimated && requested > Math.max(estimated, allocated)) {
+        add(link, "p", { class: "bad" }, `The graphics driver asks for ${gbps(requested)} Gb/s for ${t.src} → ${t.dst}, but only ${gbps(estimated)} Gb/s is available`);
+      }
+    }
+  }
+}
+// Mb/s to both directions. These are from the device, so what it receives goes away from the host.
+function linkSpeeds({ node: { link: l } }) {
+  return l && [l.rx_speed, l.rx_lanes, l.tx_speed, l.tx_lanes].every(v => typeof v === "number")
+    ? { down: l.rx_speed * l.rx_lanes * 1000, up: l.tx_speed * l.tx_lanes * 1000 } : null;
+}
+drawBandwidth();
+
 table("links", ["Link", "Host", "Speed", "Mode", "Enabled CL states"], edges.map(e => ({
   what: e, cells: [linkName(e), e.host.name, speed(e.node.link), mode(e.node.link), statesCell(enabledStates(e))], run: e.open,
 })), starting ? "Waiting for the hosts" : "Nothing is connected");

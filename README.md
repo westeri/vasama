@@ -228,6 +228,11 @@ is connected, and all of them are blue when a tunnel uses them. If a monitor is
 connected but there is no DP IN left for it, this is seen when the topology changes
 the next time.
 
+The Tunnels tab shows how much of the bandwidth of each link is allocated to DisplayPort and USB 3.
+The connection manager always leaves 10% of it free, that is the guard band. It is told if more
+than that is allocated, or if the graphics driver asks for more than is available for it. PCIe and
+the connections between the hosts use what is left. Select a tunnel to mark it in the bars.
+
 Some routers tell more about the adapters in their DROM. The rank below a DP IN is the performance
 rank of the graphics behind it, 0 is the highest. A link inside a product is drawn as a double line.
 The rest is in the list of the adapters.

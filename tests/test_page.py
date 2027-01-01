@@ -665,6 +665,59 @@ class Page(unittest.TestCase):
         self.assertIn("it went away", self.texts("#log")[0])
         self.assertEqual(self.server.asked, [])
 
+    def bandwidth(self, *tunnels, lanes=(2, 2)):
+        """Shows links that have these tunnels. Returns the texts, and types and sizes of the parts."""
+        alpha = host(list(tunnels))
+        for n in alpha["nodes"][1:]:
+            n["link"] = {"mode": "usb4", "rx_speed": 20, "rx_lanes": lanes[0], "tx_speed": 20, "tx_lanes": lanes[1]}
+        lab.check_host(alpha)
+        self.server.pages["/bandwidth"] = page.render(lab.combine([alpha])).replace("<head>", ERRORS, 1)
+        self.open("/bandwidth")
+        return self.browser.run("""return [...document.querySelectorAll("#bandwidth .bandwidth")].map(b => [
+            b.querySelector("button").textContent, [...b.querySelectorAll(".way > span:last-child, p")].map(e => e.textContent),
+            [...b.querySelectorAll(".way")].map(w => [...w.querySelectorAll(".part")].map(p =>
+              [p.className.replace(/part |kind-| of-tunnel/g, ""), Math.round(parseFloat(p.style.width))]))])""")
+
+    @staticmethod
+    def tunnel(kind, *route, **details):
+        return {"kind": kind, "src": f"{route[0]}:5", "dst": f"{route[-1]}:11", "route": list(route), "paths": [], "details": details}
+
+    def test_bandwidth(self):
+        first = self.tunnel("DisplayPort", "0-0", "0-1", group=1, estimated=30750, allocated=16000, requested=16000)
+        second = self.tunnel("DisplayPort", "0-0", "0-1", "0-701", group=1, estimated=18500, allocated=3750, requested=3750)
+        usb3 = self.tunnel("USB3 Gen X", "0-0", "0-1", allocated_up=18000, allocated_down=16252)
+        self.assertEqual(self.bandwidth(first, second, usb3), [
+            ["alpha 0-0 port 1 – 0-1", ["36 of 36 Gb/s", "18 of 36 Gb/s"],
+             [[["dp", 40], ["dp", 9], ["usb3", 41], ["guard", 10]], [["usb3", 45], ["free", 45], ["guard", 10]]]],
+            ["alpha 0-1 port 7 – 0-701", ["3.75 of 36 Gb/s", "0 of 36 Gb/s"],
+             [[["dp", 9], ["free", 81], ["guard", 10]], [["free", 90], ["guard", 10]]]]])
+        self.click("#bandwidth button")
+        self.assertIn("0-1", self.texts("#details")[0])
+        # The tunnel is marked on each of its links, and can be selected from there too.
+        marked = """return [...document.querySelectorAll("#bandwidth .selected")].map(e => e.title)"""
+        self.assertEqual(self.browser.run(marked), [])
+        self.browser.run("document.querySelectorAll('#tunnels tbody tr[tabindex]')[1].click()")
+        self.assertEqual(self.browser.run(marked), ["DisplayPort 0-0:5 → 0-701:11: 3.75 Gb/s"] * 2)
+        self.click("#bandwidth .kind-usb3")
+        self.assertEqual(self.browser.run(marked), [f"USB3 Gen X 0-0:5 → 0-1:11: {n} Gb/s" for n in ("16.25", "18")])
+        self.assertIn("USB3 Gen X", self.texts("#details")[0])
+        # The guard band is used too.
+        ((_, texts, (down, _)),) = self.bandwidth(first, usb3, {**first, "src": "0-0:6"})
+        self.assertEqual(texts[0], "48.25 of 36 Gb/s, 12.25 too much")
+        self.assertEqual(sorted(down), [["dp", 33], ["dp", 33], ["usb3", 34]])
+
+    def test_bandwidth_of_drivers(self):
+        """The graphics driver must not ask for more than is available."""
+        more = self.tunnel("DisplayPort", "0-0", "0-1", group=1, estimated=20000, allocated=16000, requested=24000)
+        ((_, texts, _),) = self.bandwidth(more)
+        self.assertEqual(texts[-1], "The graphics driver asks for 24 Gb/s for 0-0:5 → 0-1:11, but only 20 Gb/s is available")
+        # Without the allocation mode this is what the link of the monitor can have. The GPU can be in the device too.
+        plain = self.tunnel("DisplayPort", "0-1", "0-0", link_rate=8100, lanes=4)
+        ((_, texts, _),) = self.bandwidth(plain, lanes=(1, 3))
+        self.assertEqual(texts, ["0 of 18 Gb/s", "25.92 of 54 Gb/s"])
+        # Nothing is known about these.
+        self.assertEqual(self.bandwidth(self.tunnel("PCIe", "0-0", "0-1"), {**more, "details": "could not read"}), [])
+
     def test_no_tunnels(self):
         self.open("/empty")
         self.assertEqual(self.texts("#tunnels"), ["No tunnels"])
